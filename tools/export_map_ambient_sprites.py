@@ -1,0 +1,638 @@
+"""Export supported scene-add particle sprites from DAVA scene data."""
+
+from __future__ import annotations
+
+import io
+import math
+from pathlib import Path, PurePosixPath
+import struct
+
+from PIL import Image
+
+from wotb_sc2 import decode_bytes, decode_dvpl
+
+# DAVA ActionComponent::{eEvent,eType} and ParticleLayer::eParticleOrientation.
+SCENE_ADDED = 1
+PARTICLE_START = 1
+ORIENTATION = {1: "camera", 2: "x", 4: "y", 8: "z"}
+BLENDING = {1: "alpha", 3: "additive"}
+IDENTITY_QUAT = [0.0, 0.0, 0.0, 1.0]
+
+
+def _finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+# Scene transforms carry float32 round-off (e.g. 0.99999994); treat values
+# within this distance of 1 as unit scale. Anything further from 1 remains
+# fail-closed because the layer contract does not apply emitter scaling.
+UNIT_SCALE_EPSILON = 1e-6
+
+
+def _is_unit_scale(scale):
+    return (isinstance(scale, list) and len(scale) == 3
+            and all(_finite(v) and abs(v - 1.0) <= UNIT_SCALE_EPSILON for v in scale))
+
+
+def _extr(payload: bytes) -> str:
+    if payload[:4] != b"RIFF" or payload[8:12] != b"WEBP" or len(payload) < 12:
+        raise ValueError("expected packed WebP")
+    if struct.unpack_from("<I", payload, 4)[0] + 8 != len(payload):
+        raise ValueError("packed WebP length mismatch")
+    offset = 12
+    while offset + 8 <= len(payload):
+        kind, size = struct.unpack_from("<4sI", payload, offset)
+        begin = offset + 8
+        if begin + size > len(payload):
+            raise ValueError("truncated WebP chunk")
+        if kind == b"extr":
+            return payload[begin:begin + size].decode("utf-8")
+        offset = begin + size + (size & 1)
+    raise ValueError("packed WebP lacks sprite descriptor")
+
+
+def _atlas(game_data: Path, sprite_path: str) -> tuple[bytes, list[list[float]]]:
+    relative = sprite_path.removeprefix("~res:/")
+    stem = PurePosixPath(relative)
+    if not relative.startswith("Gfx/Particles/") or ".." in stem.parts or "\\" in relative:
+        raise ValueError("unsupported sprite resource path")
+    atlas = game_data / f"{relative}.packed.webp.dvpl"
+    descriptor = game_data / f"{relative}.txt.dvpl"
+    if atlas.is_file():
+        payload = decode_dvpl(atlas.read_bytes())
+        lines = _extr(payload).splitlines()
+        if len(lines) < 4 or lines[:2] != ["1", ""]:
+            raise ValueError("unsupported packed sprite header")
+    else:
+        lines = decode_dvpl(descriptor.read_bytes()).decode("utf-8").splitlines()
+        if len(lines) < 4 or lines[0] != "1":
+            raise ValueError("expected a single sprite atlas")
+        filename = PurePosixPath(lines[1])
+        if filename.name != lines[1] or filename.suffix != ".webp":
+            raise ValueError("unsupported sprite atlas reference")
+        payload = decode_dvpl((descriptor.parent / f"{filename}.dvpl").read_bytes())
+    logical_width, logical_height = map(int, lines[2].split())
+    count = int(lines[3])
+    if logical_width <= 0 or logical_height <= 0 or not 1 <= count <= 64 or len(lines) != 4 + count:
+        raise ValueError("unsupported sprite dimensions")
+    with Image.open(io.BytesIO(payload)) as image:
+        width, height = image.size
+        frames = []
+        for line in lines[4:]:
+            fields = line.split()
+            if len(fields) != 8:
+                raise ValueError("expected sprite frame with trim and atlas index")
+            x, y, w, h, trim_x, trim_y, atlas_index = map(int, fields[:7])
+            if atlas_index != 0 or min(x, y, trim_x, trim_y) < 0 or min(w, h) <= 0 \
+                    or x + w > width or y + h > height \
+                    or trim_x + w > logical_width or trim_y + h > logical_height:
+                raise ValueError("invalid sprite rectangle")
+            frames.append([x / width, y / height, w / width, h / height,
+                           trim_x / logical_width, trim_y / logical_height,
+                           w / logical_width, h / logical_height])
+        png = io.BytesIO()
+        image.convert("RGBA").save(png, "PNG")
+    return png.getvalue(), frames
+
+
+def _emitter(index, instance):
+    rows = instance.get("emitter.data") or []
+    for quality in ("Quality: [HIGH,HIGHEST]", "Default"):
+        matching = [row for row in rows if row.get("emitter.quality") == quality]
+        if len(matching) > 1:
+            return None
+        if matching:
+            node = index.get(matching[0].get("emitter.id"))
+            seen = set()
+            while node and node.get("clone"):
+                ref = node.get("reference.id")
+                if ref in seen:
+                    return None
+                seen.add(ref)
+                node = index.get(ref)
+            return node
+    return None
+
+
+def _curve_keys(raw_keys):
+    """Axis curves inside sizeOverLife3ds are bare key lists ([[interp, value, t], ...])."""
+    if not (isinstance(raw_keys, (list, tuple)) and raw_keys):
+        return None
+    keys = []
+    for key in raw_keys:
+        if not (isinstance(key, (list, tuple)) and len(key) in (3, 5)
+                and key[0] in (1, 2) and _finite(key[1]) and _finite(key[2])):
+            return None
+        keys.append([float(key[2]), float(key[1])])
+    keys.sort()
+    if keys[0][0] < 0.0 or any(next[0] <= prev[0] for prev, next in zip(keys, keys[1:])):
+        return None
+    return keys
+
+
+def _curve(line):
+    """Client particle curves are PropertyLineKeyframes: linear between [t, value]
+    keys, clamped outside the key range (Particles/ParticlePropertyLine.h).
+    Over-life curves are normalized to 0..1; velocity curves run in layer seconds."""
+    if not (isinstance(line, (list, tuple)) and len(line) == 2 and line[0] == 2
+            and isinstance(line[1], (list, tuple)) and line[1]):
+        return None
+    keys = []
+    for key in line[1]:
+        if not (isinstance(key, (list, tuple)) and len(key) in (3, 5)
+                and key[0] in (1, 2) and _finite(key[1]) and _finite(key[2])):
+            return None
+        keys.append([float(key[2]), float(key[1])])
+    keys.sort()
+    if keys[0][0] < 0.0 or any(next[0] <= prev[0] for prev, next in zip(keys, keys[1:])):
+        return None
+    return keys
+
+
+def _velocity_at(line, t=0.0):
+    keys = _curve(line)
+    if keys is None:
+        return None
+    value = keys[0][1]
+    for (key_t, key_v), (next_t, next_v) in zip(keys, keys[1:]):
+        if t <= next_t:
+            share = 0.0 if next_t == key_t else (t - key_t) / (next_t - key_t)
+            return key_v + (next_v - key_v) * share
+        value = next_v
+    return value
+
+
+def _value_at(value, t=0.0):
+    """Scalar constant or PropertyLine evaluated at layer time t."""
+    if _finite(value):
+        return float(value)
+    return _velocity_at(value, t)
+
+
+def _wind_force(force):
+    """One plain world-aligned wind (ParticleForces.cpp ApplyWind).
+
+    ApplyWind adds direction * dt * windMultiplier * forcePower.x * windScale
+    (windScale = 100) to speed each update step while the force window covers
+    the layer time. Turbulence is a separate position term; it is supported
+    only when its authored power (turbulenceLine) is zero. A noise-driven
+    windMultiplier (forceWindFreq) or a custom forcePowerLine needs the noise
+    runtime and stays unsupported.
+    """
+    if not isinstance(force, dict):
+        return None
+    if force.get("forceType") != "wind" or force.get("forceIsActive") is not True \
+            or force.get("isGlobal") is not False or force.get("worldAlign") is not True \
+            or force.get("killParticles") is not False \
+            or force.get("isVelocityTurbulence") is not False:
+        return None
+    direction = force.get("forceDirection")
+    start, end = force.get("startTime"), force.get("endTime")
+    if not (isinstance(direction, (list, tuple)) and len(direction) == 3
+            and all(_finite(v) for v in direction)
+            and _finite(start) and start == 0 and _finite(end) and end > 0):
+        return None
+    turbulence = force.get("turbulenceLine", 0.0)
+    if not (_finite(turbulence) and turbulence == 0):
+        return None
+    frequency = force.get("forceWindFreq", force.get("windFrequency", 0.0))
+    if not (_finite(frequency) and frequency == 0):
+        return None
+    if force.get("forcePowerLine") is not None:
+        return None
+    if _finite(force.get("forcePower")) and force.get("forcePower") not in (1, 1.0):
+        return None
+    if force.get("forceWindBias") not in (None, 1.0, 1):
+        return None
+    return {"direction": list(map(float, direction)), "power": 1.0, "scale": 100.0,
+            "window": float(end), "step": 1 / 60}
+
+
+def _winds(forces):
+    """Supported force stack: zero or more plain winds (summed by the runtime)."""
+    if not forces:
+        return []
+    if not isinstance(forces, list) or len(forces) > 4:
+        return None
+    out = []
+    for force in forces:
+        wind = _wind_force(force)
+        if wind is None:
+            return None
+        out.append(wind)
+    return out
+
+
+def _quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return [aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz]
+
+
+def _emission_quat(vector):
+    """Quaternion for the client's emitter-space rotation.
+
+    ParticleEffectSystem applies `v * CreateRotation(axis=(y,-x,0), acos(z/|v|))`
+    (row-vector matrices), so the column-vector equivalent is the inverse
+    rotation. A vector along -Z is the special-case 180-degree X rotation.
+    """
+    if not (isinstance(vector, (list, tuple)) and len(vector) == 3
+            and all(_finite(v) for v in vector)):
+        return None
+    x, y, z = map(float, vector)
+    length = math.hypot(x, y, z)
+    if length <= 1e-6:
+        return None
+    if abs(x) < 1e-6 and abs(y) < 1e-6:
+        if z < 0:
+            return [1.0, 0.0, 0.0, 0.0]
+        return [0.0, 0.0, 0.0, 1.0]
+    axis = (y / math.hypot(x, y), -x / math.hypot(x, y), 0.0)
+    angle = -math.acos(max(-1.0, min(1.0, z / length)))
+    half = angle * 0.5
+    sin_half = math.sin(half)
+    return [axis[0] * sin_half, axis[1] * sin_half, axis[2] * sin_half, math.cos(half)]
+
+
+def _is_identity_quat(quat):
+    return quat is None or (abs(quat[0]) < 1e-6 and abs(quat[1]) < 1e-6
+                            and abs(quat[2]) < 1e-6 and abs(quat[3] - 1.0) < 1e-6)
+
+
+def _color_curves(value):
+    """Layer colorOverLife authored as PropertyLine<Color> [2, rKeys, gKeys, bKeys, aKeys].
+
+    RGB keys are normalized over-life curves; the alpha channel is superseded by
+    alphaOverLife whenever that line is present (ParticleRenderObject.cpp).
+    """
+    if not (isinstance(value, (list, tuple)) and len(value) == 5 and value[0] == 2):
+        return None
+    out = []
+    for raw in value[1:4]:
+        keys = _curve_keys(raw)
+        if keys is None or len(keys) > 8:
+            return None
+        out.append(keys)
+    return out
+
+
+def _particle_sprite(layer, emitter):
+    """Rate-based particle layers, evaluated analytically per particle.
+
+    Spawn follows ParticleEffectSystem.cpp PrepareEmitterParameters:
+    point / rect (`size` / Van der Corput 3,2,5), circle volume or edges (sqrt
+    radius lerp), sphere (u/v sphere picking with optional surface-only radius),
+    then the emissionVector rotation (inverse of the client's row-vector
+    rotation). Speed uses the emissionRange cone; the one- or two-wind stacks
+    add direction * 100 * dt * dt per fixed 60 Hz step (ApplyWind dt doubling).
+    Layer color/frame/spin curves are evaluated per particle at over-life.
+    Client global-RNG draws become per-particle seeded hashes in the runtime.
+
+    """
+    if layer.get("layerType") != "particles" or layer.get("isSingle") is not False:
+        return None
+    # DAVA ParticleEmitter::eType: 0 POINT, 1 RECT, 2 ONCIRCLE_VOLUME,
+    # 3 ONCIRCLE_EDGES, 4 SPHERE.
+    shape = {0: "point", 1: "rect", 2: "disc", 3: "ring", 4: "sphere"}.get(emitter.get("type"))
+    if shape is None or emitter.get("shortEffect") or emitter.get("shockwaveMode") != 0:
+        return None
+    if emitter.get("generateOnSurface") and shape != "sphere":
+        return None
+    if emitter.get("emissionVelocityVector") is not None:
+        # Custom velocity directions need a second rotation applied to speed only.
+        return None
+    emission = _emission_quat(emitter.get("emissionVector", [0.0, 0.0, 1.0]))
+    if emission is None:
+        return None
+    radius = inner_radius = 0.0
+    surface = False
+    if shape in ("disc", "ring", "sphere"):
+        radius, inner_radius = emitter.get("radius"), emitter.get("innerRadius")
+        if not (_finite(radius) and radius >= 0 and _finite(inner_radius)
+                and 0 <= inner_radius <= radius):
+            return None
+        surface = shape == "sphere" and emitter.get("generateOnSurface") is True
+    rect_size = [0.0, 0.0, 0.0]
+    if shape == "rect":
+        raw_size = emitter.get("size")
+        if not (isinstance(raw_size, (list, tuple)) and len(raw_size) == 3
+                and all(_finite(v) for v in raw_size)):
+            return None
+        rect_size = list(map(float, raw_size))
+    angle_base = 0.0
+    angle_variation = 2 * math.pi
+    if emitter.get("emissionAngle") is not None:
+        angle_base = _value_at(emitter.get("emissionAngle"))
+        if angle_base is None:
+            return None
+    if emitter.get("emissionAngleVariation") is not None:
+        angle_variation = _value_at(emitter.get("emissionAngleVariation"))
+        if angle_variation is None:
+            return None
+    angle_range = 0.0
+    if emitter.get("emissionRange") is not None:
+        angle_range = _value_at(emitter.get("emissionRange"))
+        if angle_range is None:
+            return None
+    if not (angle_base >= 0 and angle_variation >= 0 and angle_range >= 0):
+        return None
+    if any(layer.get(key) for key in (
+        "simplifiedForces", "isLooped", "applyGlobalForces", "randomOffsetOnStart",
+        "spinOverLife", "sizeOverLifeXY",
+        "enableFlow", "enableMask", "enableNoise", "enableAlphaRemap", "enableVertexAnimation",
+        "isDisabled", "useFresToAlpha", "usePerspectiveMapping", "useThreePointGradient",
+        "useVertexColor", "waterDeformation", "enableUvScale", "enableUvScroll",
+        "enableMaskUvScale", "enableMaskUvScroll", "enableFlowAnimation", "enableNoiseScroll",
+        "foregroundEffect", "stripeLifetime", "stripeStartSize",
+    )):
+        return None
+    if any(layer.get(key) for key in (
+        "inheritChangesScale", "inheritChangesRotation",
+    )):
+        return None
+    if layer.get("spinOverLife3d"):
+        return None
+    # isLong / scaleVelocityFactor only affect the client's stretched-quad
+    # orientation; the runtime renders camera-facing billboards (documented).
+    # inheritPosition only moves when the emitter offset is applied (render vs
+    # spawn); houses are static, so both agree. Verified ParticleRenderObject.cpp 383.
+    if layer.get("inheritPosition") not in (False, True):
+        return None
+    winds = _winds(layer.get("forces"))
+    if winds is None:
+        return None
+    size = layer.get("size3d", ())
+    size_variation = layer.get("sizeVariation3d") or (0.0, 0.0, 0.0)
+    pivot = layer.get("pivotPoint3d") or (0.0, 0.0, 0.0)
+    life = layer.get("life")
+    life_variation = layer.get("lifeVariation") if layer.get("lifeVariation") is not None else 0.0
+    number, number_variation = layer.get("number"), layer.get("numberVariation")
+    if number_variation is None:
+        number_variation = 0.0
+    start = layer.get("startTime") if layer.get("startTime") is not None else 0.0
+    end = layer.get("endTime")
+    orient, blend = (layer.get(name) for name in ("particleOrientation", "blending"))
+    speed = _value_at(layer.get("velocity")) if layer.get("velocity") is not None else 0.0
+    speed_variation = _value_at(layer.get("velocityVariation")) \
+        if layer.get("velocityVariation") is not None else 0.0
+    alpha_curve = _curve(layer.get("alphaOverLife")) if layer.get("alphaOverLife") else [[0.0, 1.0]]
+    size_curves = layer.get("sizeOverLife3ds")
+    active = layer.get("activeLODS")
+    frame_fps = (layer.get("frameOverLifeFPS", 0.0)
+                 if layer.get("frameOverLifeEnabled") else 0.0)
+    anim_speed = _curve(layer.get("animSpeedOverLife")) if layer.get("animSpeedOverLife") else None
+    velocity_curve = _curve(layer.get("velocityOverLife")) if layer.get("velocityOverLife") else None
+    packed = layer.get("colorOverLife")
+    color_curves = None
+    if isinstance(packed, int):
+        color = [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)]
+        alpha = (packed & 255) / 255
+    elif packed is None:
+        color, alpha = [1.0, 1.0, 1.0], 1.0
+    else:
+        color_curves = _color_curves(packed)
+        if color_curves is None:
+            return None
+        color, alpha = [1.0, 1.0, 1.0], 1.0
+    if not (len(size) == len(size_variation) == len(pivot) == 3
+            and all(_finite(v) for v in (*size, *size_variation, *pivot))
+            and all(v >= 0 for v in (*size, *size_variation)) and not any(pivot)
+            and _finite(life) and life > 0 and _finite(life_variation) and life_variation >= 0
+            and _finite(number) and number > 0 and _finite(number_variation) and number_variation >= 0
+            and _finite(start) and start >= 0 and _finite(end) and end > start
+            and orient == 1 and blend in BLENDING
+            and speed is not None and speed_variation is not None
+            and speed >= 0 and speed_variation >= 0
+            and alpha_curve is not None and len(alpha_curve) <= 8
+            and all(0 <= v <= 1 for _, v in alpha_curve)
+            and (size_curves is None or (isinstance(size_curves, (list, tuple))
+                and len(size_curves) == 4 and size_curves[0] == 2))
+            and isinstance(active, list) and len(active) == 4 and all(type(v) is bool for v in active)
+            and (anim_speed is None or len(anim_speed) <= 8)
+            and (velocity_curve is None or len(velocity_curve) <= 8)
+            and _finite(frame_fps) and frame_fps >= 0):
+        return None
+    if size_curves is None:
+        xy_curves = [[[0.0, 1.0]], [[0.0, 1.0]]]
+    else:
+        xy_curves = [_curve_keys(size_curves[1]), _curve_keys(size_curves[2])]
+        if any(curve is None for curve in xy_curves) or xy_curves[0] != xy_curves[1] \
+                or len(xy_curves[0]) > 8:
+            # Camera-facing quads need matching x/y size curves (ParticleRenderObject
+            # scales left/right/top/bot with currSize.x/.y of the same curve family).
+            return None
+    angle = layer.get("angle3d") or (0.0, 0.0, 0.0)
+    angle_variation3d = layer.get("angleVariation3d") or (0.0, 0.0, 0.0)
+    spin = layer.get("spin3d") or (0.0, 0.0, 0.0)
+    spin_variation = layer.get("spinVariation3d") or (0.0, 0.0, 0.0)
+    if not (len(angle) == len(angle_variation3d) == len(spin) == len(spin_variation) == 3
+            and all(_finite(v) for v in (*angle, *angle_variation3d, *spin, *spin_variation))
+            and not any(angle[:2]) and not any(angle_variation3d[:2])
+            and not any(spin[:2]) and not any(spin_variation[:2])):
+        return None
+    # Client render reads -angle (clockwise positive, ParticleRenderObject.cpp 324)
+    # and advances angle += spin * dt; store radians, flip sign to keep the
+    # shader rotation counter-clockwise like three.js.
+    result = {
+        "shape": shape,
+        "count": number, "countVariation": number_variation,
+        "life": life, "lifeVariation": life_variation,
+        "radius": radius, "innerRadius": inner_radius,
+        "angleBase": math.radians(angle_base), "angleVariation": math.radians(angle_variation),
+        "range": math.radians(angle_range) * 0.5,
+        "speed": speed, "speedVariation": speed_variation,
+        "size": size[:2], "sizeVariation": size_variation[:2],
+        "rotation": math.radians(angle[2]), "rotationVariation": math.radians(angle_variation3d[2]),
+        "spin": -math.radians(spin[2]), "spinVariation": -math.radians(spin_variation[2]),
+        "randomSpinDirection": layer.get("randomSpinDirection") is True,
+        "blend": BLENDING[blend],
+        "color": color, "alpha": alpha,
+        "alphaOverLife": alpha_curve,
+        "sizeOverLife": xy_curves[0],
+        "emissionBasis": emission,
+    }
+    if shape == "rect":
+        result["rectSize"] = rect_size
+    if shape == "sphere":
+        result["sphereSurface"] = surface
+    if len(winds) == 1:
+        result["wind"] = winds[0]
+    elif len(winds) > 1:
+        result["winds"] = winds
+    if color_curves is not None:
+        result["colorOverLife"] = color_curves
+    if frame_fps > 0 or layer.get("randomFrameOnStart") is True:
+        result["frameFPS"] = frame_fps
+        result["loopFrames"] = layer.get("loopSpriteAnimation") is not False
+        result["blendFrames"] = layer.get("enableFrameBlend") is True
+        result["randomFrameOnStart"] = layer.get("randomFrameOnStart") is True
+    if anim_speed is not None:
+        result["animSpeedOverLife"] = anim_speed
+    if velocity_curve is not None:
+        result["velocityOverLife"] = velocity_curve
+    return result
+
+
+def _fixed_sprite(layer, emitter):
+    if layer.get("layerType") != "particles" or layer.get("isSingle") is not True:
+        return None
+    if emitter.get("type") != 0 or emitter.get("generateOnSurface") or emitter.get("shortEffect"):
+        return None
+    if any(layer.get(key) for key in (
+        "forces", "simplifiedForces", "isLooped", "inheritPosition", "applyGlobalForces",
+        "randomFrameOnStart", "randomOffsetOnStart",
+        "velocity", "velocityVariation", "angle", "angleVariation", "spin", "spinVariation",
+        "lifeVariation", "sizeVariation3d", "sizeOverLife3d", "sizeOverLifeXY",
+        "animSpeedOverLife", "enableFlow", "enableMask", "enableNoise",
+        "enableAlphaRemap", "enableVertexAnimation", "isLong", "isDisabled",
+    )):
+        return None
+    if any(layer.get(key) for key in (
+        "inheritChangesScale", "inheritChangesRotation",
+    )):
+        return None
+    if layer.get("softParticles"):
+        return None
+    for key in ("spin3d", "spinVariation3d"):
+        if any(layer.get(key, ())):
+            return None
+    size = layer.get("size3d", ())
+    pivot = layer.get("pivotPoint3d", [0, 0, 0])
+    life, start, end = (layer.get(name) for name in ("life", "startTime", "endTime"))
+    fps = layer.get("frameOverLifeFPS") if layer.get("frameOverLifeEnabled") else 0
+    orient, blend = (layer.get(name) for name in ("particleOrientation", "blending"))
+    active = layer.get("activeLODS")
+    alpha = layer.get("alphaOverLife", 1)
+    packed = layer.get("colorOverLife", 0xFFFFFFFF)
+    if not (len(size) == len(pivot) == 3 and all(_finite(v) for v in (*size, *pivot))
+            and min(size[:2]) > 0 and orient in ORIENTATION and blend in BLENDING
+            and all(_finite(v) for v in (life, start, end, fps, alpha))
+            and life > 0 and 0 <= start < end and fps >= 0 and 0 <= alpha <= 1
+            and isinstance(packed, int) and 0 <= packed <= 0xFFFFFFFF
+            and isinstance(active, list) and len(active) == 4 and all(type(v) is bool for v in active)):
+        return None
+    return {
+        "size": size[:2], "pivot": pivot[:2], "axes": ORIENTATION[orient],
+        "blend": BLENDING[blend], "life": life, "start": start, "end": end, "fps": fps,
+        "loopFrames": bool(layer.get("loopSpriteAnimation")),
+        "blendFrames": bool(layer.get("enableFrameBlend")),
+        "color": [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)],
+        "alpha": alpha * ((packed & 255) / 255),
+    }
+
+
+def export_scene_ambient_sprites(
+    game_data, scene, entities, component_by_type, world_transform, glb, *, variant_label=None,
+):
+    """Emit fixed scene-add sprites. Unsupported particle layers remain with the client."""
+    emitters = {}
+    for node in scene.get("#dataNodes", []):
+        if node.get("##name") == "ParticleEmitterNode":
+            raw = decode_bytes(node.get("#id"))
+            if raw is not None and len(raw) == 8:
+                emitters[int.from_bytes(raw, "little")] = node
+    atlases = {}
+    sprites = []
+    variants = {}
+    for path, entity in entities:
+        parent = path.rsplit(".#hierarchy[", 1)[0]
+        variant = (variant_label(entity) if variant_label else None) or variants.get(parent)
+        if variant is not None:
+            variants[path] = variant
+        visibility = entity.get("visibility", 0)
+        action = component_by_type(entity, "ActionComponent")
+        effect = component_by_type(entity, "ParticleEffectComponent")
+        lod = component_by_type(entity, "LodComponent")
+        if not action or not effect or not lod or visibility & 3:
+            continue
+        own_starts = [item for item in action.values() if isinstance(item, dict)
+                      and item.get("act.event") == SCENE_ADDED and item.get("act.type") == PARTICLE_START
+                      and item.get("act.entityName") in ("*** Self ***", entity.get("name"))]
+        if len(own_starts) != 1:
+            continue
+        start = own_starts[0]
+        delay = start.get("act.delay")
+        duration = effect.get("pe.effectDuration")
+        if not (_finite(delay) and delay >= 0 and start.get("act.delayVariation") == 0
+                and start.get("act.stopAfterNRepeats") == -1 and start.get("act.stopWhenEmpty") is False
+                and _finite(duration) and duration > 0 and effect.get("pe.repeatsCount") == 0xFFFFFFFF
+                and effect.get("pe.startFromTime") == 0):
+            continue
+        transform = world_transform(entity)
+        if not _is_unit_scale(transform["scale"]):
+            continue
+        rotation = transform["rotation"]
+        rotated = rotation != IDENTITY_QUAT
+        if rotated and not (len(rotation) == 4 and all(_finite(v) for v in rotation)):
+            continue
+        distances = [(lod.get("lc.loddist") or {}).get(f"distance{i}") for i in range(4)]
+        if not all(_finite(value) for value in distances) or sorted(distances) != distances:
+            continue
+        for instance in effect.get("pe.emitters", []):
+            emitter = _emitter(emitters, instance)
+            if not emitter or instance.get("emitter.rotation") != IDENTITY_QUAT \
+                    or not _is_unit_scale(instance.get("emitter.scale")):
+                continue
+            local = instance.get("emitter.position", [])
+            if len(local) != 3 or not all(map(_finite, local)):
+                continue
+            position = [a + b for a, b in zip(transform["translation"], local)]
+            for layer in emitter.get("layers", []):
+                sprite = _fixed_sprite(layer, emitter)
+                particles = False
+                if sprite is None:
+                    sprite = _particle_sprite(layer, emitter)
+                    particles = sprite is not None
+                source = layer.get("spritePath")
+                if sprite is None or not isinstance(source, str):
+                    continue
+                # A stationary, constant sprite is identical across effect restarts.
+                if not particles and sprite["fps"] and effect.get("pe.clearOnRestart") is not True:
+                    continue
+                # Fixed quads orient against authored axes: keep them on
+                # unrotated entities. Particle layers rotate their spawn frame
+                # with the entity (ParticleEffectSystem.cpp newTransform).
+                if not particles and rotated:
+                    continue
+                if source not in atlases:
+                    try:
+                        image, frames = _atlas(game_data, source)
+                    except (OSError, ValueError, UnicodeError):
+                        atlases[source] = None
+                    else:
+                        texture = glb.add_texture(("ambientSprite", source), image, "image/png")
+                        atlases[source] = (texture, frames)
+                if atlases[source] is None:
+                    continue
+                texture, frames = atlases[source]
+                if particles:
+                    # Rate-based layers evaluate analytically; ship every atlas
+                    # frame only when the layer animates over life.
+                    emission = sprite.pop("emissionBasis", None)
+                    basis = rotation if rotated else None
+                    if emission is not None and not _is_identity_quat(emission):
+                        basis = _quat_mul(rotation if rotated else IDENTITY_QUAT, emission)
+                    animated = (sprite.get("frameFPS") or 0) > 0 or sprite.get("randomFrameOnStart") is True
+                    entry = {
+                        **sprite, "particles": True, "position": position, "texture": texture,
+                        "frames": frames if animated else frames[:1],
+                        "duration": duration, "offset": delay,
+                        "lod": {"distances": distances, "active": layer["activeLODS"]},
+                    }
+                    if basis is not None and not _is_identity_quat(basis):
+                        entry["basis"] = basis
+                    if variant is not None:
+                        entry["mdVariant"] = variant
+                    sprites.append(entry)
+                    continue
+                sprites.append({
+                    **sprite, "position": position, "texture": texture,
+                    "frames": frames if sprite["fps"] else frames[:1],
+                    "duration": duration, "offset": delay,
+                    "lod": {"distances": distances, "active": layer["activeLODS"]},
+                    **({"mdVariant": variant} if variant is not None else {}),
+                })
+    return sprites

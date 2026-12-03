@@ -2200,6 +2200,22 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
 
     # ---- GLB + sidecar + 地面贴图 ----
     scene_extras = {"surfaceFlags": 1}   # 材质级 water/sky 标记为权威（见 _build_material）
+    from export_map_ambient_sprites import export_scene_ambient_sprites
+
+    sprites = export_scene_ambient_sprites(
+        game_data, scene, iter_entities_recursive(scene), component_by_type,
+        world_transform, glb, variant_label=entity_variant_label,
+    )
+    fixed, particles = [], []
+    for sprite in sprites:
+        (particles if sprite.pop("particles", False) else fixed).append(sprite)
+    if fixed:
+        scene_extras["ambientSprites"] = fixed
+        stats["ambient_sprites"] = len(fixed)
+    if particles:
+        scene_extras["ambientParticles"] = particles
+        stats["ambient_particles"] = len(particles)
+
     if variant_by_map_id:
         scene_extras["variantByMapId"] = variant_by_map_id
     elif variant_mapping_incomplete(variant_labels, variant_by_map_id):
