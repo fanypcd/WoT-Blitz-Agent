@@ -1619,7 +1619,11 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   位移 `dir×(100/60)×windAge²/2`；多条风叠加。只支持 `turbulenceLine=0`、
   `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风（湍流/噪声风仍 fail-closed）。
 - **与客户端的已知差异**（交付记录）：客户端用实时帧步与全局 RNG；运行时改为按粒子索引
-  的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动不单独建模；
+  的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动按 1s 发射
+  窗口的稳定哈希确定性折算（每窗口 `round(number + variation×hash(window))`，稳态池跨
+  `ceil(life+lifeVariation)` 个窗口，variation=0 保持原解析池 `ceil(number×maxLife)`），
+  不再整体忽略；Y 轴尺寸在缺省 `sizeOverLifeY`（导出器保证此时 X/Y 曲线相同）下跟随 X
+  曲线并带独立 `sizeVariation` 采样，不再重复乘基础宽度；
   `isLong`/`scaleVelocityFactor` 的拉伸四边形按摄像机朝向 billboard 渲染；
   `softParticles` 的深度柔化未实现（alpha 混合边界可能比客户端硬）。
 - **时钟接线**：回放/查看器用回放时钟写 `uTime`；地图预览没有回放时钟，`renderLoop.ts`
