@@ -961,6 +961,8 @@ def export_scene_ambient_sprites(
                     continue
                 if soft_depth is not None:
                     sprite["softDepthSlope"] = soft_depth
+                if type(layer.get("enableFog")) is bool:
+                    sprite["mapFog"] = layer["enableFog"]
                 # A stationary, constant sprite is identical across effect restarts.
                 if not particles and not one_shot and effect.get("pe.clearOnRestart") is not True:
                     if sprite["fps"]:

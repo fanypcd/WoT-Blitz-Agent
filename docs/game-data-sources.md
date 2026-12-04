@@ -8,7 +8,7 @@
 
 同一 SC2动作结构也用于独立骨骼动作和静态场景切换。诺曼底的两架额外飞机各以 0.25 倍速单次播放约 9.7 秒的 DVAF 轨道，播放完成回到首帧。矿山的矿塔在开战 3 秒由完好切到作者指定的两个残骸批次，邻接倒塌网格在第 3.2 秒以 5 倍速单次播放约 15.042 秒的轨道。荷兰的风车在 3.6 秒由完好网格切换到两个破损批次。静态和带骨架的分支均核对全部作者网格批次，分支缺失或骨骼无法绑定时保留初始状态。
 
-荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 和 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 delay 线性推进。导出 `dynamicFog`，累加得到每个绝对键时间。消费端核对 `VERTEX_FOG`、`FOG_LINEAR` 以及逐图颜色和限制，采用 `vp-fog-math.slh` 中的视空间欧氏距离和雾上限。未到开战时沿用地图静态雾参数。当前支持地形、常规布景、光照图、树、草和地图粒子。荒原无水体材质，半空间和大气分支暂不接入。
+荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 和 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 delay 线性推进。导出 `dynamicFog`，累加得到每个绝对键时间。消费端核对 `VERTEX_FOG`、`FOG_LINEAR` 以及逐图颜色和限制，采用 `vp-fog-math.slh` 中的视空间欧氏距离和雾上限。未到开战时沿用地图静态雾参数。当前支持地形、常规布景、光照图、树和草。DAVA 材质键在粒子图层的 `enableFog` 关闭时屏蔽继承的全局顶点雾。导出将该布尔值记录为 `mapFog`。荒原候选的 46 层进场粒子均关闭此开关。渲染器对启用动态雾的粒子按实际混合方式合成，保留全透明像素。荒原无水体材质，半空间和大气分支暂不接入。
 
 荷兰八层固定发光的线性透明度和颜色键保留在 glTF，主相机使用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。贴图和软深度仍各自走原源字段。 `ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移，再应用保持长度的变换。现对同类发射器都按该顺序处理，影响梅德韦德科沃的十层和荷兰发光位置。
 
