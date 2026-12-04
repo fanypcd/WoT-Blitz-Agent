@@ -847,6 +847,17 @@ def _append_scheduled(sprites, layer, delays):
         sprites.append(entry)
 
 
+def _map_effect_layers(emitter, one_shot, duration):
+    from export_map_nested_particles import nested_rate_layers
+
+    for layer in emitter.get("layers", []):
+        if layer.get("layerType") == "superEmitter":
+            if one_shot:
+                yield from nested_rate_layers(layer, emitter, duration)
+        else:
+            yield layer, None
+
+
 def export_scene_ambient_sprites(
     game_data, scene, entities, component_by_type, world_transform, glb, *, variant_label,
     fragment_times=None, mesh_particles=None,
@@ -932,12 +943,14 @@ def export_scene_ambient_sprites(
                 except ValueError:
                     continue
             position = [a + b for a, b in zip(transform["translation"], local)]
-            for layer in emitter.get("layers", []):
+            for layer, nested in _map_effect_layers(emitter, one_shot, duration):
                 if mesh_particles is not None and layer.get("layerType") == "mesh":
                     if not battle_start and effect.get("pe.clearOnRestart") is True:
                         mesh_particles.add(layer, emitter, position, duration, delays[0], distances, variant)
                     continue
-                if one_shot:
+                if nested is not None:
+                    sprite, particles = nested, True
+                elif one_shot:
                     sprite, particles = _battle_one_shot_layer(layer, emitter, duration)
                 else:
                     sprite = _fixed_sprite(layer, emitter, allow_soft=True)

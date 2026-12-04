@@ -212,3 +212,27 @@ def test_battle_spark_preserves_frequency_wind_and_native_color_precedence():
     assert "birthTint" not in with_life_color
     unsupported = {**layer, "forces": [{**force, "turbulenceLine": 1}]}
     assert _battle_one_shot_layer(unsupported, emitter, 1) == (None, False)
+
+def test_finite_nested_parent_keeps_source_forces_and_inheritance():
+    from export_map_nested_particles import nested_rate_layers
+
+    common = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4, "number": 120,
+        "life": .5, "endTime": .12, "startTime": 0., "size3d": [0, 0, 1],
+        "inheritPosition": False, "particleOrientation": 1, "blending": 1,
+    }
+    child = {**common, "number": 15, "inheritPosition": True, "spritePath": "flare"}
+    inner = {"type": 0, "shortEffect": False, "shockwaveMode": 0,
+             "generateOnSurface": False, "emissionVector": [0, 0, 1], "layers": [child]}
+    parent = {**common, "layerType": "superEmitter", "innerEmitter": inner,
+              "simplifiedForces": [{"force": [0, 0, .1], "worldAlign": False,
+                                    "forceOverLife": [2, [[1, 1, 0], [1, .4, 1]]]}]}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False, "emissionVector": [0, 0, 1]}
+    [(source_child, sprite)] = list(nested_rate_layers(parent, emitter, 5))
+    assert source_child is child
+    graph = sprite["nestedSource"]
+    assert graph["inheritPosition"] is True
+    assert graph["source"]["birthWindow"] == [0., .12]
+    assert graph["source"]["simple"] == {"vector": [0, 0, .1], "curve": [[0, 1], [1, .4]], "world": False}
+    assert not list(nested_rate_layers({**parent, "isLooped": True}, emitter, 5))
+    assert not list(nested_rate_layers({**parent, "lifeVariation": 1.0}, emitter, 5))
