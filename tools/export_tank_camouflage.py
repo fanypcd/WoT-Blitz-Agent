@@ -513,8 +513,8 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     roots, stats, _ = export_visual(
                         entry["path"], glb, textures[entry["path"]], "semantic",
                         entry["path"].name, scene=part_scene, authored_pose=True,
-                        initial_transform=transform, image_format="png",
-                        texture_motion=True, attachment_skin=True)
+                        initial_transform=transform, image_format="png", require_lod_component=False,
+                        texture_motion=True, attachment_skin=True, skip_missing_base=True)
                 effects = collect_effects(entry["path"], part_scene, transform, anchor,
                                           effect_starts=starts)
                 if not roots and not (effects.get("rendered") or effects.get("rendered_sprite")):
@@ -526,7 +526,12 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                 attachment_roots.extend(roots)
                 installed.add(entry["item"])
                 exported += 1
-                required_textures.extend(stats.get("required_tex_fail", []))
+                # Part scenes follow the attachment contract: a material whose
+                # albedo is absent ships no batch, and only then are its
+                # missing slots tolerated as diagnostics instead of failing
+                # the whole preset.
+                if not stats.get("skipped_missing_base"):
+                    required_textures.extend(stats.get("required_tex_fail", []))
                 attachments.append({"slot": entry["slot"], "item": entry["item"],
                                     "source": entry["path"].relative_to(root).as_posix(),
                                     "transform": slot_trs, "anchor": anchor, "meshes": stats["meshes"],

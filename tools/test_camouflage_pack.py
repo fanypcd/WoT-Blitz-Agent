@@ -7,7 +7,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from camouflage_pack import export_files, install_tree
-from export_tank_camouflage_pack import preview_entry
+from export_tank_camouflage_pack import consolidate_previews, preview_entry
 
 
 class CamouflagePackTests(unittest.TestCase):
@@ -46,6 +46,29 @@ class CamouflagePackTests(unittest.TestCase):
             }})
             self.assertEqual(entry["file"], "models/19537/skin3_gb_vickers_light_105/model.glb")
             self.assertEqual(entry["states"]["destroyed"], {"scene": 1, "partial": True})
+
+    def test_consolidate_previews_shares_identical_bytes_and_keeps_distinct_ones(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            keys = ["skin_x", "skin_x_1stauc_lot2", "skin_x_1stauc_lot3", "skin_y"]
+            for key in keys:
+                folder = out / "models" / "4481" / key
+                folder.mkdir(parents=True)
+                (folder / "model.glb").write_bytes(b"same bytes" if key.startswith("skin_x") else b"other bytes")
+                (folder / "model.json").write_text("{}", encoding="utf-8")
+            items = [{"key": key, "presets": {"4481": {"preview": {
+                "file": f"models/4481/{key}/model.glb"}}}} for key in keys]
+            shared = consolidate_previews(items, out)
+            self.assertEqual(shared, {"sharedPreviews": 2, "sharedPreviewBytes": 20})
+            for item in items[:3]:
+                self.assertEqual(item["presets"]["4481"]["preview"]["file"],
+                                 "models/4481/skin_x/model.glb")
+            self.assertEqual(items[3]["presets"]["4481"]["preview"]["file"],
+                             "models/4481/skin_y/model.glb")
+            survivors = sorted(path.relative_to(out).as_posix()
+                               for path in (out / "models").rglob("*") if path.is_file())
+            self.assertEqual(survivors, ["models/4481/skin_x/model.glb", "models/4481/skin_x/model.json",
+                                         "models/4481/skin_y/model.glb", "models/4481/skin_y/model.json"])
 
     def test_animation_mask_previews_preserve_rgb_and_original_alpha(self):
         from PIL import Image

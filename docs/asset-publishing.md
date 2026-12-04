@@ -30,6 +30,7 @@ python scripts/export_asset_pack.py --data "$data" --out "$pack" --refresh-manif
 
 1. 用 `asset_overlay_bundle.py prepare --complete --base-manifest <origin-manifest> --overlay <candidate> --bundle <delta.zip>` 生成完整 manifest 对应的字节差异。已独立验证的同版补件可以省去 `--complete`，此时 `--overlay` 只放已核准的新增或替换文件。
 2. 上传到 `/srv/wotb-assets/incoming-<batch>/`。主机使用 `asset_overlay_bundle.py materialize --base releases/<old> --bundle <delta.zip> --out releases/<new>`，或按对象库流程 import/materialize。增量打包器验证基线 manifest，原有内容通过硬链接复用。[*对象库操作*](asset-store.md)
+   `cp -al` 克隆之后，`manifest.json`/`version.json`/`delta.json` 与上一 release 共享 inode：重算或改写这些元文件必须 **unlink + 临时文件 + `os.replace`**，用 `open('w')` 截断会把上一 release 的同名元文件一起改坏。overlay 差异清单必须保留命名空间前缀（`camouflage/…`），否则文件会落到 release 根的错误层级。
 3. 给新 release `asset_release.py stamp`，生成 `delta.json`，以 `asset_release.py verify --pack <release> --full` 对所有文件重算哈希。切换前确认目标 dataset 仍指向本批使用的基线，再运行 `dataset.sh link`。默认版本只由 `dataset.sh default` 管理。
 4. 公网回读 `versions.json`，并运行 `asset_overlay_bundle.py verify-origin --url https://assets.wotbtools.com/v/<dataset> --release <new> --bundle <delta.zip>`。该命令校验公开版本身份和 manifest，并重新下载所有新增或变更的文件比对 SHA-256。运行 WotbTools `deploy/assets/verify.sh`。保留上一 release，回滚使用 `dataset.sh rollback`。COS 仅用于旧版回滚。
 5. 新正式版本追加 `data/version_lineage.json` 的相邻关系。核对浏览器在线版本比对，以及仍依赖 `/diffs` 的客户端使用的静态派生数据。数据总账记录本次正式 release、文件数、回读结果与缺口。[*数据总账*](data-inventory.md) · [*版本比对通道*](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)

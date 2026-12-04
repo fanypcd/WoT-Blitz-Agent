@@ -197,6 +197,46 @@ def preview_entry(out: Path, folder: Path, result: dict) -> dict:
     return entry
 
 
+def consolidate_previews(items: list, out: Path) -> dict:
+    """Point byte-identical preset GLBs at one file and drop the extra copies.
+
+    The client registers the same skin visual once per auction lot (and some
+    twin presets), so the export would otherwise carry the identical GLB once
+    per registration. Scene indices stay valid for every sharer because the
+    bytes are identical by definition.
+    """
+    groups: dict[str, list[Path]] = {}
+    previews = [p["preview"] for item in items for p in item.get("presets", {}).values()
+                if p["preview"].get("file")]
+    for preview in previews:
+        file = out / preview["file"]
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        groups.setdefault(digest, []).append(file)
+    saved = 0
+    for files in groups.values():
+        if len(files) < 2:
+            continue
+        canonical = min(files)
+        for file in files:
+            if file == canonical:
+                continue
+            for preview in previews:
+                if preview["file"] == file.relative_to(out).as_posix():
+                    preview["file"] = canonical.relative_to(out).as_posix()
+            saved += file.stat().st_size
+            file.unlink()
+            (file.parent / "model.json").unlink(missing_ok=True)
+            try:
+                file.parent.rmdir()
+            except OSError:
+                # A folder with unexpected extra files keeps them; the
+                # inventory still lists whatever survives on disk.
+                pass
+            print(f"[camouflage] shared preview {file.parent.name} -> {canonical.parent.name}", flush=True)
+    return {"sharedPreviews": sum(len(files) - 1 for files in groups.values() if len(files) > 1),
+            "sharedPreviewBytes": saved}
+
+
 def preview_task(task: tuple) -> tuple[str, str, dict]:
     root, out, model, tank_id, key, look, parts = task
     folder = out / "models" / tank_id / key
@@ -312,6 +352,7 @@ def export_all(root: Path, out: Path, catalog: dict, rows: dict, looks: dict,
             item_by_key[key]["presets"][tank_id]["preview"] = result
             if count % 25 == 0:
                 print(f"[camouflage] {count}/{len(tasks)} preset previews attempted", flush=True)
+    shared = consolidate_previews(items, out)
     status = Counter("ready" if p["preview"].get("file") else "unresolved"
                      for item in items for p in item.get("presets", {}).values())
     media = export_media(root, out, out)
@@ -319,7 +360,8 @@ def export_all(root: Path, out: Path, catalog: dict, rows: dict, looks: dict,
     index = {"schema": 1, "gameVersion": catalog["gameVersion"],
              "counts": {"items": len(items), "patterns": len(textures), "mipPatterns": mip_patterns,
                         "vehicles": len(by_id) - len(vehicle_errors),
-                        "sourceFiles": len(resources.files), "staticPreviews": dict(status), **media},
+                        "sourceFiles": len(resources.files), "staticPreviews": dict(status),
+                        **shared, **media},
              "catalog": "catalog.json", "patterns": "patterns.json",
              "masks": "masks.json", "icons": "icons.json",
              "resources": "resources.json", "items": items, "picker": catalog["picker"],
