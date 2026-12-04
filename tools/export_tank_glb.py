@@ -1379,6 +1379,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         skin_index = None
         skeleton_children: list[int] = []
         joint_nodes: list[int] = []
+        skinned_batches = 0
         if skeleton and rc:
             raw_joints = skeleton.get("joints") or {}
             if not isinstance(raw_joints, dict) or not raw_joints:
@@ -1512,6 +1513,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 batch_node = glb.node(bk, mesh=mesh_index)
                 if skin_index is not None and joints is not None:
                     glb.nodes[batch_node]["skin"] = skin_index
+                    skinned_batches += 1
                 mesh_nodes.append(batch_node)
                 if capture_phase:
                     # The native wave reads vertex Y before static transforms
@@ -1523,6 +1525,13 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                     stats.setdefault("nativeCamoPhase", {})[name] = row
                 stats["meshes"] += 1
                 stats["tris"] += len(idx) // 3
+        if skin_record is not None and not skinned_batches:
+            # Every skinned batch of this entity was filtered out (no
+            # LodComponent render or a dropped missing-albedo material). The
+            # skeleton has nothing to deform, so its MotionComponent clip must
+            # not ship against joints the scene never shows.
+            stats["attachmentSkins"].remove(skin_record)
+            stats["attachment_skin_joints"] -= len(joint_nodes)
         kids = []
         for k in nested(e):
             kn = k.get("name")
