@@ -6,6 +6,7 @@
 """
 import pathlib
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
@@ -14,6 +15,7 @@ from export_map_ambient_sprites import (  # noqa: E402
     UNIT_SCALE_EPSILON,
     _is_unit_scale,
     _particle_sprite,
+    export_scene_ambient_sprites,
 )
 
 
@@ -51,6 +53,44 @@ def test_particle_without_size_curve_exports_curve_shape():
     assert entry is not None
     assert entry["sizeOverLife"] == [[0.0, 1.0]]
     assert entry["alphaOverLife"] == [[0.0, 1.0]]
+
+
+def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
+    from export_map_ambient_sprites import SCENE_ADDED, PARTICLE_START, IDENTITY_QUAT
+
+    instance = {"emitter.rotation": IDENTITY_QUAT, "emitter.scale": [1, 1, 1], "emitter.position": [0, 0, 0]}
+    action = {"start": {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "*** Self ***",
+                        "act.delay": 0, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
+                        "act.stopWhenEmpty": False}}
+    emitter = {"layers": [{"spritePath": "fixed", "activeLODS": [True] * 4},
+                          {"spritePath": "rate", "activeLODS": [True] * 4}]}
+    effect = {"pe.effectDuration": 2, "pe.repeatsCount": 0xFFFFFFFF, "pe.startFromTime": 0,
+              "pe.emitters": [instance]}
+    lod = {"lc.loddist": {f"distance{i}": i for i in range(4)}}
+
+    def enabled(label=None):
+        return {"variant": label, "ActionComponent": action, "ParticleEffectComponent": effect,
+                "LodComponent": lod}
+
+    entities = [
+        ("#hierarchy[0]", {"variant": "A"}),
+        ("#hierarchy[0].#hierarchy[0]", enabled()),
+        ("#hierarchy[0].#hierarchy[1]", enabled("B")),
+        ("#hierarchy[1]", enabled()),
+    ]
+    from types import SimpleNamespace
+    glb = SimpleNamespace(add_texture=lambda *_: 1)
+    transform = {"translation": [0, 0, 0], "rotation": IDENTITY_QUAT, "scale": [1, 1, 1]}
+    with patch("export_map_ambient_sprites._emitter", return_value=emitter), \
+         patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
+         patch("export_map_ambient_sprites._fixed_sprite",
+               side_effect=lambda layer, _: {"fps": 0} if layer["spritePath"] == "fixed" else None), \
+         patch("export_map_ambient_sprites._particle_sprite", return_value={}):
+        entries = export_scene_ambient_sprites(None, {}, entities, dict.get, lambda _: transform, glb,
+                                               variant_label=lambda entity: entity.get("variant"))
+    assert [(row.get("mdVariant"), row.get("particles", False)) for row in entries] == [
+        ("A", False), ("A", True), ("B", False), ("B", True), (None, False), (None, True),
+    ]
 
 
 if __name__ == "__main__":
