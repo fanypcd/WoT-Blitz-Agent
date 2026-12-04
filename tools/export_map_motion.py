@@ -1,7 +1,8 @@
-"""Export the exact rigid subset of scene-added SimpleMotion map entities."""
+"""Export authored SimpleMotion map entities."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from pathlib import Path
 import struct
@@ -10,7 +11,7 @@ import numpy as np
 
 from attachment_preview_actions import _resolve_targets
 from export_attachment_motion import read_attachment_clip
-from export_tank_glb import dava_joint_matrix, matrix_trs, vertex_offsets
+from export_tank_glb import dava_joint_matrix, decode_skin_vertices, matrix_trs, vertex_offsets
 from wotb_sc2 import decode_bytes
 
 
@@ -63,7 +64,73 @@ def _pose_and_clip(skeleton: dict, motion_path: Path):
     return pose, inverse.T.ravel().tolist(), channels, duration
 
 
-def collect_rigid_map_motion(directory, entities, instances, groups, component, variant_labels, battle_paths=()):
+@dataclass(frozen=True)
+class MapSkin:
+    poses: list[dict]
+    parents: list[int]
+    inverses: list[list[float]]
+    channels: list[list[dict]]
+    bindings: list[tuple[np.ndarray, np.ndarray]]
+
+
+def _skin_and_clip(skeleton, motion_path, render, batches, groups):
+    joints = skeleton.get("joints")
+    count = skeleton.get("jointsCount")
+    if (not isinstance(joints, dict) or type(count) is not int or not 1 <= count <= 65535
+            or list(joints) != [f"{i:04d}" for i in range(count)]):
+        raise ValueError("invalid skeleton index table")
+    poses, parents, inverses, uids = [], [], [], []
+    for index, joint in enumerate(joints.values()):
+        parent, uid = joint.get("joint.parentIndex"), joint.get("joint.uid")
+        if (parent != 0xffffff and (type(parent) is not int or not 0 <= parent < index)
+                or not isinstance(uid, str) or not uid or uid in uids):
+            raise ValueError("invalid skeleton parent or UID")
+        local = dava_joint_matrix(joint.get("joint.bindPose"), "map joint bind")
+        inverse = dava_joint_matrix(joint.get("joint.invBindPose"), "map joint inverse bind")
+        translation, rotation, scale = matrix_trs(local, signed_scale=True)
+        poses.append({"translation": translation, "rotation": rotation, "scale": scale})
+        parents.append(parent)
+        inverses.append(inverse.T.ravel().tolist())
+        uids.append(uid)
+    if parents.count(0xffffff) != 1:
+        raise ValueError("expected exactly one root joint")
+
+    duration, tracks = read_attachment_clip(motion_path)
+    channels = [[] for _ in joints]
+    for track in tracks:
+        if track["uid"] not in uids:
+            continue
+        index = uids.index(track["uid"])
+        fields = track["channels"]
+        targets = [ch["target"] for ch in fields]
+        if (channels[index] or len(set(targets)) != len(targets)
+                or any(ch["interpolation"] != (ch["target"] == "rotation") for ch in fields)):
+            raise ValueError("ambiguous SimpleMotion track")
+        channels[index] = fields
+    if not any(channels) or not math.isfinite(duration) or duration <= 0:
+        raise ValueError("missing compatible DVAF channels")
+
+    bindings = []
+    sources = render.get("ro.batches", {})
+    for datasource, material in batches:
+        matching = [
+            decode_bytes(render.get(f"skinnedObject.batch{int(index)}.targetsData"))
+            for index, batch in sources.items()
+            if isinstance(batch, dict) and batch.get("rb.datasource") == datasource
+            and batch.get("rb.nmatname") == material
+        ]
+        if (not matching or not matching[0] or len(matching[0]) % 4
+                or any(targets != matching[0] for targets in matching)):
+            raise ValueError("missing or ambiguous skin target table")
+        targets = np.frombuffer(matching[0], dtype="<u4")
+        skin = decode_skin_vertices(groups.get(datasource, {}))
+        if skin is None or int(skin[0].max()) >= len(targets) or int(targets.max()) >= count:
+            raise ValueError("skin vertex index outside the batch or skeleton")
+        bindings.append((targets[skin[0]].astype("<u2"), skin[1]))
+    return MapSkin(poses, parents, inverses, channels, bindings), duration
+
+
+def collect_rigid_map_motion(directory, entities, instances, groups, component, variant_labels, battle_paths=(), active_state_paths=()):
     """Collect independently schedulable rigid entities without changing renderability."""
     by_path = dict(entities)
     batches = {}
@@ -98,10 +165,11 @@ def collect_rigid_map_motion(directory, entities, instances, groups, component, 
         if not enter:
             continue
         try:
-            if len(owned_actions) != 1 or enter[0][0] is not entity:
+            if len(owned_actions) != 1 or (enter[0][0] is not entity and path not in active_state_paths):
                 raise ValueError("motion is shared or also controlled by another action")
             action = enter[0][1]
-            if (action.get("act.entityName") != "*** Self ***" or action.get("act.delayVariation") != 0
+            if ((enter[0][0] is entity and action.get("act.entityName") != "*** Self ***")
+                    or action.get("act.delayVariation") != 0
                     or action.get("act.stateActivated") != -1 or action.get("act.switchIndex") != -1
                     or action.get("act.motionFrameTime") != 0 or action.get("act.motionSpeed") != 1):
                 raise ValueError("unsupported scene-added motion action")
@@ -115,18 +183,25 @@ def collect_rigid_map_motion(directory, entities, instances, groups, component, 
                 raise ValueError("invalid motion timing")
             parents = path.split(".#hierarchy")[:-1]
             ancestors = [".#hierarchy".join(parents[:end]) for end in range(2, len(parents) + 1)]
-            if any(component(by_path[key], "StateSwitcherComponent") for key in [*ancestors, path]):
+            if (path not in active_state_paths
+                    and any(component(by_path[key], "StateSwitcherComponent") for key in [*ancestors, path])):
                 raise ValueError("motion is under a state switch")
             render = component(entity, "RenderComponent")["rc.renderObj"]
-            if not all(uses_rigid_root(render, ds, mid, groups.get(ds, {})) for ds, mid in batches[path]):
-                raise ValueError("one or more selected batches lack a complete rigid root binding")
             clipfile = motion.get("motion.filepath")
             if not isinstance(clipfile, str) or Path(clipfile).suffix.lower() != ".anim":
                 raise ValueError("unsupported motion descriptor")
             packed = directory / (clipfile + ".dvpl")
-            if not packed.resolve().is_relative_to(directory.resolve()):
-                raise ValueError("motion path leaves the scene directory")
-            pose, inverse, channels, duration = _pose_and_clip(component(entity, "SkeletonComponent") or {}, packed)
+            resolved = packed.resolve()
+            shared = (directory.parent / "00_global_content").resolve()
+            if not (resolved.is_relative_to(directory.resolve()) or resolved.is_relative_to(shared)):
+                raise ValueError("motion path leaves the scene and its shared resources")
+            skeleton = component(entity, "SkeletonComponent") or {}
+            if skeleton.get("jointsCount") == 1 and all(
+                    uses_rigid_root(render, ds, mid, groups.get(ds, {})) for ds, mid in batches[path]):
+                pose, inverse, channels, duration = _pose_and_clip(skeleton, packed)
+            else:
+                pose, duration = _skin_and_clip(skeleton, packed, render, batches[path], groups)
+                inverse, channels = None, None
         except (ValueError, OSError, KeyError, struct.error) as error:
             skipped[path] = f"{entity.get('name')}: {error}"
             continue
@@ -150,7 +225,64 @@ def _animation_accessor(glb, values, kind):
     return len(glb.accessors) - 1
 
 
-def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None):
+def _append_animation_channels(glb, animation, index, channels):
+    for channel in channels:
+        values, target = channel["values"], channel["target"]
+        if target == "scale":
+            values = np.repeat(values, 3, axis=1)
+        animation["channels"].append({
+            "sampler": len(animation["samplers"]), "target": {"node": index, "path": target},
+        })
+        animation["samplers"].append({
+            "input": _animation_accessor(glb, channel["times"], "SCALAR"),
+            "output": _animation_accessor(glb, values, "VEC4" if target == "rotation" else "VEC3"),
+            "interpolation": "LINEAR",
+        })
+
+
+def _write_skin(glb, skin, children, world, variant):
+    first_joint = len(glb.nodes)
+    clip_name = f"wotb-map-motion-{first_joint}"
+    joints = list(range(first_joint, first_joint + len(skin.poses)))
+    animation = {"name": clip_name, "channels": [], "samplers": []}
+    for index, pose, channels in zip(joints, skin.poses, skin.channels):
+        glb.nodes.append({"name": f"{clip_name}-joint-{index}", **pose, "extras": {"mapMotionJoint": True}})
+        _append_animation_channels(glb, animation, index, channels)
+    for index, parent in zip(joints, skin.parents):
+        if parent != 0xffffff:
+            glb.nodes[joints[parent]].setdefault("children", []).append(index)
+
+    root = clip_name + "-mount"
+    mount = {"name": root, **world, "children": [first_joint, *children]}
+    if variant is not None:
+        mount["extras"] = {"mdVariant": variant}
+    mount_index = len(glb.nodes)
+    glb.nodes.append(mount)
+    skin_index = len(glb.skins)
+    glb.skins.append({
+        "joints": joints, "skeleton": first_joint,
+        "inverseBindMatrices": _animation_accessor(glb, skin.inverses, "MAT4"),
+    })
+    for index, (indices, weights) in zip(children, skin.bindings):
+        child = glb.nodes[index]
+        for key in world:
+            del child[key]
+        primitive, = glb.meshes[child["mesh"]]["primitives"]
+        attrs = dict(primitive["attributes"])
+        for key, values, component_type in (("JOINTS_0", indices, 5123), ("WEIGHTS_0", weights, 5126)):
+            view = glb.add_view(np.ascontiguousarray(values).tobytes())
+            attrs[key] = len(glb.accessors)
+            glb.accessors.append({
+                "bufferView": view, "componentType": component_type, "count": len(values), "type": "VEC4",
+            })
+        child.update({"mesh": len(glb.meshes), "skin": skin_index})
+        child.setdefault("extras", {})["mapMotion"] = True
+        glb.meshes.append({"primitives": [{**primitive, "attributes": attrs}]})
+    glb.animations.append(animation)
+    return {"clip": clip_name, "root": root}, mount_index
+
+
+def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None, mounts_by_path=None):
     """Wrap existing meshes with their authored root joint and standard glTF channels."""
     schedules = []
     for path, (pose, inv, channels, schedule, variant, expected) in motions.items():
@@ -160,6 +292,14 @@ def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=No
             continue
         first = glb.nodes[children[0]]
         world = {key: first[key] for key in ("translation", "rotation", "scale")}
+        if isinstance(pose, MapSkin):
+            identifiers, mount_index = _write_skin(glb, pose, children, world, variant)
+            schedules.append({**identifiers, **schedule})
+            if schedules_by_path is not None:
+                schedules_by_path[path] = schedules[-1]
+            if mounts_by_path is not None:
+                mounts_by_path[path] = mount_index
+            continue
         joint_index = len(glb.nodes)
         clip_name = f"wotb-map-motion-{joint_index}"
         glb.nodes.append({
@@ -168,6 +308,8 @@ def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=No
         mount = {"name": clip_name + "-mount", **world, "children": [joint_index]}
         if variant is not None:
             mount["extras"] = {"mdVariant": variant}
+        if mounts_by_path is not None:
+            mounts_by_path[path] = len(glb.nodes)
         glb.nodes.append(mount)
         for index in children:
             child = glb.nodes[index]
@@ -176,19 +318,7 @@ def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=No
             child["matrix"] = inv
             child.setdefault("extras", {})["mapMotion"] = True
         animation = {"name": clip_name, "channels": [], "samplers": []}
-        for channel in channels:
-            values, target = channel["values"], channel["target"]
-            if target == "scale":
-                values = np.repeat(values, 3, axis=1)
-            animation["channels"].append({
-                "sampler": len(animation["samplers"]),
-                "target": {"node": joint_index, "path": target},
-            })
-            animation["samplers"].append({
-                "input": _animation_accessor(glb, channel["times"], "SCALAR"),
-                "output": _animation_accessor(glb, values, "VEC4" if target == "rotation" else "VEC3"),
-                "interpolation": "LINEAR",
-            })
+        _append_animation_channels(glb, animation, joint_index, channels)
         glb.animations.append(animation)
         schedules.append({"clip": clip_name, **schedule})
         if schedules_by_path is not None:

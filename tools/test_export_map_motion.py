@@ -8,7 +8,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from export_map_battle_motion import collect_fragment_switches, write_fragment_visibility
+from export_map_battle_motion import (
+    collect_battle_motion_switches, collect_fragment_switches,
+    write_battle_motion_visibility, write_fragment_visibility,
+)
 from export_map_glb import GlbBuilder, component_by_type, iter_entities_recursive
 from export_map_motion import collect_rigid_map_motion, uses_rigid_root, write_rigid_map_motion
 
@@ -101,6 +104,70 @@ class MapMotionTest(unittest.TestCase):
         view = doc["bufferViews"][doc["accessors"][scale]["bufferView"]]
         self.assertEqual(struct.unpack_from("<6f", glb.buffer, view["byteOffset"]), (1, 1, 1, 2, 2, 2))
 
+    def test_timed_branch_maps_weighted_batch_slots_to_joint_uids(self):
+        scene, start, render = _scene()
+        owner = scene["#hierarchy"][0]
+        live = owner["#hierarchy"][0]
+        skeleton = live["components"]["2"]
+        skeleton["jointsCount"] = 2
+        skeleton["joints"]["0001"] = {
+            **skeleton["joints"]["0000"], "joint.uid": "second-joint", "joint.parentIndex": 0,
+        }
+        live["components"].pop("0")
+        initial = {"name": "initial", "components": {"0": {"comp.typename": "RenderComponent"}}}
+        owner["#hierarchy"].append(initial)
+        initial_path = "$.#hierarchy[0].#hierarchy[1]"
+        owner["components"] = {"0": {
+            "comp.typename": "StateSwitcherComponent", "ssc.statesCount": 2,
+            "ssc.activeState": 0, "ssc.state0": "initial", "ssc.state1": "aircraft",
+        }, "1": {
+            "comp.typename": "ActionComponent",
+            "0000": {**start, "act.type": 9, "act.event": 2, "act.userEventId": "onBattleStart",
+                     "act.delay": 0.125, "act.switchIndex": 1},
+            "0001": {**start, "act.event": 2, "act.userEventId": "onBattleStart",
+                     "act.entityName": "aircraft", "act.stopAfterNRepeats": 1},
+        }}
+        render["skinnedObject.batch0.targetsData"] = {"$bytes": "0100000000000000"}
+        one_vertex = struct.pack("<11f", 0, 0, 0, 0, 1, 0, 0, .75, .25, 0, 0)
+        group = {"vertexFormat": 1 | (1 << 14) | (1 << 15), "vertexCount": 1,
+                 "vertices": {"$bytes": one_vertex.hex()}}
+        entities = list(iter_entities_recursive(scene))
+        switches = collect_battle_motion_switches(entities, component_by_type)
+        self.assertEqual(set(switches), {MAIN_PATH})
+        duration, tracks = _clip()
+        tracks.append({"uid": "second-joint", "channels": tracks[-1]["channels"]})
+        instances = [("aircraft", WORLD, 2, 3, MAIN_PATH, "SkinnedMesh", 0, None)]
+        with patch("export_map_motion.read_attachment_clip", return_value=(duration, tracks)):
+            motions, skipped = collect_rigid_map_motion(
+                Path("client"), entities, instances, {2: group}, component_by_type, {},
+                battle_paths=switches, active_state_paths=switches)
+        self.assertEqual(skipped, {})
+        glb = GlbBuilder()
+        glb.meshes.append({"primitives": [{"attributes": {}}]})
+        glb.add_node(0, WORLD, "aircraft")
+        glb.add_node(0, WORLD, "initial")
+        mounts = {}
+        schedules = write_rigid_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped, mounts_by_path=mounts)
+        self.assertEqual(schedules[0]["startEvent"], "battleStart")
+        self.assertEqual(schedules[0]["delay"], .25)
+        self.assertEqual(len(glb.animations[0]["channels"]), 6)
+        self.assertEqual(glb.skins[0]["joints"], [2, 3])
+        self.assertEqual(glb.nodes[2]["children"], [3])
+        attrs = glb.meshes[glb.nodes[0]["mesh"]]["primitives"][0]["attributes"]
+        accessor = glb.accessors[attrs["JOINTS_0"]]
+        offset = glb.buffer_views[accessor["bufferView"]]["byteOffset"]
+        self.assertEqual(struct.unpack_from("<4H", glb.buffer, offset), (1, 0, 1, 1))
+        counts = {MAIN_PATH: (1, 1)}
+        self.assertFalse(write_battle_motion_visibility(glb, switches, mounts, {}, counts, {}))
+        self.assertIn(mounts[MAIN_PATH], glb.inactive_nodes)
+        glb.inactive_nodes.clear()
+        states = {MAIN_PATH: [0], initial_path: [1]}
+        events = write_battle_motion_visibility(glb, switches, mounts, states, counts, skipped)
+        self.assertEqual([row["at"] for row in events], [.125, .125])
+        self.assertEqual([row["after"] for row in events], [False, True])
+        self.assertEqual(glb.nodes[-1]["children"], [mounts[MAIN_PATH]])
+        self.assertTrue(glb.nodes[-1]["extras"]["mapInitiallyHidden"])
+
     def test_partial_bindings_fail_closed(self):
         scene, _, render = _scene()
         self.assertTrue(uses_rigid_root(render, 2, 3, _group()))
@@ -109,7 +176,7 @@ class MapMotionTest(unittest.TestCase):
         self.assertFalse(uses_rigid_root(bad_target, 2, 3, _group()))
         motions, skipped = _collect(scene, _group(last_joint=1))
         self.assertEqual(motions, {})
-        self.assertIn("complete rigid root binding", skipped[MAIN_PATH])
+        self.assertIn("skin vertex index outside", skipped[MAIN_PATH])
 
     def test_a_second_owner_disables_scene_added_motion_and_missing_batches_remain_static(self):
         scene, action, _ = _scene()
@@ -128,7 +195,7 @@ class MapMotionTest(unittest.TestCase):
         self.assertEqual(glb.animations, [])
         self.assertIn("were not exported", skipped[MAIN_PATH])
 
-    def test_authored_fragment_finish_enables_inactive_branch_with_unambiguous_state_fields(self):
+    def test_authored_fragment_finish_uses_switch_index_not_the_state_event_filter(self):
         scene, start, _ = _scene()
         start.update({"act.event": 2, "act.userEventId": "onBattleStart", "act.stopAfterNRepeats": 1})
         mesh = scene["#hierarchy"][0]["#hierarchy"][0]
@@ -162,8 +229,9 @@ class MapMotionTest(unittest.TestCase):
         self.assertEqual(glb.nodes[4]["extras"], {"mapVisibilityTarget": True, "mapInitiallyHidden": True})
         self.assertEqual(glb.nodes[4]["children"], [1])
 
-        crash["act.stateActivated"] = 0
-        crash["act.switchIndex"] = 1
+        crash["act.stateActivated"] = -1
+        self.assertTrue(collect_fragment_switches(iter_entities_recursive(scene), component_by_type))
+        crash["act.switchIndex"] = -1
         self.assertFalse(collect_fragment_switches(iter_entities_recursive(scene), component_by_type))
 
 

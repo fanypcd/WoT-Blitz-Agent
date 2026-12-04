@@ -15,6 +15,84 @@ class FragmentSwitch:
     after: frozenset[str]
 
 
+@dataclass(frozen=True)
+class BattleMotionSwitch:
+    delay: float
+    before: frozenset[str]
+    after: frozenset[str]
+
+
+def collect_battle_motion_switches(entities, component):
+    """Find paired battle-start commands to show a branch, then start its clip."""
+    by_path = dict(entities)
+    paths = {id(entity): path for path, entity in by_path.items()}
+    result = {}
+    for path, entity in entities:
+        switch = component(entity, "StateSwitcherComponent") or {}
+        original, count = switch.get("ssc.activeState"), switch.get("ssc.statesCount")
+        if type(count) is not int or type(original) is not int or not 0 <= original < count:
+            continue
+        actions = [a for a in (component(entity, "ActionComponent") or {}).values()
+                   if isinstance(a, dict) and a.get("act.event") == 2
+                   and a.get("act.userEventId") == "onBattleStart"]
+        selectors = [a for a in actions if a.get("act.type") in (8, 9)]
+        starts = [a for a in actions if a.get("act.type") == 6]
+        if len(selectors) != 1 or len(starts) != 1:
+            continue
+        selector, start = selectors[0], starts[0]
+        state, at, start_at = selector.get("act.switchIndex"), selector.get("act.delay"), start.get("act.delay")
+        if (selector.get("act.entityName") != "*** Self ***" or selector.get("act.delayVariation") != 0
+                or type(state) is not int or not 0 <= state < count or state == original
+                or type(at) not in (float, int) or type(start_at) not in (float, int)
+                or not 0 <= at <= start_at < math.inf):
+            continue
+        name = start.get("act.entityName")
+        if not isinstance(name, str):
+            continue
+        target = _resolve_targets(entity, name)
+        if len(target) != 1 or not component(target[0], "MotionComponent"):
+            continue
+        active = paths[id(target[0])]
+        branches = []
+        for index in (original, state):
+            branch_name = switch.get(f"ssc.state{index}")
+            matches = [k for k in by_path if k.rsplit(".#hierarchy", 1)[0] == path
+                       and by_path[k].get("name") == branch_name]
+            if not isinstance(branch_name, str) or len(matches) != 1:
+                break
+            branch = matches[0]
+            render_paths = frozenset(k for k in by_path if (k == branch or k.startswith(branch + ".#hierarchy"))
+                                     and component(by_path[k], "RenderComponent"))
+            branches.append(render_paths)
+        if len(branches) == 2 and branches[0] and branches[1] == {active}:
+            result[active] = BattleMotionSwitch(at, *branches)
+    return result
+
+
+def write_battle_motion_visibility(glb, switches, mounts, state_nodes, expected_counts, skipped):
+    rows = []
+    for path, switch in switches.items():
+        before = [index for key in switch.before for index in state_nodes.get(key, ())]
+        after = state_nodes.get(path, ())
+        mount = mounts.get(path)
+        expected_before, expected_after = expected_counts[path]
+        if (mount is None or not before or len(before) != expected_before
+                or not after or len(after) != expected_after):
+            glb.inactive_nodes.update([mount] if mount is not None else after)
+            skipped.setdefault(path, "battle switch is missing a branch batch or its motion")
+            continue
+        for children, initial in ((before, True), ([mount], False)):
+            name = f"wotb-map-visibility-{len(glb.nodes)}"
+            extras = {"mapVisibilityTarget": True}
+            if not initial:
+                extras["mapInitiallyHidden"] = True
+            glb.nodes.append({"name": name, "extras": extras, "children": sorted(children)})
+            for index in children:
+                glb.nodes[index].setdefault("extras", {})["mapMotion"] = True
+            rows.append({"node": name, "at": switch.delay, "before": initial, "after": not initial})
+    return rows
+
+
 def collect_fragment_switches(entities, component):
     """Only accept unambiguous finite self-starts followed by one authored state switch."""
     by_path = dict(entities)
@@ -41,10 +119,9 @@ def collect_fragment_switches(entities, component):
     for path, owner, action in owners:
         name = action.get("act.entityName")
         delay = action.get("act.delay")
-        state = action.get("act.stateActivated")
+        state = action.get("act.switchIndex")
         if (not isinstance(name, str) or type(delay) not in (int, float) or not 0 <= delay < math.inf
-                or action.get("act.delayVariation") != 0 or type(state) is not int or state < 0
-                or action.get("act.switchIndex") != state):
+                or action.get("act.delayVariation") != 0 or type(state) is not int or state < 0):
             continue
         targets = _resolve_targets(owner, name)
         if len(targets) != 1:
@@ -55,8 +132,7 @@ def collect_fragment_switches(entities, component):
         # The client's separate restart hook may request the same target state.
         # This contract is the first battle only. Other writers require an event fold.
         if any(a is not action and (entity is not owner or a.get("act.event") != 2
-                   or a.get("act.userEventId") != "onBattleRestart" or a.get("act.stateActivated") != state
-                   or a.get("act.switchIndex") != state)
+                   or a.get("act.userEventId") != "onBattleRestart" or a.get("act.switchIndex") != state)
                for entity, a in selectors[id(target)]):
             continue
         switch = component(target, "StateSwitcherComponent") or {}

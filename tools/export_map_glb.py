@@ -680,12 +680,12 @@ def collect_renderables(scene: dict, activated_paths: set[str] | None = None) ->
         nm = str(entity.get("name") or "")
         _nm_dest = bool(re.search(r"State ?[1-9]+$", nm) or re.search(r"_(crash|crush|broken)$", nm))
         activate = bool(activated_paths and entity_path in activated_paths)
-        if activate and (cls != "Mesh" or entity.get("visibility") != 2 or ro.get("ro.notShadowOnly") is False):
+        if activate and (cls not in ("Mesh", "SkinnedMesh") or entity.get("visibility") != 2 or ro.get("ro.notShadowOnly") is False):
             continue
         # SkinnedMesh 的 `State N`(N≥1)：切换器的**非激活**状态（`ssc.activeState` 均为 0，
         # 内容 = 灯位/损毁变体，且带 Motion/Skeleton 动画）——按用户决定不做损毁态，直接跳过，
         # 只保留激活的 `State 0`（= 完好形态，且是静止姿态）。
-        if cls == "SkinnedMesh" and _nm_dest:
+        if cls == "SkinnedMesh" and _nm_dest and not activate:
             continue
         if not _nm_dest and not activate:
             # 实体级初始可见性：bit0/bit1 为隐藏（blocking_volume=1、摧毁态 State-1=2）；
@@ -1418,6 +1418,7 @@ class GlbBuilder:
         self.samplers = [{"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}]
         self.nodes: list[dict] = []
         self.animations: list[dict] = []
+        self.skins: list[dict] = []
         self.inactive_nodes: set[int] = set()
         self._tex_by_key: dict = {}
         self.total_tris = 0
@@ -1533,6 +1534,8 @@ class GlbBuilder:
         }
         if self.animations:
             gltf["animations"] = self.animations
+        if self.skins:
+            gltf["skins"] = self.skins
         if self.animations or self.inactive_nodes:
             children = {index for node in self.nodes for index in node.get("children", ())}
             gltf["scenes"][0]["nodes"] = [
@@ -1605,20 +1608,27 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                     groups_by_id[struct.unpack("<Q", bytes.fromhex(raw["$bytes"]))[0]] = g
                 except ValueError:
                     pass
-    from export_map_battle_motion import collect_fragment_switches, write_fragment_visibility
+    from export_map_battle_motion import (
+        collect_battle_motion_switches, collect_fragment_switches,
+        write_battle_motion_visibility, write_fragment_visibility,
+    )
     from export_map_motion import collect_rigid_map_motion, write_rigid_map_motion
 
     entities = list(iter_entities_recursive(scene))
     crashes = collect_fragment_switches(entities, component_by_type)
-    renderables = collect_renderables(scene)
+    timed_switches = collect_battle_motion_switches(entities, component_by_type)
+    switched_paths = {path for switch in timed_switches.values() for path in switch.after}
+    renderables = collect_renderables(scene, switched_paths)
     motions, skipped_motions = collect_rigid_map_motion(
         directory, entities, renderables["instances"], groups_by_id,
-        component_by_type, renderables["variant_labels"], battle_paths=crashes)
+        component_by_type, renderables["variant_labels"],
+        battle_paths=crashes.keys() | timed_switches.keys(), active_state_paths=timed_switches)
     crashes = {path: crash for path, crash in crashes.items() if path in motions}
     crash_after = {path for crash in crashes.values() for path in crash.after}
-    crash_branches = crash_after | {path for crash in crashes.values() for path in crash.before}
+    state_branches = crash_after | {path for crash in crashes.values() for path in crash.before}
+    state_branches.update(path for switch in timed_switches.values() for path in switch.before | switch.after)
     if crash_after:
-        renderables = collect_renderables(scene, crash_after)
+        renderables = collect_renderables(scene, crash_after | switched_paths)
     instances = renderables["instances"]
     materials = MaterialLibrary(scene)
     if not instances:
@@ -1694,6 +1704,11 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         path: sum(instance[4] in crash.after for instance in instances)
         if crash.after <= evidenced_state_paths else -1
         for path, crash in crashes.items()
+    }
+    motion_switch_counts = {
+        path: tuple(sum(i[4] in paths for i in instances) if paths <= evidenced_state_paths else -1
+                    for paths in (switch.before, switch.after))
+        for path, switch in timed_switches.items()
     }
     motion_nodes: dict[str, list[int]] = {}
     state_nodes: dict[str, list[int]] = {}
@@ -2200,7 +2215,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             for mi in (existing if isinstance(existing, tuple) else (existing,)):
                 if _path in motions:
                     motion_nodes.setdefault(_path, []).append(len(glb.nodes))
-                if _path in crash_branches:
+                if _path in state_branches:
                     state_nodes.setdefault(_path, []).append(len(glb.nodes))
                 glb.add_node(mi, transform, name, inst_variant, lm_uv)
             continue
@@ -2269,7 +2284,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         for mi in created:
             if _path in motions:
                 motion_nodes.setdefault(_path, []).append(len(glb.nodes))
-            if _path in crash_branches:
+            if _path in state_branches:
                 state_nodes.setdefault(_path, []).append(len(glb.nodes))
             glb.add_node(mi, transform, name, inst_variant, lm_uv)
 
@@ -2280,9 +2295,13 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     from export_map_mesh_particles import MapMeshParticleExporter
 
     schedules_by_path: dict[str, dict] = {}
-    map_motions = write_rigid_map_motion(glb, motions, motion_nodes, skipped_motions, schedules_by_path)
+    mounts_by_path: dict[str, int] = {}
+    map_motions = write_rigid_map_motion(
+        glb, motions, motion_nodes, skipped_motions, schedules_by_path, mounts_by_path)
     visibility = write_fragment_visibility(
         glb, crashes, schedules_by_path, state_nodes, after_counts, skipped_motions)
+    visibility.extend(write_battle_motion_visibility(
+        glb, timed_switches, mounts_by_path, state_nodes, motion_switch_counts, skipped_motions))
     fragment_times = {
         path: row["delay"] + row["duration"] / row["playbackRate"]
         for path, row in schedules_by_path.items()
