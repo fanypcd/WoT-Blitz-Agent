@@ -347,6 +347,11 @@ def resolve_slot_candidates(slots: dict, name: str):
 
 def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                   parts: dict) -> dict:
+    from copy import deepcopy
+
+    from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
+                                            attachment_actions, preview_events, preview_states,
+                                            unmapped_action_targets)
     from export_attachment_motion import add_attachment_animation
     from export_attachment_particles import export_attachment_particles
 
@@ -361,35 +366,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         for name, slot, base_transform in slot_records(node, transform):
             slots.setdefault(name, []).append((slot, base_transform, anchors[id(node)]))
 
-    attachments, installed = [], set()
-    glb = Glb()
-    attachment_roots = []
-    required_textures = []
-    partial = False
-
-    def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False):
-        nonlocal partial
-        particles, sprites, diagnostics = export_attachment_particles(
-            source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose)
-        by_anchor = {}
-        for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites)):
-            for entry in entries:
-                name = entry.pop("poseAnchor", anchor)
-                by_anchor.setdefault(name, {}).setdefault(key, []).append(entry)
-        for name, effects in by_anchor.items():
-            node = glb.node("Native cosmetic effects")
-            glb.nodes[node]["extras"] = {**effects, "wotb": {"poseAnchor": name}}
-            attachment_roots.append(node)
-        partial |= any(count for key, count in diagnostics.items() if not key.startswith("rendered"))
-        return diagnostics
-
-    def add_motion(source, stats):
-        nonlocal partial
-        try:
-            add_attachment_animation(glb, source, stats)
-        except (KeyError, ValueError, OSError) as error:
-            stats["animationError"] = str(error)
-        partial |= bool(stats.get("animationError") or stats.get("attachment_animation_unbound"))
+    # Resolve the authored mounts once. Every preview state re-runs the tank
+    # scene and each mounted part's own ActionComponent groups, so a legendary
+    # skin's propeller/antenna/particles follow the same state as an attachment.
+    plan, shared, shared_partial = [], [], False
     for name, spec in entities.items():
         if spec.get("hangarOnly"):
             continue
@@ -398,80 +378,240 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             raise ValueError(f"Unsupported attachment declaration at slot {name}")
         targets = resolve_slot_candidates(slots, name)
         if not targets:
-            attachments.append({"slot": name, "item": item, "skipped": "no matching mount slot"})
+            shared.append({"slot": name, "item": item, "skipped": "no matching mount slot"})
             continue
         if item == "set_empty_dummy":
-            attachments.append({"slot": name, "item": item})
+            shared.append({"slot": name, "item": item})
             continue
         if item not in parts:
-            attachments.append({"slot": name, "item": item, "skipped": "unregistered customization item"})
+            shared.append({"slot": name, "item": item, "skipped": "unregistered customization item"})
             continue
         path = root / (declared_path(parts[item]["Path"]) + ".dvpl")
         companion = path.with_name(path.name.replace(".sc2.dvpl", ".scg.dvpl"))
         if not path.is_file():
-            attachments.append({"slot": name, "item": item, "skipped": "missing scene"})
-            partial = True
+            shared.append({"slot": name, "item": item, "skipped": "missing scene"})
+            shared_partial = True
             continue
-        part_scene = scene_at(path)
-        exported = 0
-        for slot, base_transform, anchor in targets:
-            slot_trs = slot["transform"]
-            transform = compose_static(base_transform, {"tc.localTranslation": slot_trs["position"],
-                                                        "tc.localRotation": slot_trs["quaternion"],
-                                                        "tc.localScale": slot_trs["scale"]})
-            roots, stats = [], {"meshes": 0, "tex_fail": []}
-            if companion.is_file():
-                roots, stats, _ = export_visual(path, glb, TexStore(path.parent, 0), "semantic", path.name,
-                                                scene=part_scene, authored_pose=True,
-                                                initial_transform=transform, image_format="png",
-                                                texture_motion=True, attachment_skin=True)
-            effects = collect_effects(path, part_scene, transform, anchor)
-            if not roots and not (effects.get("rendered") or effects.get("rendered_sprite")):
-                continue
-            add_motion(path, stats)
-            if anchor is not None:
-                for index in roots:
-                    glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor
-            attachment_roots.extend(roots)
-            installed.add(item)
-            exported += 1
-            required_textures.extend(stats.get("required_tex_fail", []))
-            attachments.append({"slot": name, "item": item, "source": path.relative_to(root).as_posix(),
-                                "transform": slot_trs, "anchor": anchor, "meshes": stats["meshes"],
-                                "textureDiagnostics": stats["tex_fail"], "particleDiagnostics": effects,
-                                **({"animationError": stats["animationError"]} if "animationError" in stats else {})})
-        if not exported:
-            attachments.append({"slot": name, "item": item,
-                                "source": path.relative_to(root).as_posix(),
-                                "skipped": "no drawable geometry or supported particle layers"})
-    state_error = None
-    try:
-        states = scenario_states(scene, preset, installed)
-    except ValueError as exc:
-        # The static body/attachments are still valid; record the unsupported
-        # state script instead of withholding the whole preset.
-        states = {}
-        state_error = str(exc)
-    roots, stats, _ = export_visual(model, glb, TexStore(model.parent, 0), "semantic",
-                                    model.name.removesuffix(".sc2.dvpl"), scene=scene, preset=preset,
-                                    authored_pose=True, image_format="png", texture_motion=True,
-                                    attachment_skin=True)
-    if not roots:
-        raise ValueError(f"No drawable geometry in {model.name}")
-    required_textures.extend(stats.get("required_tex_fail", []))
-    if required_textures:
-        raise ValueError(f"Incomplete material textures for {model.name} preset {preset}: "
-                         + ", ".join(sorted(set(required_textures))))
-    add_motion(model, stats)
-    stats["particles"] = collect_effects(model, scene, track_pose=True)
-    standalone = glb.node("DAVA Z-up to glTF Y-up", children=roots + attachment_roots)
-    glb.nodes[standalone]["rotation"] = [-2 ** -0.5, 0, 0, 2 ** -0.5]
-    (out / "model.glb").write_bytes(glb.finish(
-        [standalone], "wotb camouflage inspection",
-        scene_extras={"wotbCosmeticsPartial": True} if partial else None))
-    return {"preset": preset, "states": states, "stateError": state_error,
-            "attachments": attachments, "body": stats, "model": "model.glb", "pose": "authored",
-            "partial": partial}
+        plan.append({"slot": name, "item": item, "path": path, "companion": companion.is_file(),
+                     "targets": targets, "scene": scene_at(path)})
+
+    states = preview_states(scene, *(entry["scene"] for entry in plan))
+    variants = states or (None,)
+    glb = Glb(share_payloads=True)
+    textures = {path: TexStore(path.parent, 0) for path in {model, *(entry['path'] for entry in plan)}}
+
+    def build(state: str | None, installed_seed: set[str] | None = None):
+        first_animation = len(glb.animations)
+        attachment_roots: list[int] = []
+        required_textures: list[str] = []
+        attachments = list(shared)
+        partial = shared_partial
+        installed: set[str] = set()
+        extras: dict = {}
+        state_error = None
+        used_animations: set[str] = set()
+        known_events = {""}.union(*PREVIEW_EVENTS.values())
+
+        def evaluate(scene_obj, state_name):
+            """Replay one state's action groups on one scene (tank body or a part)."""
+            actions, pending = attachment_actions(scene_obj, report_unsupported=True)
+            events = preview_events(state_name, actions) if state_name is not None else ()
+            fallback = unmapped_action_targets(actions)
+            extra = bool(pending.intersection(("", *events)) or pending.difference(known_events) or fallback)
+            starts, motion_starts = None, None
+            hide_times, loop_times, switch_timelines = [], [], {}
+            if state_name is not None:
+                starts, action_partial = apply_attachment_preview(
+                    scene_obj, actions, events, motion_starts=(motion_starts := {}),
+                    root_hide_times=hide_times, particle_loop_times=loop_times,
+                    switch_timelines=switch_timelines)
+                extra |= action_partial
+                # Events outside PREVIEW_EVENTS (OnStartCustomEffects, LoopEvent,
+                # ...) have no state mapping. Keep the previous always-on result
+                # and flag the state instead of silently dropping the effect.
+                for target in fallback:
+                    motion_starts.pop(target, None)
+                    if target in starts:
+                        starts[target] = 0.0
+            return starts, motion_starts, hide_times, loop_times, switch_timelines, extra
+
+        def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False,
+                            effect_starts=None):
+            nonlocal partial
+            particles, sprites, diagnostics = export_attachment_particles(
+                source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose,
+                effect_starts=effect_starts)
+            by_anchor = {}
+            for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites)):
+                for entry in entries:
+                    name = entry.pop("poseAnchor", anchor)
+                    by_anchor.setdefault(name, {}).setdefault(key, []).append(entry)
+            for name, effects in by_anchor.items():
+                node = glb.node("Native cosmetic effects")
+                glb.nodes[node]["extras"] = {**effects, "wotb": {"poseAnchor": name}}
+                attachment_roots.append(node)
+            partial |= any(count for key, count in diagnostics.items() if not key.startswith("rendered"))
+            return diagnostics
+
+        def add_motion(source, stats, motion_starts):
+            nonlocal partial
+            records = []
+            for record in stats.get("attachmentSkins", ()):
+                schedule = (motion_starts.get(record["sourceEntity"])
+                            if motion_starts is not None else None)
+                if schedule == []:
+                    # A state that never starts this motion keeps the authored
+                    # rest pose; the clip is only needed in states that play it.
+                    continue
+                records.append({**record, "schedule": schedule})
+            before = len(glb.animations)
+            try:
+                motion = add_attachment_animation(glb, source,
+                                                  {**stats, "attachmentSkins": records})
+            except (KeyError, ValueError, OSError) as error:
+                stats["animationError"] = str(error)
+                motion = None
+            # The runtime matches `wotbAttachmentMotion` by clip name. The body
+            # and a mounted part can reference DVAFs with the same file stem.
+            for index in range(before, len(glb.animations)):
+                old = glb.animations[index]["name"]
+                name, suffix = old, 2
+                while name in used_animations:
+                    name = f"{old}-{suffix}"
+                    suffix += 1
+                if name != old:
+                    glb.animations[index]["name"] = name
+                    if motion and old in motion.get("wotbAttachmentMotion", {}):
+                        motion["wotbAttachmentMotion"][name] = motion["wotbAttachmentMotion"].pop(old)
+                used_animations.add(name)
+            partial |= bool(stats.get("animationError") or stats.get("attachment_animation_unbound"))
+            if motion:
+                if "wotbAttachmentMotion" in motion:
+                    extras.setdefault("wotbAttachmentMotion", {}).update(motion["wotbAttachmentMotion"])
+                if "wotbAttachmentDuration" in motion:
+                    extras["wotbAttachmentDuration"] = max(
+                        extras.get("wotbAttachmentDuration", 0.0), motion["wotbAttachmentDuration"])
+
+        # Mounted part scenes first: their exported items feed the material
+        # preset state script below, exactly like the single-state export did.
+        for entry in plan:
+            part_scene = deepcopy(entry["scene"])
+            starts, motion_starts, hide_times, _, switch_timelines, part_partial = evaluate(
+                part_scene, state)
+            partial |= part_partial
+            # A state variant is baked at t=0. A delayed switch or a root hide
+            # inside a mounted part has no per-part time base here.
+            partial |= bool(switch_timelines or hide_times)
+            exported = 0
+            for slot, base_transform, anchor in entry["targets"]:
+                slot_trs = slot["transform"]
+                transform = compose_static(base_transform, {"tc.localTranslation": slot_trs["position"],
+                                                            "tc.localRotation": slot_trs["quaternion"],
+                                                            "tc.localScale": slot_trs["scale"]})
+                roots, stats = [], {"meshes": 0, "tex_fail": []}
+                if entry["companion"]:
+                    roots, stats, _ = export_visual(
+                        entry["path"], glb, textures[entry["path"]], "semantic",
+                        entry["path"].name, scene=part_scene, authored_pose=True,
+                        initial_transform=transform, image_format="png", require_lod_component=False,
+                        texture_motion=True, attachment_skin=True, skip_missing_base=True)
+                effects = collect_effects(entry["path"], part_scene, transform, anchor,
+                                          effect_starts=starts)
+                if not roots and not (effects.get("rendered") or effects.get("rendered_sprite")):
+                    continue
+                add_motion(entry["path"], stats, motion_starts)
+                if anchor is not None:
+                    for index in roots:
+                        glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor
+                attachment_roots.extend(roots)
+                installed.add(entry["item"])
+                exported += 1
+                # Part scenes follow the attachment contract: a material whose
+                # albedo is absent ships no batch, and only then are its
+                # missing slots tolerated as diagnostics instead of failing
+                # the whole preset.
+                if not stats.get("skipped_missing_base"):
+                    required_textures.extend(stats.get("required_tex_fail", []))
+                attachments.append({"slot": entry["slot"], "item": entry["item"],
+                                    "source": entry["path"].relative_to(root).as_posix(),
+                                    "transform": slot_trs, "anchor": anchor, "meshes": stats["meshes"],
+                                    "textureDiagnostics": stats["tex_fail"], "particleDiagnostics": effects,
+                                    **({"animationError": stats["animationError"]}
+                                       if "animationError" in stats else {})})
+            if not exported:
+                attachments.append({"slot": entry["slot"], "item": entry["item"],
+                                    "source": entry["path"].relative_to(root).as_posix(),
+                                    "skipped": "no drawable geometry or supported particle layers"})
+
+        if installed_seed is not None:
+            # Keep the material-preset branch identical across state variants;
+            # installation is a property of the build, not of one preview state.
+            installed = set(installed_seed)
+        variant_scene = deepcopy(scene)
+        material_states = {}
+        try:
+            material_states = scenario_states(variant_scene, preset, installed)
+        except ValueError as exc:
+            # The static body/attachments are still valid; record the unsupported
+            # state script instead of withholding the whole preset.
+            state_error = str(exc)
+        starts, motion_starts, hide_times, loop_times, switch_timelines, main_partial = evaluate(
+            variant_scene, state)
+        partial |= main_partial
+        # Timed switches cannot be baked into a single state pose; the
+        # pre-switch branch stays visible and the state is flagged partial.
+        partial |= bool(switch_timelines)
+        first_body_node = len(glb.nodes)
+        roots, stats, _ = export_visual(model, glb, textures[model], "semantic",
+                                        model.name.removesuffix(".sc2.dvpl"), scene=variant_scene,
+                                        preset=preset, authored_pose=True, image_format="png",
+                                        texture_motion=True, attachment_skin=True)
+        if not roots:
+            raise ValueError(f"No drawable geometry in {model.name}")
+        required_textures.extend(stats.get("required_tex_fail", []))
+        if required_textures:
+            raise ValueError(f"Incomplete material textures for {model.name} preset {preset}: "
+                             + ", ".join(sorted(set(required_textures))))
+        if states:
+            for node in glb.nodes[first_body_node:]:
+                name = node.get("name", "")
+                if re.fullmatch(r"(?:turret_\d+|gun_\d+(?:_mask)?)", name):
+                    node.setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = name
+        add_motion(model, stats, motion_starts)
+        stats["particles"] = collect_effects(model, variant_scene, track_pose=True,
+                                             effect_starts=starts)
+        if hide_times:
+            extras["wotbAttachmentHideAt"] = min(hide_times)
+        if loop_times:
+            extras["wotbAttachmentParticleLoop"] = loop_times[0]
+        standalone = glb.node("DAVA Z-up to glTF Y-up", children=roots + attachment_roots)
+        glb.nodes[standalone]["rotation"] = [-2 ** -0.5, 0, 0, 2 ** -0.5]
+        scene_extras = dict(extras)
+        if partial:
+            scene_extras["wotbCosmeticsPartial"] = True
+        exported_scene = (glb.preview_scene([standalone], scene_extras, first_animation) if states
+                          else {"nodes": [standalone], **({"extras": scene_extras} if scene_extras else {})})
+        return exported_scene, {"preset": preset, "states": material_states, "stateError": state_error,
+                         "attachments": attachments, "body": stats, "model": "model.glb",
+                         "pose": "authored", "partial": partial}, installed
+
+    preview = {}
+    scenes = []
+    metas = []
+    installed_seed: set[str] | None = None
+    for state in variants:
+        exported_scene, meta, installed = build(state, installed_seed)
+        if installed_seed is None:
+            installed_seed = installed
+        metas.append(meta)
+        if states:
+            preview[state] = {"scene": len(scenes), "partial": meta["partial"]}
+        scenes.append(exported_scene)
+    (out / "model.glb").write_bytes(glb.finish([], "wotb camouflage inspection", preview_scenes=scenes))
+    result = {**metas[0], "partial": any(meta["partial"] for meta in metas)}
+    if preview:
+        result["previewStates"] = preview
+    return result
 
 
 def save_texture(store: TexStore, reference: str, path: Path) -> dict:

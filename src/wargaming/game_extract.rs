@@ -101,6 +101,9 @@ pub fn resolve_game_dir(explicit: Option<&Path>) -> Result<PathBuf> {
 ///
 /// 非 Windows / 无该目录（如 WSL、纯净检出）时返回 None，行为退回只读 `Data/`。
 pub fn packs_dir() -> Option<PathBuf> {
+    if std::env::var_os("WOTB_CLIENT_SNAPSHOT").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return None;
+    }
     let base = std::env::var_os("LOCALAPPDATA")?;
     let p = PathBuf::from(base).join("wotblitz").join("packs");
     p.is_dir().then_some(p)

@@ -33,6 +33,35 @@ PREVIEW_EVENTS = {
     "platinum": ("VehicleHasPlatinumLeague",),
     "diamond": ("VehicleHasDiamondLeague",),
 }
+LEAGUE_STATES = ("no-league", "bronze", "silver", "gold", "platinum", "diamond")
+
+
+def preview_states(*scenes: dict) -> tuple[str, ...]:
+    """States with at least one resolvable action event in any supplied scene.
+
+    Camouflage presets embed the tank scene plus every `customEntities` part,
+    so a skin can animate from either the body or one of its mounted parts.
+    Only resolved actions create a state; pending events stay diagnostics.
+    """
+    events = set()
+    for scene in scenes:
+        actions, _ = attachment_actions(scene)
+        events.update(action.event for action in actions if action.event)
+    if not events:
+        return ()
+    return tuple(state for state, group in PREVIEW_EVENTS.items()
+                 if state in ("garage", "battle") or events.intersection(group))
+
+
+def preview_events(state: str | None, actions: list[Action]) -> tuple[str, ...]:
+    """Events replayed for one preview state, including the client's battle prefix."""
+    events = PREVIEW_EVENTS.get(state, ()) if state is not None else ()
+    if state not in (None, "garage", "battle") and state not in LEAGUE_STATES:
+        events = ("TankAliveInBattle", *events)
+    if state in ("garage", "battle") and any(action.event == "VehicleHasNoLeague"
+                                             for action in actions):
+        events = ("VehicleHasNoLeague", *events)
+    return events
 
 
 @dataclass(frozen=True)
@@ -48,6 +77,26 @@ class Action:
     ambiguous: bool = False
 
 
+def unmapped_action_targets(actions: list[Action]) -> set[int]:
+    """Targets with no action reachable from Added or a mapped preview event."""
+    groups = {(event, None) for event in {"", *(event for group in PREVIEW_EVENTS.values() for event in group)}}
+    queued = list(groups)
+    controlled = set()
+    for event, owner in queued:
+        for action in actions:
+            if action.event != event or (owner is not None and action.owner != owner):
+                continue
+            if action.relay:
+                relay = (action.relay, action.owner)
+                if relay not in groups:
+                    groups.add(relay)
+                    queued.append(relay)
+            elif not action.ambiguous:
+                controlled.update(id(target) for target in action.targets)
+    return {id(target) for action in actions if not action.ambiguous
+            for target in action.targets} - controlled
+
+
 def _resolve_targets(owner: dict, path: str) -> list[dict]:
     if path == "*** Self ***":
         return [owner]
@@ -61,16 +110,20 @@ def _resolve_targets(owner: dict, path: str) -> list[dict]:
     return matches
 
 
-def attachment_actions(scene: dict) -> tuple[list[Action], set[str]]:
+def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
     """Return resolvable actions and named events that need other client semantics."""
     actions = []
     pending = set()
     for owner, components, _ in visit(scene):
         for action in (components.get("ActionComponent") or {}).values():
-            if not isinstance(action, dict) or action.get("act.type") not in (1, 4, 6, 7, 8, 10):
+            if not isinstance(action, dict) or "act.type" not in action:
                 continue
             trigger, kind = action.get("act.event"), action["act.type"]
             event = "" if trigger == 1 else action.get("act.userEventId", "")
+            if kind not in (1, 4, 6, 7, 8, 10):
+                if report_unsupported:
+                    pending.add(event)
+                continue
             delay, path = action.get("act.delay"), action.get("act.entityName")
             repeats = action.get("act.stopAfterNRepeats")
             if (trigger not in (1, 2) or (trigger == 2 and not event) or not isinstance(path, str)

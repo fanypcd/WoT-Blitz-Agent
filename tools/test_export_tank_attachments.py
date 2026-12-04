@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import random
 import struct
+import tempfile
 import unittest
 from unittest.mock import patch
 import zlib
@@ -12,7 +13,8 @@ import numpy as np
 
 from export_attachment_effects import animation_clip, declared_attachment_parts, emitter_layers, sprite_bindings
 from export_attachment_motion import add_attachment_animation
-from attachment_preview_actions import apply_attachment_preview, attachment_actions
+from attachment_preview_actions import (Action, apply_attachment_preview, attachment_actions,
+                                        preview_events, preview_states, unmapped_action_targets)
 from export_attachment_particles import (EffectStart, _alpha_segments, _fuse_blend_edges, _preview_particle_starts,
                                          _mesh_particle_entry, _moving_mesh_entries, _relaxed_layer,
                                          _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry, _styled_mesh_material,
@@ -229,6 +231,59 @@ class AttachmentSlotsTests(unittest.TestCase):
         self.assertEqual([channel["target"]["node"] for channel in glb.animations[0]["channels"]],
                          [glb.skins[0]["joints"][1], glb.skins[1]["joints"][1]])
 
+    def test_dropped_skinned_batch_retracts_its_motion_record(self):
+        root_bind = np.array([[0, -1, 0, 3], [1, 0, 0, 4], [0, 0, 1, 5], [0, 0, 0, 1]])
+        child_bind = np.eye(4)
+        child_bind[:3, 3] = [6, 7, 8]
+
+        def joint(uid, parent, bind, inverse):
+            return {"joint.uid": uid, "joint.parentIndex": parent, "joint.bindPose": bind.T.tolist(),
+                    "joint.invBindPose": inverse.T.tolist()}
+
+        def skeleton_scene(material_name):
+            return {"#hierarchy": [{"name": "ghost", "components": {
+                "0": {"comp.typename": "RenderComponent", "rc.renderObj": {
+                    "ro.batches": {"0000": {"rb.datasource": 1, "rb.nmatname": material_name}},
+                    "skinnedObject.batch0.targetsData": {"$bytes": "01000000"},
+                }},
+                "1": {"comp.typename": "SkeletonComponent", "joints": {
+                    "0000": joint("root", 0xffffff, root_bind, np.eye(4)),
+                    "0001": joint("child", 0, child_bind, np.eye(4)),
+                }},
+                "2": {"comp.typename": "MotionComponent", "motion.filepath": "ghost.anim"},
+            }}]}
+
+        def run(scene, **kwargs):
+            glb = Glb()
+            with patch("export_tank_glb.Geometry") as geometry:
+                geo = geometry.return_value
+                geo.groups = {1: {}}
+                geo.verts.return_value = np.array([[0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1],
+                                                  [0, 1, 0, 0, 0, 1]], dtype=np.float32)
+                geo.indices.return_value = [0, 1, 2]
+                geo.uv_sets.return_value = []
+                geo.skin.return_value = (np.zeros((3, 4), dtype=np.uint16),
+                                         np.tile([1, 0, 0, 0], (3, 1)).astype(np.float32))
+                return glb, export_visual(Path("ghost.sc2.dvpl"), glb, TexStore(Path("."), 0), "semantic",
+                                          "ghost", scene=scene, image_format="png",
+                                          require_lod_component=False, attachment_skin=True, **kwargs)
+
+        # A missing albedo drops the only skinned batch: the record must not
+        # survive or its MotionComponent clip would animate invisible joints.
+        with tempfile.TemporaryDirectory() as temp:
+            glb, (roots, stats, _) = run(skeleton_scene("stub"), skip_missing_base=True)
+        self.assertEqual(roots, [])
+        self.assertEqual(stats.get("skipped_missing_base"), 1)
+        self.assertEqual(stats.get("attachmentSkins"), [])
+        self.assertEqual(add_attachment_animation(glb, Path("ghost.sc2.dvpl"), stats), None)
+        self.assertEqual(glb.animations, [])
+
+        # A skinned batch that exports keeps the record (the retraction must
+        # not discard healthy skins).
+        glb, (roots, stats, _) = run(skeleton_scene("textured"))
+        self.assertEqual(roots, [3])
+        self.assertEqual(len(stats.get("attachmentSkins", ())), 1)
+
     def test_joint_rotations_preserve_angles_when_an_axis_dominates(self):
         angle = np.deg2rad(135)
         for axis, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
@@ -393,6 +448,54 @@ class AttachmentSlotsTests(unittest.TestCase):
         starts, partial = apply_attachment_preview(scene, actions, ("AttackerDamagedEnemy",))
         self.assertFalse(partial)
         self.assertEqual(starts, {id(idle): None, id(hit): EffectStart(0.5, False, 2), id(damage): None})
+
+    def test_preview_states_collect_events_from_body_and_mounted_parts(self):
+        def action(kind, event, name, target="*** Self ***"):
+            return {"act.type": kind, "act.event": event, "act.userEventId": name,
+                    "act.entityName": target, "act.delay": 0, "act.stopAfterNRepeats": -1}
+
+        body = {"#hierarchy": [{"name": "propeller", "components": {
+            "0": {"comp.typename": "ActionComponent",
+                  "0000": action(6, 2, "TankAliveInBattle"),
+                  "0001": action(7, 2, "TankDeadInBattle")},
+            "1": {"comp.typename": "MotionComponent"}}}]}
+        part = {"#hierarchy": [{"name": "gear", "components": {
+            "0": {"comp.typename": "ActionComponent", "0000": action(6, 2, "OnShoot")},
+            "1": {"comp.typename": "MotionComponent"}}}]}
+        self.assertEqual(preview_states(body, part), ("garage", "battle", "destroyed", "shoot"))
+        self.assertEqual(preview_states({}), ())
+        # A target the resolver cannot bind stays pending instead of creating a state.
+        broken = {"#hierarchy": [{"name": "root", "components": {
+            "0": {"comp.typename": "ActionComponent",
+                  "0000": action(6, 2, "KillEnemy", "missing")}}}]}
+        self.assertEqual(preview_states(broken), ())
+
+    def test_unmapped_targets_preserve_owner_scoped_relays(self):
+        relayed, unrelated, ambiguous = {}, {}, {}
+        actions = [
+            Action((), 10, "OnShoot", 0, 1, owner=1, relay="LoopEvent"),
+            Action((relayed,), 6, "LoopEvent", 1, -1, owner=1),
+            Action((unrelated,), 6, "LoopEvent", 1, -1, owner=2),
+            Action((ambiguous,), 1, "OnShoot", 0, 1, owner=1, ambiguous=True),
+        ]
+        self.assertEqual(unmapped_action_targets(actions), {id(unrelated)})
+
+    def test_unhandled_action_can_be_reported_without_resolving_it(self):
+        scene = {"#hierarchy": [{"components": {"0": {
+            "comp.typename": "ActionComponent",
+            "0000": {"act.type": 13, "act.event": 2, "act.userEventId": "OnShoot"},
+        }}}]}
+        self.assertEqual(attachment_actions(scene, report_unsupported=True), ([], {"OnShoot"}))
+        self.assertEqual(attachment_actions(scene), ([], set()))
+
+    def test_preview_events_replay_battle_prefix_and_league_entry(self):
+        self.assertEqual(preview_events("garage", []),
+                         ("TankAliveInHangar", "TankIsShownInNewScreen"))
+        self.assertEqual(preview_events("kill", []), ("TankAliveInBattle", "KillEnemy"))
+        self.assertEqual(preview_events("bronze", []), ("VehicleHasBronzeLeague",))
+        league = [Action((), 8, "VehicleHasNoLeague", 0.0, -1)]
+        self.assertEqual(preview_events("garage", league),
+                         ("VehicleHasNoLeague", "TankAliveInHangar", "TankIsShownInNewScreen"))
 
     def test_mesh_burst_integrates_gravity_after_position_and_keeps_birth_spacing(self):
         emitter = {"type": 0, "emissionVector": [0, 1, 0]}

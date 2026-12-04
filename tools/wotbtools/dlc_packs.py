@@ -25,6 +25,8 @@ _PACKS: pathlib.Path | None | bool = False  # False = 尚未探测
 
 def packs_dir() -> pathlib.Path | None:
     """`%LOCALAPPDATA%\\wotblitz\\packs`；不存在则 None（结果缓存）。"""
+    if os.environ.get("WOTB_CLIENT_SNAPSHOT") == "1":
+        return None
     global _PACKS
     if _PACKS is False:
         base = os.environ.get("LOCALAPPDATA")

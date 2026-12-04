@@ -36,6 +36,7 @@ GARAGE_NAMES = {
     "hangar_platoon22": {"en": "Platoon Garage", "zh-Hans": "组队车库"},
     "hangar_halloween_2026": {"en": "Halloween Garage", "zh-Hans": "万圣节车库"},
     "hangar_collab_2026": {"en": "Collaboration Garage", "zh-Hans": "联动车库"},
+    "ny_2027": {"en": "Holiday Garage", "zh-Hans": "节日车库"},
 }
 STATIC_OBJECTS = {"Mesh", "SkinnedMesh", "SpeedTreeObject"}
 TEXTURE_SUFFIXES = (".dx11.dds.dvpl", ".dds.dvpl", ".dx11.pvr.dvpl", ".pvr.dvpl")
@@ -123,7 +124,11 @@ def ultra_material(game: Path, reference: str) -> dict:
         definition = yaml.safe_load(load_payload(path))
         if "MaterialTemplate" not in definition:
             return definition["Material"]
-        reference = definition["MaterialTemplate"]["ULTRA"]
+        variants = definition["MaterialTemplate"]
+        selected = variants.get("ULTRA") or variants.get("ULTRA_HIGH")
+        if not selected:
+            raise ValueError(f"Garage material has no highest-quality variant: {reference!r}")
+        reference = selected
     raise ValueError(f"Circular garage material template: {reference!r}")
 
 
@@ -349,7 +354,7 @@ def height_grid(payload: bytes) -> np.ndarray:
     if len(payload) < 8:
         raise ValueError("Truncated garage heightmap header")
     size, tile = struct.unpack_from("<II", payload)
-    if tile != 16 or size not in (32, 512) or len(payload) != 8 + 2 * size * size:
+    if tile != 16 or size not in (32, 512, 2048) or len(payload) != 8 + 2 * size * size:
         raise ValueError(f"Unsupported garage heightmap layout {size}x{size}, tile {tile}")
     blocks = size // tile
     return (np.frombuffer(payload, dtype="<u2", offset=8)
@@ -572,12 +577,22 @@ def main():
     maps = game / "3d/Maps"
     sources = []
     for directory in sorted(maps.glob("hangar*")):
-        if not directory.is_dir():
+        if not directory.is_dir() or directory.name == "hangars":
             continue
         files = sorted(directory.glob("*.sc2.dvpl"))
         if len(files) != 1:
             raise ValueError(f"{directory.name}: expected one root scene, got {files!r}")
         sources.append(files[0])
+    # Seasonal garages have their own preset directory and live under Maps/hangars.
+    for preset in sorted((game / "3d/Configs/Presets/hangars").glob("*/presets.yaml.dvpl")):
+        garage = preset.parent.name
+        directory = maps / "hangars" / garage
+        if not directory.is_dir():
+            continue
+        scene = directory / f"hangar_{garage}.sc2.dvpl"
+        if not scene.is_file():
+            raise ValueError(f"{garage}: missing seasonal garage root scene {scene}")
+        sources.append(scene)
     if DEFAULT_GARAGE not in {path.parent.name for path in sources}:
         raise ValueError(f"{DEFAULT_GARAGE}: default garage missing")
     args.out.parent.mkdir(parents=True, exist_ok=True)

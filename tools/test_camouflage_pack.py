@@ -7,9 +7,69 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from camouflage_pack import export_files, install_tree
+from export_tank_camouflage_pack import consolidate_previews, preview_entry
 
 
 class CamouflagePackTests(unittest.TestCase):
+    def test_preview_index_resolves_states_in_one_shared_glb(self):
+        import struct
+        import numpy as np
+        from export_tank_glb import Glb
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            folder = out / "models" / "19537" / "skin3_gb_vickers_light_105"
+            folder.mkdir(parents=True)
+            glb = Glb(share_payloads=True)
+            positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+            scenes = []
+            for scene in range(2):
+                glb.image(("texture", scene), b"encoded image", "image/png")
+                mesh = glb.mesh(positions, None, [], [0, 1, 2], None)
+                node = glb.node("hull", mesh)
+                scenes.append(glb.preview_scene([node], {"state": scene}, len(glb.animations)))
+            data = glb.finish([], "test", preview_scenes=scenes)
+            file = folder / "model.glb"
+            file.write_bytes(data)
+            size = struct.unpack_from("<I", data, 12)[0]
+            doc = json.loads(data[20:20 + size])
+            self.assertEqual(list(folder.iterdir()), [file])
+            self.assertEqual(len(doc["scenes"]), 2)
+            self.assertEqual(len(doc["meshes"]), 1)
+            self.assertEqual(len(doc["accessors"]), 2)
+            self.assertEqual(len(doc["bufferViews"]), 3)
+            self.assertNotEqual(doc["scenes"][0]["nodes"], doc["scenes"][1]["nodes"])
+            self.assertEqual(doc["images"][0]["bufferView"], doc["images"][1]["bufferView"])
+            entry = preview_entry(out, folder, {"previewStates": {
+                "garage": {"scene": 0, "partial": False},
+                "destroyed": {"scene": 1, "partial": True},
+            }})
+            self.assertEqual(entry["file"], "models/19537/skin3_gb_vickers_light_105/model.glb")
+            self.assertEqual(entry["states"]["destroyed"], {"scene": 1, "partial": True})
+
+    def test_consolidate_previews_shares_identical_bytes_and_keeps_distinct_ones(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            keys = ["skin_x", "skin_x_1stauc_lot2", "skin_x_1stauc_lot3", "skin_y"]
+            for key in keys:
+                folder = out / "models" / "4481" / key
+                folder.mkdir(parents=True)
+                (folder / "model.glb").write_bytes(b"same bytes" if key.startswith("skin_x") else b"other bytes")
+                (folder / "model.json").write_text("{}", encoding="utf-8")
+            items = [{"key": key, "presets": {"4481": {"preview": {
+                "file": f"models/4481/{key}/model.glb"}}}} for key in keys]
+            shared = consolidate_previews(items, out)
+            self.assertEqual(shared, {"sharedPreviews": 2, "sharedPreviewBytes": 20})
+            for item in items[:3]:
+                self.assertEqual(item["presets"]["4481"]["preview"]["file"],
+                                 "models/4481/skin_x/model.glb")
+            self.assertEqual(items[3]["presets"]["4481"]["preview"]["file"],
+                             "models/4481/skin_y/model.glb")
+            survivors = sorted(path.relative_to(out).as_posix()
+                               for path in (out / "models").rglob("*") if path.is_file())
+            self.assertEqual(survivors, ["models/4481/skin_x/model.glb", "models/4481/skin_x/model.json",
+                                         "models/4481/skin_y/model.glb", "models/4481/skin_y/model.json"])
+
     def test_animation_mask_previews_preserve_rgb_and_original_alpha(self):
         from PIL import Image
         from export_tank_camouflage_media import export_animation_mask_previews
