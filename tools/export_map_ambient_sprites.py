@@ -813,6 +813,28 @@ def _battle_one_shot_layer(layer, emitter, duration):
     return sprite, True
 
 
+def _scene_loop_layer(layer, emitter, duration):
+    """A scene effect clears its groups each time the complete effect restarts."""
+    if layer.get("isLooped") is not True or layer.get("isSingle") is not False:
+        return None
+    finish = layer.get("loopEndTime")
+    gap = layer.get("deltaTime")
+    gap_variation = layer.get("deltaVariation")
+    active_variation = layer.get("loopVariation")
+    if (not all(_finite(v) and v >= 0 for v in (finish, gap, gap_variation, active_variation))
+            or not 0 < finish <= duration <= 1024):
+        return None
+    sprite, rate = _battle_one_shot_layer({**layer, "isLooped": False}, emitter, duration)
+    if (not rate or any(k in sprite for k in (
+            "wind", "winds", "simpleForce", "constantForces", "particleGravity", "frequencyWinds",
+            "stretchVelocity", "pivot", "birthTint"))):
+        return None
+    sprite.pop("mapSingleCycle")
+    sprite["layerLoop"] = {"finish": finish, "gap": gap, "gapVariation": gap_variation,
+                           "activeVariation": active_variation}
+    return sprite
+
+
 def _battle_burst_starts(entities, component, fragment_times):
     from attachment_preview_actions import _resolve_targets
 
@@ -910,6 +932,8 @@ def export_scene_ambient_sprites(
         effect_repeats = effect.get("pe.repeatsCount")
         delays = burst_starts.get(id(entity))
         one_shot = battle_start and delays is not None and effect_repeats in (1, 0xFFFFFFFF)
+        looping = False
+        delay_variation = 0.0
         if not one_shot:
             if battle_start:
                 start = _first_battle_particle_start(controls, external_targets, entity.get("name"))
@@ -918,7 +942,13 @@ def export_scene_ambient_sprites(
             if start is None:
                 continue
             delay = start.get("act.delay")
-            if not (_finite(delay) and delay >= 0 and start.get("act.delayVariation") == 0
+            delay_variation = start.get("act.delayVariation")
+            looping = (not battle_start and len(controls) == len(own_starts) == 1
+                       and entity.get("name") not in external_targets
+                       and start.get("act.stateActivated") == -1 and start.get("act.switchIndex") == -1
+                       and effect.get("pe.clearOnRestart") is True)
+            if not (_finite(delay) and delay >= 0 and _finite(delay_variation) and delay_variation >= 0
+                    and (delay_variation == 0 or (looping and type(entity.get("id")) is int and entity["id"] > 0))
                     and start.get("act.stopWhenEmpty") is False and start.get("act.stopAfterNRepeats") == -1
                     and effect_repeats == 0xFFFFFFFF):
                 continue
@@ -951,7 +981,7 @@ def export_scene_ambient_sprites(
             position = [a + b for a, b in zip(transform["translation"], local)]
             for layer, nested in _map_effect_layers(emitter, one_shot, duration):
                 if mesh_particles is not None and layer.get("layerType") == "mesh":
-                    if not battle_start and effect.get("pe.clearOnRestart") is True:
+                    if not battle_start and delay_variation == 0 and effect.get("pe.clearOnRestart") is True:
                         mesh_particles.add(layer, emitter, position, duration, delays[0], distances, variant)
                     continue
                 if nested is not None:
@@ -959,8 +989,14 @@ def export_scene_ambient_sprites(
                 elif one_shot:
                     sprite, particles = _battle_one_shot_layer(layer, emitter, duration)
                 else:
-                    sprite = _fixed_sprite(layer, emitter, allow_soft=True)
-                    particles = False
+                    sprite = _scene_loop_layer(layer, emitter, duration) if looping else None
+                    particles = sprite is not None
+                    if delay_variation:
+                        if sprite is None:
+                            continue
+                        sprite["layerLoop"]["startJitter"] = [entity["id"], delay_variation]
+                    if sprite is None:
+                        sprite = _fixed_sprite(layer, emitter, allow_soft=True)
                     if sprite is None:
                         sprite = _particle_sprite(layer, emitter)
                         particles = sprite is not None

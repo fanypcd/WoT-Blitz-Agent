@@ -167,6 +167,23 @@ def test_one_shot_stretched_rate_preserves_two_planes_native_fresnel_and_constan
         assert row["alphaOverLife"] == [[0., alpha]] and row["alpha"] == 1.
 
 
+def test_scene_rate_loop_exports_the_original_local_restart_ranges():
+    from export_map_ambient_sprites import _scene_loop_layer
+
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [1, 1, 1], "life": 1, "number": 2, "startTime": .1, "endTime": 1,
+             "particleOrientation": 1, "blending": 1, "forces": [], "inheritPosition": False,
+             "isLooped": True, "loopEndTime": 5., "deltaTime": .5, "deltaVariation": .25, "loopVariation": .4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry = _scene_loop_layer(layer, emitter, 5.)
+    assert "mapSingleCycle" not in entry
+    assert entry["birthWindow"] == [.1, 1]
+    assert entry["layerLoop"] == {"finish": 5., "gap": .5, "gapVariation": .25, "activeVariation": .4}
+    assert _scene_loop_layer({**layer, "loopEndTime": 6.}, emitter, 5.) is None
+    assert _scene_loop_layer({**layer, "deltaVariation": -.25}, emitter, 5.) is None
+    assert _scene_loop_layer({**layer, "isSingle": True}, emitter, 5.) is None
+
+
 def test_fragment_and_direct_starts_preserve_native_clear_then_restart_order():
     from export_map_ambient_sprites import _append_scheduled, _battle_burst_starts
 

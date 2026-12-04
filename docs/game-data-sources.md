@@ -20,6 +20,8 @@
 
 矿山九艘船和荷兰两艘船的 `State0` 用 SC2 的 Added 动作从场景进场起循环播放五秒 DVAF，保留各实例的世界变换与骨骼绑定。动作记录的 `destructibleId` 是父状态切换器的 SC2 实体 ID。客户端 `0xb90826` 注册事件 11 为 State Activated，船只的地图 LKA 把同一父 ID 连接到各变体的格子和槽位。回放沿用破坏事件解析结果，以相同 ID 和回放时钟隐藏完整船身，倒带恢复。摧毁态 `State1` 有单独的循环轨道和冲击特效，其 Added 动作对最初隐藏的分支何时触发尚缺运行期证据。
 
+矿山与荷兰的 `BG_Glow` 使用 Added 动作，延迟来自作者给出的 0 到 5 秒变动范围。循环速率层的第一段由 `startTime/endTime` 决定，之后以 `deltaTime/deltaVariation` 计算停顿、以 `endTime - startTime + loopVariation×rand` 计算发射窗，到 `loopEndTime` 停止出生，已出生粒子保留到寿命结束或效果清理。完整效果在时长过后清理并重启。导出 `layerLoop` 和 `birthWindow`，只接受独立场景启动、会清理重启、无需按局部循环计时计算额外外力的速率层。客户端随机状态缺失，浏览器用 SC2 实体 ID 选定共用启动延迟，使用固定 60 Hz 回放循环中的随机继承参数。 [DAVA 生命周期](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L523-L550) [DAVA 启动动作](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp)
+
 其余开战粒子仍受具体格式和时序限制。诺曼底和其他地图剩余的带湍流粒子及未匹配的其他子发射器类别，矿山的一部分带外力炮击层，以及荷兰和工厂的其他循环网格、混合材质与条带需要相应模拟。荷兰飞艇在开战第 3 秒从完整模型切入十关节蒙皮，第 3.5 秒以 0.04 倍速播放一次。三个同时导出的风车使用同一套关节绑定和按 UID 匹配 DVAF 轨道的规则。SCG 批次 `targetsData` 为顶点索引映射到骨架的表，glTF 保留层级、逆绑定及逐顶点的硬绑定或软权重。飞艇动作结束声明一个给 `Entity` 的 `stop_motion` 转发。Steam `0xb7bd0e–0xb7bd44` 找不到目标时跳过转发，`0xb7fc20` 对当前实体、直接父级及层级路径查找目标。打包的 `16_holland_hl.sc2` 全树没有字面实体名 `Entity`，飞艇直接父级实际是 `env_hl_airship.sc2`。缺少运行期改名、重定向或者原始战斗的状态切换记录，因此暂未给状态 2 的残骸设置触发。
 
 飞艇的 `MassiveSmoke`、`Noise`、`Glow`、`BigFire`、`Mesh` 和后段爆炸层挂在同一个 `pe.attachementToJoint=node-Bone001`。这批图层需要按每次出生采样挂点，依据 `inheritPosition` 决定是否继续跟随，也含网格流图和时变发射率。七组 `TankExplosionNew*` 有作者延时变化，并有第 40 秒的停止命令，回放缺少客户端的每条随机延时抽样。两条船的场景状态切换和附属动作也未接入。大气雾和半空间雾仍待接入。 [候选文件与校验](data-inventory.md)
