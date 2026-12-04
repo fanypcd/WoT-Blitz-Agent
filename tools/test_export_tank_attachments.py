@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import random
 import struct
+import tempfile
 import unittest
 from unittest.mock import patch
 import zlib
@@ -229,6 +230,59 @@ class AttachmentSlotsTests(unittest.TestCase):
             add_attachment_animation(glb, Path("ghost.sc2.dvpl"), stats)
         self.assertEqual([channel["target"]["node"] for channel in glb.animations[0]["channels"]],
                          [glb.skins[0]["joints"][1], glb.skins[1]["joints"][1]])
+
+    def test_dropped_skinned_batch_retracts_its_motion_record(self):
+        root_bind = np.array([[0, -1, 0, 3], [1, 0, 0, 4], [0, 0, 1, 5], [0, 0, 0, 1]])
+        child_bind = np.eye(4)
+        child_bind[:3, 3] = [6, 7, 8]
+
+        def joint(uid, parent, bind, inverse):
+            return {"joint.uid": uid, "joint.parentIndex": parent, "joint.bindPose": bind.T.tolist(),
+                    "joint.invBindPose": inverse.T.tolist()}
+
+        def skeleton_scene(material_name):
+            return {"#hierarchy": [{"name": "ghost", "components": {
+                "0": {"comp.typename": "RenderComponent", "rc.renderObj": {
+                    "ro.batches": {"0000": {"rb.datasource": 1, "rb.nmatname": material_name}},
+                    "skinnedObject.batch0.targetsData": {"$bytes": "01000000"},
+                }},
+                "1": {"comp.typename": "SkeletonComponent", "joints": {
+                    "0000": joint("root", 0xffffff, root_bind, np.eye(4)),
+                    "0001": joint("child", 0, child_bind, np.eye(4)),
+                }},
+                "2": {"comp.typename": "MotionComponent", "motion.filepath": "ghost.anim"},
+            }}]}
+
+        def run(scene, **kwargs):
+            glb = Glb()
+            with patch("export_tank_glb.Geometry") as geometry:
+                geo = geometry.return_value
+                geo.groups = {1: {}}
+                geo.verts.return_value = np.array([[0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1],
+                                                  [0, 1, 0, 0, 0, 1]], dtype=np.float32)
+                geo.indices.return_value = [0, 1, 2]
+                geo.uv_sets.return_value = []
+                geo.skin.return_value = (np.zeros((3, 4), dtype=np.uint16),
+                                         np.tile([1, 0, 0, 0], (3, 1)).astype(np.float32))
+                return glb, export_visual(Path("ghost.sc2.dvpl"), glb, TexStore(Path("."), 0), "semantic",
+                                          "ghost", scene=scene, image_format="png",
+                                          require_lod_component=False, attachment_skin=True, **kwargs)
+
+        # A missing albedo drops the only skinned batch: the record must not
+        # survive or its MotionComponent clip would animate invisible joints.
+        with tempfile.TemporaryDirectory() as temp:
+            glb, (roots, stats, _) = run(skeleton_scene("stub"), skip_missing_base=True)
+        self.assertEqual(roots, [])
+        self.assertEqual(stats.get("skipped_missing_base"), 1)
+        self.assertEqual(stats.get("attachmentSkins"), [])
+        self.assertEqual(add_attachment_animation(glb, Path("ghost.sc2.dvpl"), stats), None)
+        self.assertEqual(glb.animations, [])
+
+        # A skinned batch that exports keeps the record (the retraction must
+        # not discard healthy skins).
+        glb, (roots, stats, _) = run(skeleton_scene("textured"))
+        self.assertEqual(roots, [3])
+        self.assertEqual(len(stats.get("attachmentSkins", ())), 1)
 
     def test_joint_rotations_preserve_angles_when_an_axis_dominates(self):
         angle = np.deg2rad(135)

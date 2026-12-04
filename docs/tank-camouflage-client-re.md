@@ -384,6 +384,21 @@ manifest 校验各车辆的 GLB SHA-256，结合 `scene` 比较状态绑定。�
 样本覆盖 J29（7265）的螺旋桨停止、10113 的开火动作、18801 的一次性炮塔动画、8833 的
 状态粒子差异和 24081 的未映射天线事件。
 
+挂载部件场景与独立挂件适用同一渲染规则：`require_lod_component=False` 让无 `LodComponent`
+的绘制实体（虎 II 猫、E50 怪物眼等皮肤骨架实体）照常导出；材质缺 albedo 时按挂件契约整批
+丢弃并记录 `skipped_missing_base`，只有此时缺失贴图降级为诊断。车体场景仍保持车模的
+fail-closed 贴图校验。骨架实体被整批过滤后，其 `attachmentSkins` 记录同步回缩——没有蒙皮
+网格可变形的 `MotionComponent` 片段不得对着不可见关节发布（Object 752 的占位枪骨动画即此
+规则的首个案例）。回缩后该状态的动作数在验证器里必须为 0 孤儿通道。
+
+字节级相同的预设 GLB 在导出器内合并：同一皮肤视觉按拍卖批次（`1stauc_lot2..6`）和孪生预设
+重复登记时，所有条目的 `preview.file` 指向排序最靠前的那一份文件，其余目录删除。
+`counts.sharedPreviews` 记录合并份数。11.22.0_1 冻结输入实测合并 21 份（590,426,452 字节）：
+KV-2 R77、E-100、AC 14 Pleione、Kranvagn 四个拍卖皮肤各 6 份加 VK3502 BP 2 份，442 个预设
+收敛为 421 个 GLB 文件。`version_diff` 的 `previewStates`/`previews` 快照按 `preview.file`
+取内容哈希，共享方自然得到相同哈希，无需特判。场景索引对共享方保持有效（字节相同），条目
+本身不合并——客户端登记仍逐条存在，选择器去重属于查看器职责。
+
 `scripts/export_asset_pack.py --camouflage-dir <导出目录>` 支持全量构建，也支持 `--refresh-manifest` 向同版未 stamp 的候选包追加 `camouflage/`。打包前核对客户端构建和导出文件清单，重算 manifest 时复核资产包游戏版本。已有涂装的候选包在更换客户端构建时需要重新导出该目录。阿里云发布沿用对象库和 dataset 链接流程。[数据来源与发布](game-data-sources.md#52-资产-originalibaba增量发布流程) · [资产对象库](asset-store.md)
 
 本地候选 `release/asset_pack_11220_camouflage_candidate` 含 25,376 个 manifest 条目，共 27,161,450,356 字节。原有 7,843 个条目的大小和 SHA-256 均与 11.22 基线一致，新增 17,533 个条目逐文件匹配涂装导出清单。候选 manifest SHA-256 为 `86022fb98b4a136b1418a5e206a5221b52218fc0984ee398235a68028e92deb7`。
