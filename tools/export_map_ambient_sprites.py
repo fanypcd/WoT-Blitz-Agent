@@ -1006,6 +1006,8 @@ def export_scene_ambient_sprites(
                     basis = rotation if rotated else None
                     if emission is not None and not _is_identity_quat(emission):
                         basis = _quat_mul(rotation if rotated else IDENTITY_QUAT, emission)
+                        if sprite.get("nestedSource") is not None:
+                            sprite["nestedSource"]["basis"] = rotation
                     animated = (sprite.get("frameFPS") or 0) > 0 or sprite.get("randomFrameOnStart") is True
                     entry = {
                         **sprite, "particles": True, "position": position, "texture": texture,
