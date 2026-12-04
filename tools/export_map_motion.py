@@ -130,8 +130,8 @@ def _skin_and_clip(skeleton, motion_path, render, batches, groups):
     return MapSkin(poses, parents, inverses, channels, bindings), duration
 
 
-def _initial_destructible_owner(path, parents, by_path, component):
-    """Identify the visible child of a two-state owner with a state-activation effect."""
+def _destructible_branch(path, parents, by_path, component):
+    """Identify a child of a two-state owner with a state-activation effect."""
     if len(parents) != 1:
         return None
     owner = by_path[parents[0]]
@@ -144,17 +144,34 @@ def _initial_destructible_owner(path, parents, by_path, component):
         return None
     child = by_path[path]
     peers = owner.get("#hierarchy", [])
-    if (child.get("name") != initial or child.get("visibility") != 0
-            or sum(peer.get("name") == initial for peer in peers) != 1
-            or sum(peer.get("name") == damaged and peer.get("visibility") == 2 for peer in peers) != 1):
+    name = child.get("name")
+    if (name not in (initial, damaged)
+            or sum(peer.get("name") == initial and peer.get("visibility") == 0 for peer in peers) != 1
+            or sum(peer.get("name") == damaged and peer.get("visibility") == 2 for peer in peers) != 1
+            or child.get("visibility") != (2 if name == damaged else 0)):
         return None
     for action in (component(owner, "ActionComponent") or {}).values():
         if (isinstance(action, dict) and action.get("act.event") == 11
                 and action.get("act.stateActivated") == 1 and action.get("act.type") == 1
                 and isinstance(target := action.get("act.entityName"), str) and target.startswith(damaged + "->")
                 and len(_resolve_targets(owner, target)) == 1):
-            return owner["id"]
+            return owner["id"], name == damaged
     return None
+
+
+def collect_motion_wreck_paths(entities, component):
+    by_path = dict(entities)
+    wrecks = set()
+    for path, child in by_path.items():
+        if child.get("visibility") != 2 or not component(child, "MotionComponent"):
+            continue
+        parent = path.rpartition(".#hierarchy[")[0]
+        if parent not in by_path or not component(by_path[parent], "StateSwitcherComponent"):
+            continue
+        branch = _destructible_branch(path, [parent], by_path, component)
+        if branch and branch[1]:
+            wrecks.add(path)
+    return wrecks
 
 
 def collect_map_motion(directory, entities, instances, groups, component, variant_labels, active_state_paths=()):
@@ -208,13 +225,13 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
                 raise ValueError("invalid motion timing")
             parents = path.split(".#hierarchy")[:-1]
             ancestors = [".#hierarchy".join(parents[:end]) for end in range(2, len(parents) + 1)]
-            destructible_id = None
+            destructible_branch = None
             if path not in active_state_paths:
                 state_owners = [key for key in [*ancestors, path] if component(by_path[key], "StateSwitcherComponent")]
                 if state_owners:
                     if action.get("act.event") == 1 and state_owners == ancestors[-1:]:
-                        destructible_id = _initial_destructible_owner(path, state_owners, by_path, component)
-                    if destructible_id is None:
+                        destructible_branch = _destructible_branch(path, state_owners, by_path, component)
+                    if destructible_branch is None:
                         raise ValueError("motion is under an unsupported state switch")
             render = component(entity, "RenderComponent")["rc.renderObj"]
             clipfile = motion.get("motion.filepath")
@@ -242,8 +259,10 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
         }
         if action.get("act.event") == 2:
             schedule["startEvent"] = "battleStart"
-        if destructible_id is not None:
-            schedule["destructibleId"] = destructible_id
+        if destructible_branch is not None:
+            schedule["destructibleId"], damaged = destructible_branch
+            if damaged:
+                schedule["showAfterDestruction"] = True
         motions[path] = (pose, inverse, channels, schedule, label, len(batches[path]))
     return motions, skipped
 
@@ -326,6 +345,8 @@ def write_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None, mo
         world = {key: first[key] for key in ("translation", "rotation", "scale")}
         if isinstance(pose, MapSkin):
             identifiers, mount_index = _write_skin(glb, pose, children, world, variant)
+            if schedule.get("showAfterDestruction"):
+                glb.nodes[mount_index].setdefault("extras", {})["mapInitiallyHidden"] = True
             schedules.append({**identifiers, **schedule})
             if schedules_by_path is not None:
                 schedules_by_path[path] = schedules[-1]
@@ -340,6 +361,8 @@ def write_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None, mo
         mount = {"name": clip_name + "-mount", **world, "children": [joint_index]}
         if variant is not None:
             mount["extras"] = {"mdVariant": variant}
+        if schedule.get("showAfterDestruction"):
+            mount.setdefault("extras", {})["mapInitiallyHidden"] = True
         if mounts_by_path is not None:
             mounts_by_path[path] = len(glb.nodes)
         glb.nodes.append(mount)

@@ -18,7 +18,7 @@
 
 荷兰五个已覆盖网格流图层使用 `ambientMeshParticles`。保留 SCG 网格、原图集矩形、流速、带符号的流图偏移和原 Clamp 采样器。每层按发射窗口、最大寿命和发射率的关系确定所需网格槽，独立计算出生和透明度。候选文件与哈希见 [本地地图候选](data-inventory.md#本地地图候选)。
 
-矿山九艘船和荷兰两艘船的 `State0` 用 SC2 的 Added 动作从场景进场起循环播放五秒 DVAF，保留各实例的世界变换与骨骼绑定。动作记录的 `destructibleId` 是父状态切换器的 SC2 实体 ID。客户端 `0xb90826` 注册事件 11 为 State Activated，船只的地图 LKA 把同一父 ID 连接到各变体的格子和槽位。回放沿用破坏事件解析结果，以相同 ID 和回放时钟隐藏完整船身，倒带恢复。摧毁态 `State1` 有单独的循环轨道和冲击特效，其 Added 动作对最初隐藏的分支何时触发尚缺运行期证据。
+矿山九艘船和荷兰两艘船的 `State0` 用 SC2 的 Added 动作从场景进场起循环播放五秒 DVAF，保留各实例的世界变换与骨骼绑定。动作记录的 `destructibleId` 是父状态切换器的 SC2 实体 ID。客户端 `0xb90826` 注册事件 11 为 State Activated，船只的地图 LKA 把同一父 ID 连接到各变体的格子和槽位。回放沿用破坏事件解析，以相同 ID 和回放时钟在完整船体与残骸之间切换。摧毁态 `State1` 同样声明从 Added 开始循环五秒，单独读取 `node-Bone002` 轨道。DAVA 的场景注册给有动作组件的实体触发 Added，Steam `0xb011a0–0xb0128d` 切换原有分支的可见性并发布 State Activated，`0xafee10–0xafee55` 按运动状态推进关节。因此残骸从进场时间取样，收到破坏事件后才可见，倒带到事件前恢复完整船体。撞毁粒子由 State Activated 独立启动，尚有自定义速度方向和部分单精灵曲线待接入。 [DAVA 场景动作注册](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ActionUpdateSystem.cpp)
 
 矿山与荷兰的 `BG_Glow` 使用 Added 动作，延迟来自作者给出的 0 到 5 秒变动范围。循环速率层的第一段由 `startTime/endTime` 决定，之后以 `deltaTime/deltaVariation` 计算停顿、以 `endTime - startTime + loopVariation×rand` 计算发射窗，到 `loopEndTime` 停止出生，已出生粒子保留到寿命结束或效果清理。完整效果在时长过后清理并重启。导出 `layerLoop` 和 `birthWindow`，只接受独立场景启动、会清理重启、无需按局部循环计时计算额外外力的速率层。客户端随机状态缺失，浏览器用 SC2 实体 ID 选定共用启动延迟，使用固定 60 Hz 回放循环中的随机继承参数。 [DAVA 生命周期](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L523-L550) [DAVA 启动动作](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp)
 

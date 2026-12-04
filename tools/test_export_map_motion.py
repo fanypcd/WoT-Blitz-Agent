@@ -13,7 +13,7 @@ from export_map_battle_motion import (
     write_battle_motion_visibility, write_fragment_visibility,
 )
 from export_map_glb import GlbBuilder, component_by_type, iter_entities_recursive
-from export_map_motion import collect_map_motion, uses_rigid_root, write_map_motion
+from export_map_motion import collect_map_motion, collect_motion_wreck_paths, uses_rigid_root, write_map_motion
 
 
 IDENTITY = np.eye(4).tolist()
@@ -228,6 +228,40 @@ class MapMotionTest(unittest.TestCase):
             action.update(original)
         owner["components"]["0"]["ssc.activeState"] = 1
         self.assertFalse(_collect(scene, _group())[0])
+
+    def test_damaged_state_is_hidden_until_its_matching_replay_event(self):
+        from copy import deepcopy
+
+        scene, _, _ = _scene()
+        owner = scene["#hierarchy"][0]
+        active = owner["#hierarchy"][0]
+        active.update(name="initial", visibility=0)
+        wreck = deepcopy(active)
+        wreck.update(name="wreck", visibility=2, **{"#hierarchy": [{"name": "impact"}]})
+        owner["#hierarchy"].append(wreck)
+        owner.update(id=8011, components={
+            "0": {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                  "ssc.statesCount": 2, "ssc.state0": "initial", "ssc.state1": "wreck"},
+            "1": {"comp.typename": "ActionComponent",
+                  "0": {"act.event": 11, "act.stateActivated": 1, "act.type": 1,
+                        "act.entityName": "wreck->impact"}},
+        })
+        entities = list(iter_entities_recursive(scene))
+        [wreck_path] = collect_motion_wreck_paths(entities, component_by_type)
+        render = [("boat", WORLD, 2, 3, path, "SkinnedMesh", 0, None) for path in (MAIN_PATH, wreck_path)]
+        with patch("export_map_motion.read_attachment_clip", return_value=_clip()):
+            motions, sk = collect_map_motion(Path("client"), entities, render, {2: _group()}, component_by_type, {})
+        self.assertFalse(sk)
+        glb = GlbBuilder()
+        glb.meshes.append({"primitives": []})
+        for name in ("initial", "wreck"):
+            glb.add_node(0, WORLD, name)
+        mounts = {}
+        active, wreck = write_map_motion(glb, motions, {MAIN_PATH: [0], wreck_path: [1]}, sk, mounts_by_path=mounts)
+        self.assertNotIn("mapInitiallyHidden", glb.nodes[mounts[MAIN_PATH]].get("extras", {}))
+        self.assertIs(glb.nodes[mounts[wreck_path]]["extras"]["mapInitiallyHidden"], True)
+        self.assertEqual(active["destructibleId"], wreck["destructibleId"])
+        self.assertTrue(wreck["showAfterDestruction"])
 
     def test_partial_bindings_fail_closed(self):
         scene, _, render = _scene()

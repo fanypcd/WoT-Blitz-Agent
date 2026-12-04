@@ -1612,13 +1612,14 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         collect_battle_motion_switches, collect_fragment_switches,
         write_battle_motion_visibility, write_fragment_visibility,
     )
-    from export_map_motion import collect_map_motion, write_map_motion
+    from export_map_motion import collect_map_motion, collect_motion_wreck_paths, write_map_motion
 
     entities = list(iter_entities_recursive(scene))
     crashes = collect_fragment_switches(entities, component_by_type)
     timed_switches = collect_battle_motion_switches(entities, component_by_type)
     switched_paths = {path for switch in timed_switches.values() for path in switch.after}
-    renderables = collect_renderables(scene, switched_paths)
+    wreck_paths = collect_motion_wreck_paths(entities, component_by_type)
+    renderables = collect_renderables(scene, switched_paths | wreck_paths)
     motions, skipped_motions = collect_map_motion(
         directory, entities, renderables["instances"], groups_by_id,
         component_by_type, renderables["variant_labels"],
@@ -1627,8 +1628,8 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     crash_after = {path for crash in crashes.values() for path in crash.after}
     state_branches = crash_after | {path for crash in crashes.values() for path in crash.before}
     state_branches.update(path for switch in timed_switches.values() for path in switch.before | switch.after)
-    if crash_after:
-        renderables = collect_renderables(scene, crash_after | switched_paths)
+    if crash_after or wreck_paths - motions.keys():
+        renderables = collect_renderables(scene, crash_after | switched_paths | (wreck_paths & motions.keys()))
     instances = renderables["instances"]
     materials = MaterialLibrary(scene)
     if not instances:
