@@ -147,6 +147,26 @@ def test_one_shot_rate_preserves_birth_window_and_long_billboard_axes():
     assert _battle_one_shot_layer({**layer, "isLooped": True}, emitter, 1.0) == (None, False)
 
 
+def test_one_shot_stretched_rate_preserves_two_planes_native_fresnel_and_constant_alpha():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [3, 6, 1], "life": .15, "number": 35, "startTime": 0, "endTime": .1,
+             "particleOrientation": 6, "blending": 3, "forces": [], "inheritPosition": True,
+             "alphaOverLife": .45, "colorOverLife": 0xFFFFFF7F, "useFresToAlpha": True,
+             "fresToAlphaBias": 0., "fresToAlphaPower": 1., "isLong": True,
+             "scaleVelocityBase": 1., "scaleVelocityFactor": 2., "pivotPoint3d": [0, -1, 0]}
+    for alpha in (.45, 0.):
+        row, rate = _battle_one_shot_layer({**layer, "alphaOverLife": alpha}, emitter, 1.)
+        assert rate
+        assert row["orientation"] == 6
+        assert row["fresnel"] == [0., 1.]
+        assert row["stretchVelocity"] == [1., 2.]
+        assert row["pivot"] == [0, -1]
+        assert row["alphaOverLife"] == [[0., alpha]] and row["alpha"] == 1.
+
+
 def test_fragment_and_direct_starts_preserve_native_clear_then_restart_order():
     from export_map_ambient_sprites import _append_scheduled, _battle_burst_starts
 
@@ -175,12 +195,6 @@ def test_fragment_and_direct_starts_preserve_native_clear_then_restart_order():
     assert _battle_burst_starts(entities, component, {"aircraft": 12.125}) == {}
 
 
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print(f"PASS {fn.__name__}")
-    print(f"{len(fns)} tests passed")
 def test_battle_spark_preserves_frequency_wind_and_native_color_precedence():
     force = {
         "forceType": "wind", "forceIsActive": True, "worldAlign": True,
@@ -236,3 +250,11 @@ def test_finite_nested_parent_keeps_source_forces_and_inheritance():
     assert graph["source"]["simple"] == {"vector": [0, 0, .1], "curve": [[0, 1], [1, .4]], "world": False}
     assert not list(nested_rate_layers({**parent, "isLooped": True}, emitter, 5))
     assert not list(nested_rate_layers({**parent, "lifeVariation": 1.0}, emitter, 5))
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print(f"PASS {fn.__name__}")
+    print(f"{len(fns)} tests passed")

@@ -417,7 +417,13 @@ def _particle_sprite(layer, emitter, *, allow_inherit=False, allow_spin_curve=Fa
     speed = _value_at(layer.get("velocity")) if layer.get("velocity") is not None else 0.0
     speed_variation = _value_at(layer.get("velocityVariation")) \
         if layer.get("velocityVariation") is not None else 0.0
-    alpha_curve = _curve(layer.get("alphaOverLife")) if layer.get("alphaOverLife") else [[0.0, 1.0]]
+    alpha_line = layer.get("alphaOverLife")
+    if alpha_line is None:
+        alpha_curve = [[0.0, 1.0]]
+    elif _finite(alpha_line):
+        alpha_curve = [[0.0, float(alpha_line)]]
+    else:
+        alpha_curve = _curve(alpha_line)
     size_curves = layer.get("sizeOverLife3ds")
     active = layer.get("activeLODS")
     frame_fps = (layer.get("frameOverLifeFPS", 0.0)
@@ -428,7 +434,7 @@ def _particle_sprite(layer, emitter, *, allow_inherit=False, allow_spin_curve=Fa
     color_curves = None
     if isinstance(packed, int):
         color = [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)]
-        alpha = (packed & 255) / 255
+        alpha = (packed & 255) / 255 if alpha_line is None else 1.0
     elif packed is None:
         color, alpha = [1.0, 1.0, 1.0], 1.0
     else:
@@ -774,6 +780,7 @@ def _battle_one_shot_layer(layer, emitter, duration):
         return None, False
     if alpha_segments is not None:
         sprite["alphaSegments"] = alpha_segments
+        sprite["alpha"] = 1.0
     if any(pivot[:2]):
         sprite["pivot"] = pivot[:2]
     if gravity is not None:
@@ -797,8 +804,7 @@ def _battle_one_shot_layer(layer, emitter, duration):
     if layer.get("isLong"):
         stretch = [layer.get("scaleVelocityBase"), layer.get("scaleVelocityFactor")]
         if (not all(_finite(value) for value in stretch) or sprite.get("winds")
-                or sprite.get("simpleForce") or sprite.get("constantForces") or gravity or sprite.get("fresnel")
-                or layer.get("particleOrientation") != 1):
+                or sprite.get("simpleForce") or sprite.get("constantForces") or gravity):
             return None, False
         sprite["stretchVelocity"] = stretch
     if fuse_edges is not None:
