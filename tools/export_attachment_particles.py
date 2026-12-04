@@ -623,7 +623,7 @@ def _mesh_particle_geometry(geometry, glb, source_id):
     return index
 
 
-def _mesh_motion_curve(value, n, default):
+def _mesh_motion_curve(value, n, default, *, max_keys=8):
     """Read constant or authored Hermite/step properties without flattening the ramp."""
     if value is None:
         value = default
@@ -635,7 +635,7 @@ def _mesh_motion_curve(value, n, default):
         return lambda _: constants
     if not (isinstance(value, list) and len(value) == n + 1 and value[0] == 2):
         raise ValueError("Unsupported mesh motion property")
-    axes = [_native_curve(keys, allow_steps=True) for keys in value[1:]]
+    axes = [_native_curve(keys, allow_steps=True, max_keys=max_keys) for keys in value[1:]]
     if any(axis is None for axis in axes):
         raise ValueError("Unsupported mesh motion curve")
 
@@ -1506,6 +1506,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 row["repeatCount"] = repeats
                             target = glb.nodes[joint].setdefault("extras", {}) if joint is not None else extras
                             if target is None:
+                                if track_pose and anchor is not None:
+                                    row["poseAnchor"] = anchor
                                 stripe_entries.append(row)
                             else:
                                 target.setdefault("attachmentStripes", []).append(row)
@@ -1575,6 +1577,55 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     continue
                 render_layer = _relaxed_layer(layer) if relaxed else layer
                 render_emitter = _relaxed_emitter(emitter) if relaxed else emitter
+                if (mesh_entries is not None and layer.get("enableFlowAnimation") and joint is None
+                        and (anchor is None or track_pose) and effect.get("pe.inheritScale") is False):
+                    from export_attachment_flow import native_flow_rows
+
+                    native_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
+                    seed = (source.name, entity.get("name", ""), layer.get("name", ""), tuple(local))
+                    try:
+                        native_rows = native_flow_rows(layer, emitter, glb, game_data, m, native_origin,
+                                                       duration, offset, repr(seed), frames)
+                    except (OSError, TypeError, ValueError, KeyError, UnicodeError):
+                        native_rows = None
+                    if native_rows:
+                        if layer.get("layerType") == "mesh":
+                            if geometry is None and geometry_path.is_file():
+                                geometry = Geometry(geometry_path)
+                            source_id = layer.get("meshGeometryId")
+                            if geometry is not None and source_id not in mesh_cache:
+                                mesh_cache[source_id] = _mesh_particle_geometry(geometry, glb, source_id)
+                            mesh = mesh_cache.get(source_id)
+                        else:
+                            if "nativeFlowQuad" not in mesh_cache:
+                                quad = np.array([[.5, .5, 0], [-.5, .5, 0], [.5, -.5, 0], [-.5, -.5, 0]])
+                                uv = np.array([[0, 0], [1, 0], [0, 1], [1, 1]])
+                                mesh_cache["nativeFlowQuad"] = glb.mesh(quad, None, [uv], [0, 2, 1, 1, 2, 3], None,
+                                                                        share_key=("nativeFlowQuad",))
+                            mesh = mesh_cache["nativeFlowQuad"]
+                        if mesh is not None and layer.get("spriteSampler") in (0x201150, 0x201155):
+                            sampler = layer["spriteSampler"]
+                            texture = glb.image(("nativeFlowAlbedo", path, sampler), image, "image/png")
+                            _native_mesh_sampler(glb, texture, sampler)
+                            for row in native_rows:
+                                row.update(mesh=mesh, texture=texture, rect=frames[0][:4],
+                                           name=str(entity.get("name", "")), playOnce=bool(preview and preview.once))
+                                if repeats is not None:
+                                    row["repeatCount"] = repeats
+                                if start_from:
+                                    row["prewarm"] = start_from
+                                if lod is not None:
+                                    row["lod"] = {"distances": lod, "active": active}
+                                if track_pose and anchor is not None:
+                                    row["poseAnchor"] = anchor
+                            if extras is None:
+                                mesh_entries.extend(native_rows)
+                            else:
+                                extras.setdefault("ambientMeshParticles", []).extend(native_rows)
+                            if layer.get("enableFog"):
+                                stats["unsupported_mesh_fog"] += 1
+                            stats["rendered_native_flow"] += 1
+                            continue
                 if mesh_entries is not None and layer.get("layerType") == "mesh":
                     entry = _mesh_particle_entry(layer, emitter, m, position, scale, duration, offset)
                     if entry is None:
@@ -1598,7 +1649,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         mesh_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
                         mesh_rows = _moving_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)
                     if (mesh_rows is None or (joint is not None and not has_legacy_flow and styled is None)
-                            or (anchor is not None and joint is None)
+                            or (anchor is not None and joint is None and not track_pose)
                             or (any(local) and not mesh_rows[0].get("motion"))
                             or effect.get("pe.inheritScale") is not False):
                         stats["unsupported_mesh"] += 1
@@ -1665,6 +1716,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     elif extras is not None:
                         extras.setdefault("ambientMeshParticles", []).extend(mesh_rows)
                     else:
+                        if track_pose and anchor is not None:
+                            for entry in mesh_rows:
+                                entry["poseAnchor"] = anchor
                         mesh_entries.extend(mesh_rows)
                     if layer.get("enableFog"):
                         stats["unsupported_mesh_fog"] += 1
