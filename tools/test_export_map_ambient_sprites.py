@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
 from export_map_ambient_sprites import (  # noqa: E402
     UNIT_SCALE_EPSILON,
     _is_unit_scale,
+    _battle_one_shot_layer,
     _particle_sprite,
     export_scene_ambient_sprites,
 )
@@ -180,3 +181,34 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"{len(fns)} tests passed")
+def test_battle_spark_preserves_frequency_wind_and_native_color_precedence():
+    force = {
+        "forceType": "wind", "forceIsActive": True, "worldAlign": True,
+        "isGlobal": False, "dragForceInfinityRange": True, "killParticles": False,
+        "dragForceLine": [15, 0, 0], "forceDirection": [0, 0, .2],
+        "forceWindFreq": 5, "forceWindBias": 1,
+        "turbulenceLine": 0, "startTime": 0, "endTime": 15,
+    }
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": .2, "lifeVariation": .2,
+        "number": 2000, "startTime": 0, "endTime": .1,
+        "particleOrientation": 1, "blending": 3, "inheritPosition": False,
+        "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": .1,
+        "colorRandom": [2, [[1, 1, 0]], [[1, 0, 0], [1, 1, 1]], [[1, 0, 0]], [[1, .2, 0]]],
+        "alphaOverLife": [2, [[1, .4, 0], [1, 0, 1]]],
+        "forces": [force],
+    }
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    sprite, burst = _battle_one_shot_layer(layer, emitter, 1)
+    assert burst
+    assert sprite["frequencyWinds"] == [{
+        "direction": [0, 0, .2], "window": [0, 15], "power": 15, "frequency": 5, "bias": 1,
+    }]
+    assert sprite["stretchVelocity"] == [1, .1]
+    assert sprite["birthTint"][1] == [[0, 0], [1, 1]]
+    assert sprite["birthTint"][3] == [[0, 1]]
+    with_life_color, _ = _battle_one_shot_layer({**layer, "colorOverLife": 0xFFFFFFFF}, emitter, 1)
+    assert "birthTint" not in with_life_color
+    unsupported = {**layer, "forces": [{**force, "turbulenceLine": 1}]}
+    assert _battle_one_shot_layer(unsupported, emitter, 1) == (None, False)

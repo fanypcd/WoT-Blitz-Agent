@@ -680,6 +680,50 @@ def _particle_gravity(layer):
     return keys
 
 
+def _frequency_winds(layer):
+    """Authored world-space wind with a constant force line and no turbulence."""
+    forces = [force for force in layer.get("forces") or () if force.get("forceIsActive") is not False]
+    life, variation = layer.get("life"), layer.get("lifeVariation") or 0
+    if (not 1 <= len(forces) <= 4 or not _finite(life) or not _finite(variation)
+            or not 0 < life + variation <= 6):
+        return None
+    winds = []
+    for force in forces:
+        power = force.get("dragForceLine")
+        direction = force.get("forceDirection")
+        start, end = force.get("startTime"), force.get("endTime")
+        frequency, bias = force.get("forceWindFreq"), force.get("forceWindBias", 1)
+        if (force.get("forceType") != "wind" or force.get("forceIsActive") is not True
+                or force.get("worldAlign") is not True or force.get("isGlobal") is not False
+                or force.get("dragForceInfinityRange") is not True or force.get("killParticles") is not False
+                or force.get("turbulenceLine") != 0 or force.get("forcePowerLine") is not None
+                or not isinstance(power, list) or len(power) != 3 or not all(map(_finite, power))
+                or not isinstance(direction, list) or len(direction) != 3 or not all(map(_finite, direction))
+                or not all(map(_finite, (start, end, frequency, bias))) or not 0 <= start < end
+                or frequency <= 0):
+            return None
+        winds.append({"window": [start, end], "direction": direction, "power": power[0],
+                      "frequency": frequency, "bias": bias})
+    return winds
+
+
+def _birth_tint(raw):
+    if isinstance(raw, int):
+        return [[[0, ((raw >> shift) & 255) / 255]] for shift in (24, 16, 8, 0)]
+    if not isinstance(raw, list) or len(raw) != 5 or raw[0] != 2:
+        return None
+    curves = []
+    for axis in raw[1:]:
+        if not isinstance(axis, list) or not all(
+                isinstance(key, list) and len(key) == 3 and key[0] == 1 for key in axis):
+            return None
+        keys = _curve_keys(axis)
+        if not keys or len(keys) > 8 or keys[-1][0] > 1 or any(not 0 <= v <= 1 for _, v in keys):
+            return None
+        curves.append(keys)
+    return curves
+
+
 def _battle_one_shot_layer(layer, emitter, duration):
     # Import only on the map path. Attachment normalization imports the core
     # particle decoder above and also owns the fully decoded curve/force types.
@@ -718,7 +762,8 @@ def _battle_one_shot_layer(layer, emitter, duration):
         return None, False
     rate["pivotPoint3d"] = [0, 0, 0]
     gravity = _particle_gravity(layer)
-    if gravity is not None:
+    frequency_winds = _frequency_winds(layer)
+    if gravity is not None or frequency_winds is not None:
         rate["forces"] = []
     if alpha_segments is not None:
         rate["alphaOverLife"] = None
@@ -733,6 +778,15 @@ def _battle_one_shot_layer(layer, emitter, duration):
         sprite["pivot"] = pivot[:2]
     if gravity is not None:
         sprite["particleGravity"] = gravity
+    if frequency_winds is not None:
+        sprite["frequencyWinds"] = frequency_winds
+    if layer.get("colorRandom") is not None and layer.get("colorOverLife") is None:
+        tint = _birth_tint(layer["colorRandom"])
+        if tint is None:
+            return None, False
+        if layer.get("alphaOverLife") is not None:
+            tint[3] = [[0, 1]]
+        sprite["birthTint"] = tint
     if layer.get("particleOrientation") != 1:
         sprite["orientation"] = layer["particleOrientation"]
     for source, output in (("_constantForces", "constantForces"), ("_simpleForce", "simpleForce"),
