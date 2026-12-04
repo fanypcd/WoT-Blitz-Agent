@@ -183,15 +183,13 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                     samples = np.repeat(samples, 3, axis=1)
                 times = channel["times"]
                 start = glb._view(times.astype("<f4").tobytes())
-                glb.accessors.append({"bufferView": start, "componentType": 5126,
+                start_index = glb.add_resource(glb.accessors, {"bufferView": start, "componentType": 5126,
                                       "type": "SCALAR", "count": len(times),
                                       "min": [float(times[0])], "max": [float(times[-1])]})
-                start_index = len(glb.accessors) - 1
                 values = glb._view(samples.astype("<f4").tobytes())
-                glb.accessors.append({"bufferView": values, "componentType": 5126,
+                value_index = glb.add_resource(glb.accessors, {"bufferView": values, "componentType": 5126,
                                       "type": "VEC4" if channel["target"] == "rotation" else "VEC3",
                                       "count": len(samples)})
-                value_index = len(glb.accessors) - 1
                 clip["channels"].append({"sampler": len(clip["samplers"]),
                                          "target": {"node": node, "path": channel["target"]}})
                 clip["samplers"].append({"input": start_index, "output": value_index,
@@ -241,8 +239,8 @@ def holiday_magic_states(scene: dict) -> tuple[dict, tuple[int, ...]]:
     return matches[0]
 
 
-def add_holiday_magic_motion(glb: Glb, scene: dict, source: Path) -> dict:
-    nodes = {node["name"]: i for i, node in enumerate(glb.nodes) if "mesh" not in node}
+def add_holiday_magic_motion(glb: Glb, scene: dict, source: Path, *, first_node: int = 0) -> dict:
+    nodes = {node["name"]: i for i, node in enumerate(glb.nodes[first_node:], first_node) if "mesh" not in node}
     clip = {"name": "Holiday Magic", "channels": [], "samplers": []}
     inputs = {}
     loop_starts = set()
@@ -254,8 +252,7 @@ def add_holiday_magic_motion(glb: Glb, scene: dict, source: Path) -> dict:
         entry = {"bufferView": view, "componentType": 5126, "type": kind, "count": len(samples)}
         if times:
             entry.update(min=[float(samples[0])], max=[float(samples[-1])])
-        glb.accessors.append(entry)
-        return len(glb.accessors) - 1
+        return glb.add_resource(glb.accessors, entry)
 
     for entity, comps, transform in visit(scene):
         name = entity.get("name")

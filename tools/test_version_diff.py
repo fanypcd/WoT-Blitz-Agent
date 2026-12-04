@@ -764,7 +764,11 @@ def test_gun_health_exports_and_reaches_tank_summary() -> None:
 
     old["turrets"][0]["guns"][0]["stats"].pop("maxHealth")
     legacy = vd.diff_research(old, new, {}, {})
-    assert not legacy["changed"] and legacy["schema"]["added"] == {"stats.maxHealth": 1}
+    assert legacy["changed"]
+    assert legacy["schema"]["added"] == {}
+    health, = legacy["tankChanges"]
+    assert health["path"].startswith("research.gun:") and health["path"].endswith(".stats.maxHealth")
+    assert (health["old"], health["new"], health["category"]) == (None, 999999, "survivability")
 
 
 def test_config_chip_carries_structured_path_and_identity():
@@ -1004,7 +1008,7 @@ def test_attachment_duplicate_mount_fails_closed() -> None:
             raise AssertionError("同模块同槽位重复必须 fail-closed")
 
 
-def test_attachment_states_and_partial_metadata() -> None:
+def test_attachment_preview_generation_and_partial_coverage_are_not_client_changes() -> None:
     states = {"garage": {"file": "parts/garage.glb"}, "battle": {"file": "parts/battle.glb"}}
     placement = {"parts": [attachment_part("turret_01", "parts/garage.glb", states=states)]}
     changed_states = {"garage": {"file": "parts/garage.glb"}, "battle": {"file": "parts/battle2.glb"}}
@@ -1018,18 +1022,41 @@ def test_attachment_states_and_partial_metadata() -> None:
         write_attachments(old, dataset="a", release="a-r1", placement=placement, parts=parts)
         write_attachments(new, dataset="b", release="b-r1", placement=changed, parts=parts)
         write_attachments(partial_pack, dataset="c", release="c-r1", placement=partial, parts=parts)
-        snapshot = vd.attachment_snapshot(vd.load_json(old / "attachments/index.json"),
-                                          vd.load_json(old / "attachments/effects/index.json"),
-                                          vd.manifest_index(old))
-        previews = snapshot["set_emobox"]["previews"]
-        assert set(previews) == {"parts/garage.glb", "parts/battle.glb"}
-        counts, details, _, _ = vd.diff_appearance(
-            old, new, vd.manifest_index(old), vd.manifest_index(new))
-        assert [row["field"] for row in details["attachments"]] == ["previews"]
-        counts, details, _, _ = vd.diff_appearance(
-            old, partial_pack, vd.manifest_index(old), vd.manifest_index(partial_pack))
-        assert [row["field"] for row in details["attachments"]] == ["mounts"]
-        assert counts["attachments"]["changed"] == ["set_emobox"]
+        for other in (new, partial_pack):
+            counts, details, _, _ = vd.diff_appearance(old, other, vd.manifest_index(old), vd.manifest_index(other))
+            assert counts["attachments"] == {"added": [], "removed": [], "changed": []}
+            assert "attachments" not in details
+
+
+def test_attachment_effects_compare_client_payloads_and_not_shared_materials() -> None:
+    root = "~res:/3d/Tanks/Customization/EmoBox.sc2"
+    scene_file = "source/3d/Tanks/Customization/EmoBox.sc2.dvpl"
+    material = "source/Materials/Textured.material.dvpl"
+    generated = "scenes/3d/Tanks/Customization/EmoBox.sc2.json"
+    placement = {"parts": [attachment_part("turret_01")]}
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        for name, payload, shader in (("a", b"native", b"old"), ("b", b"native", b"new"),
+                                      ("c", b"edited", b"new")):
+            pack = base / name
+            write_attachments(pack, dataset=name, release=name, placement=placement,
+                              parts={"parts/part.glb": name.encode()})
+            write_appearance(pack, "attachments", {
+                "effects/index.json": {"schema": 1, "items": {"set_emobox": [root]},
+                                       "clips": {}, "sprites": {},
+                                       "scenes": {scene_file.removeprefix("source/"): {
+                                           "file": scene_file, "sceneData": generated,
+                                           "references": {"~res:/Materials/Textured.material": material},
+                                       }}},
+                f"effects/{scene_file}": payload,
+                f"effects/{material}": shader,
+                f"effects/{generated}": {"exporterVersion": name},
+            })
+        old = base / "a"
+        for name, expected in (("b", []), ("c", ["effects"])):
+            other = base / name
+            _, details, _, _ = vd.diff_appearance(old, other, vd.manifest_index(old), vd.manifest_index(other))
+            assert [row["field"] for row in details.get("attachments", [])] == expected
 
 
 def test_camouflage_tiles_resolve_through_patterns() -> None:
@@ -1061,6 +1088,55 @@ def test_camouflage_tiles_resolve_through_patterns() -> None:
             "ussr/ussr_s_01": _sha(b"tile-a"),
             "ussr/images_pbr/ussr_s_01_BC": _sha(b"png:patterns/ussr_s_01_BC.png"),
         }
+
+
+def test_camouflage_preview_states_hash_each_variant() -> None:
+    # State animation files are part of the visible appearance: a state file
+    # whose bytes change must be reported even when the base preview and the
+    # catalog strings stay identical.
+    item = camouflage_item("skin_legend")
+    item["presets"] = {"1": {"preset": "Skin", "preview": {
+        "file": "models/1/skin/model.glb",
+        "states": {"garage": {"file": "models/1/skin/model.glb", "partial": False},
+                   "destroyed": {"file": "models/1/skin/model-state-destroyed.glb",
+                                 "partial": True}}}}}
+    catalog = [camouflage_catalog_item("skin_legend", {"texture": "tile/a"})]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new = root / "old", root / "new"
+        for target, dataset, release, destroyed in ((old, "a", "a-r1", b"old-destroyed"),
+                                                    (new, "b", "b-r1", b"new-destroyed")):
+            write_camouflage(target, dataset=dataset, release=release, items=[item],
+                             catalog_items=catalog, patterns={"tile/a": "patterns/a.png"})
+            write_appearance(target, "camouflage", {
+                "models/1/skin/model.glb": b"garage",
+                "models/1/skin/model-state-destroyed.glb": destroyed})
+        snapshot = vd.camouflage_snapshot(vd.load_json(old / "camouflage/index.json"),
+                                          vd.load_json(old / "camouflage/catalog.json"),
+                                          vd.load_json(old / "camouflage/patterns.json"),
+                                          vd.manifest_index(old))
+        assert snapshot["skin_legend"]["previews"]["1"] == _sha(b"garage")
+        assert snapshot["skin_legend"]["previewStates"]["1"] == {
+            "garage": _sha(b"garage"), "destroyed": _sha(b"old-destroyed")}
+        counts, details, _, _ = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert counts["camouflageAppearance"]["changed"] == ["skin_legend"]
+        change, = details["camouflageAppearance"]
+        assert change["field"] == "previewStates"
+        shared = vd.manifest_index(old)
+        file = "models/1/skin/model.glb"
+        assert vd.appearance_state_binding(shared, "camouflage", file, {"scene": 3}) == {
+            "sha256": _sha(b"garage"), "scene": 3}
+        assert vd.appearance_state_binding(shared, "camouflage", file, {"scene": 2}) != (
+            vd.appearance_state_binding(shared, "camouflage", file, {"scene": 3}))
+        incomplete = vd.manifest_index(old)
+        del incomplete["camouflage/models/1/skin/model-state-destroyed.glb"]
+        try:
+            vd.diff_appearance(old, new, incomplete, vd.manifest_index(new))
+        except vd.DiffError as error:
+            assert "model-state-destroyed.glb" in str(error)
+        else:
+            raise AssertionError("missing state media must fail closed")
 
 
 def test_camouflage_missing_pattern_binding_fails_closed() -> None:
@@ -1200,7 +1276,7 @@ def test_appearance_self_compare_is_empty() -> None:
 def test_build_pair_emits_appearance_contract() -> None:
     placement = {"parts": [attachment_part("turret_01"), attachment_part("turret_02")]}
     changed = {"parts": [attachment_part("turret_01"),
-                         attachment_part("turret_02", "parts/turret2.glb")]}
+                         attachment_part("turret_02", "parts/turret2.glb", item="SecondItem")]}
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         old, new, out = root / "old", root / "new", root / "out"
@@ -1212,8 +1288,49 @@ def test_build_pair_emits_appearance_contract() -> None:
         items = json.loads((out / entry["path"] / "items.json").read_text(encoding="utf-8"))
         assert summary["appearanceAvailability"]["attachments"] == {"from": True, "to": True}
         assert summary["appearanceResources"] == items["appearanceResources"]
-        assert summary["itemChanges"]["attachments"][0]["field"] == "previews"
+        assert summary["itemChanges"]["attachments"][0]["field"] == "mounts"
         assert entry["counts"]["items"]["files"]["attachments"]["changed"] == 1
+        item = summary["itemChanges"]["attachments"][0]["item"]
+        assert item["kind"] == ["customization"] and item["group"] == "legendary"
+        assert item["vehicles"] == [{"id": 1, "name": "T-34"}]
+        assert summary["appearanceTanks"]["1"]["name"] == "T-34"
+        assert summary["itemChanges"]["attachments"][0]["affectedVehicles"] == ["1"]
+
+
+def test_cosmetic_vehicle_attribution_uses_bindings_and_eligibility() -> None:
+    old = {"vehicles": [1, 2, 3],
+           "previews": {"1": "hash-a", "2": "hash-b", "3": "hash-c"}}
+    new = {"vehicles": [1, 2, 4], "previews": {"1": "hash-d", "2": "hash-b", "4": "hash-e"}}
+    assert vd.appearance_affected_vehicles("previews", old, new) == {"1"}
+    assert vd.appearance_affected_vehicles("vehicles", old, new) == {"3", "4"}
+    assert vd.appearance_affected_vehicles("rarity", old, new) == {"1", "2"}
+    assert vd.appearance_affected_vehicles("previews", {"vehicles": [1, 2], "previews": old["previews"]},
+                                           {"vehicles": [1, 2], "previews": {"1": "hash-d", "2": "hash-b"}}) == {"1"}
+
+
+def test_build_pair_emits_gun_health_contract() -> None:
+    old_modules = base_modules()
+    new_modules = base_modules()
+    new_modules[0]["turrets"][0]["guns"][0]["stats"]["maxHealth"] = 180
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, out = root / "old", root / "new", root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=old_modules, tree=base_tree(), maps={})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=new_modules, tree=base_tree(), maps={})
+        entry = vd.build_pair(old, new, out, strict=True)
+        summary = json.loads((out / entry["path"] / "summary.json").read_text(encoding="utf-8"))
+        row, = summary["gunHealth"]
+        assert (row["id"], row["name"], row["gun"], row["old"], row["new"]) == (
+            1, "T-34", "76 mm L-11", None, 180)
+        tank, = summary["tanks"]
+        assert tank["status"] == "changed" and "survivability" in tank["categories"]
+        detail = json.loads((out / entry["path"] / "tanks" / "1.json").read_text(encoding="utf-8"))
+        change, = detail["changes"]
+        assert change["path"].startswith("research.gun:") and change["path"].endswith(".stats.maxHealth")
+        assert (change["old"], change["new"]) == (None, 180)
+        assert summary["counts"]["schema"]["added"] == {}
 
 
 def main() -> int:
@@ -1247,8 +1364,10 @@ def main() -> int:
         test_map_scenery_instance_counts,
         test_attachment_mounts_are_keyed_by_module_and_slot,
         test_attachment_duplicate_mount_fails_closed,
-        test_attachment_states_and_partial_metadata,
+        test_attachment_preview_generation_and_partial_coverage_are_not_client_changes,
+        test_attachment_effects_compare_client_payloads_and_not_shared_materials,
         test_camouflage_tiles_resolve_through_patterns,
+        test_camouflage_preview_states_hash_each_variant,
         test_camouflage_missing_pattern_binding_fails_closed,
         test_camouflage_duplicate_registration_fails_closed,
         test_camouflage_excludes_customization_registrations,
@@ -1257,6 +1376,8 @@ def main() -> int:
         test_appearance_single_side_baseline_is_unavailable,
         test_appearance_self_compare_is_empty,
         test_build_pair_emits_appearance_contract,
+        test_cosmetic_vehicle_attribution_uses_bindings_and_eligibility,
+        test_build_pair_emits_gun_health_contract,
     ]
     for test in tests:
         test()

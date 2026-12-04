@@ -1701,7 +1701,10 @@ provisions 9，科技树边 0。回归 `tools/test_version_diff.py`（15 例）�
 导为 `research/modules` 的 `turrets[].guns[].stats.maxHealth`，沿用 `DefResolver` 的内联覆盖共享、
 同层重复标签取最后一个。比较器沿用逐炮塔的模块配对，两边均有数值时将差异输出到坦克 `changes[]`，
 路径为 `research.gun:<炮塔>/<炮名>:<等级>.stats.maxHealth`，类别为 `survivability`，供 WotbTools
-参数区和详情显示。单边字段保留在 `schema.stats.maxHealth`；历史版本对需从各自客户端补导两边。
+参数区和详情显示。比较器 0.2.0 也为只有单侧导出的炮管耐久生成 `changes[]`，缺值侧为 `null`，页面显示“未导出”。
+`summary.gunHealth[]` 携带 `id/name/tier/nation/type/turret/gun/old/new/detail`，按等级降序、车名、
+炮名排序。详情路径为 `tanks/<id>.json`。旧摘要中只有 `schema.added/removed["stats.maxHealth"]`
+时，计数无法定位具体坦克。
 仅配对配置的数值变化也会生成坦克条目，重复配置键仍归未解析；概要装甲按 `TankResolver::ArmorData`
 的扁平字段（如 `hull_sides`）读取，沿用 `armor.hull.sides` 等输出路径。回归 18 例。
 
@@ -1737,6 +1740,58 @@ stem、等级、标签和槽位配合各自的物品目录计算可装配集合�
 11.22 的 IS-2 Pravda SP、Firefly Saunders SP、Hetzer Kamesan SP、Tiger Kuromorimine SP、
 Pz. IV Ankou SP 仅增加此标签，因此从研发列表移至技术记录。真实版本对为新增 3、变化 16、
 技术记录 496、未解析 0。物品详情为消耗品 4 条、补给 9 条，均为车辆范围更新。
+
+**逐车外观归属（2026-12-04，比较器 0.2.0）**。`summary.itemChanges` 的涂装、挂件和车库行附带
+`item.kind/group/vehicles/icon/description_*` 等可用展示元数据。这些元数据不进入差异判断。
+`affectedVehicles[]` 使用字符串车辆 ID。新增与移除取对应版本已解析的适用车辆集合，适用范围变化
+通过 `vehicles.added/removed` 区分方向。涂装预览及挂件安装位置按逐车键比较，物品级变化关联两个
+版本都适用的车辆。逐车资源随适用范围增减时，前端用物品的适用范围摘要表达，`vehicleScoped`
+可标识缺少共同受影响车辆的资源行。挂件效果的现行判定口径见下文 0.2.1。
+语音与车库沿用发布目录的全局注册口径。`appearanceTanks` 仍为接口消费者提供相关车辆身份。WotbTools
+按车辆 ID 合并炮管、装备、装甲和其他参数，外观按涂装、挂件、车库和语音分组，每个物品只占一行。
+适用车数用于解释物品变化，不为车辆创建变更卡，也不计入坦克变更数。外观更新列表默认折叠。
+既有 `tanks` 和 `modelOnly` 契约保持兼容。
+
+本地使用线上 `standard2 → standard1` 的发布清单验证 `11.22.0 → 11.22.0_1`。每份包校验
+989 个比较元数据文件。坦克区显示 3 辆炮管耐久变更和 1 辆车模变更。涂装、乘员语音及节日车库
+集中显示在外观区。`11.21.0_1 → 11.22.0` 的通用涂装北极漂移适用 593 辆车，页面只显示一条新增记录。
+线上 `11.21.0-20261204-standard1` 缺少外观目录，比较 `11.21.0 → 11.22.0` 时标记缺基线。
+见 [数据存量](data-inventory.md)。
+
+**涂装状态动画（2026-12-04）**。涂装 runtime 的 `presets[tankId].preview.states` 可选，
+把车体和 `customEntities` 上已绑定的动作装入同一 GLB 的多个场景。`preview.file` 绑定文件，
+`preview.states[state].scene` 选择场景，`partial` 表示部分动作无法模拟。比较器使用发布清单
+的 SHA-256 和场景索引，变更字段为 `previewStates`。历史的 `states[state].file` 仍受支持。
+挂件采用同一场景契约，随机外观使用 `variantScenes` 和一致的随机下标。
+[导出契约](tank-camouflage-client-re.md#涂装预设的状态动画) · [数据存量](data-inventory.md)
+
+**比较器 0.2.1**。研究统计若在两版均能解析到同一模块，变更行携带 `moduleKey.turretLocal`
+及可用的 `gunLocal`。WotbTools 对已知同源字段在同一模块配对下按配置导出的 binary32 精度去重。
+Donnola 的装填时间和炮塔生命值各保留一行。逐车卡片默认折叠且等高，装甲比较器随卡片展开使用。
+
+百科参数按字段映射展示，研究数据中的移动和静止隐蔽等数值与其他参数同层。
+俯仰角按炮塔、火炮局部 ID 与同一俯仰边界去重，车体重量对应 `configs[].weight`，
+发动机功率和起火率沿用双方按发动机显示名解析的字段。可直接比较的六向装甲值列在车卡内，
+装甲板明细可在三维对比器下展开。
+
+挂件 `effects` 仅比较两版共同归档的客户端原始 SC2、SCG、动画及粒子精灵资源的清单哈希。
+共享材质依赖、展示 GLB、解析后的场景 JSON、预览状态和单侧导出覆盖属于不同的数据层次。
+缺少双侧来源时该项不判定差异；逐车挂载使用两边均完整的安装位置，客户端目录适用范围仍做集合比较。
+实测 `11.21.0_1 → 11.22.0` 的 26 条效果行来自两份共享材质，修复后效果行归零。
+`11.22.0 → 11.22.0_1` 没有挂件变化。
+
+车库 `index.json` 的可选 `preview` 转为比较项的 `item.icon`，只供展示。
+节日车库缩略图使用发布 GLB 渲染，存入本地 QA 包的 `garage/ny_2027/preview.webp`。
+尺寸 480 × 270，39,894 字节，SHA-256 `6fa6ef1ebc7aa2c1a6f55da767fda6b71a9e758bfa57c117fa6763bfc47b8839`。
+[数据存量](data-inventory.md)
+
+**其他 GLB 共享（2026-12-04）**。地图及车库导出器在同一 GLB 中按语义角色和确切字节
+复用缓冲视图，保持网格、贴图、实例变换和地图变体标签的绑定。车辆导出器的
+`--embed-track-damage` 复用正常车模和断带场景的资源。全量重导应通过 `--pb`
+指定目标数据集的 `data/tanks.pb`。默认场景数据
+`wotbTrackDamageScene` 指向附加场景，`null` 表示客户端没有断带几何。省略该键的旧包仍支持
+`track_damage.glb`。相位验算从 GLB 声明确定导出方式，重新生成的文件须逐字节匹配。
+[存量审计](data-inventory.md)
 
 #### 本地资产伺服
 

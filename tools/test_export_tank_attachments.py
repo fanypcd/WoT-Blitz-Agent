@@ -12,7 +12,8 @@ import numpy as np
 
 from export_attachment_effects import animation_clip, declared_attachment_parts, emitter_layers, sprite_bindings
 from export_attachment_motion import add_attachment_animation
-from attachment_preview_actions import apply_attachment_preview, attachment_actions
+from attachment_preview_actions import (Action, apply_attachment_preview, attachment_actions,
+                                        preview_events, preview_states, unmapped_action_targets)
 from export_attachment_particles import (EffectStart, _alpha_segments, _fuse_blend_edges, _preview_particle_starts,
                                          _mesh_particle_entry, _moving_mesh_entries, _relaxed_layer,
                                          _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry, _styled_mesh_material,
@@ -393,6 +394,54 @@ class AttachmentSlotsTests(unittest.TestCase):
         starts, partial = apply_attachment_preview(scene, actions, ("AttackerDamagedEnemy",))
         self.assertFalse(partial)
         self.assertEqual(starts, {id(idle): None, id(hit): EffectStart(0.5, False, 2), id(damage): None})
+
+    def test_preview_states_collect_events_from_body_and_mounted_parts(self):
+        def action(kind, event, name, target="*** Self ***"):
+            return {"act.type": kind, "act.event": event, "act.userEventId": name,
+                    "act.entityName": target, "act.delay": 0, "act.stopAfterNRepeats": -1}
+
+        body = {"#hierarchy": [{"name": "propeller", "components": {
+            "0": {"comp.typename": "ActionComponent",
+                  "0000": action(6, 2, "TankAliveInBattle"),
+                  "0001": action(7, 2, "TankDeadInBattle")},
+            "1": {"comp.typename": "MotionComponent"}}}]}
+        part = {"#hierarchy": [{"name": "gear", "components": {
+            "0": {"comp.typename": "ActionComponent", "0000": action(6, 2, "OnShoot")},
+            "1": {"comp.typename": "MotionComponent"}}}]}
+        self.assertEqual(preview_states(body, part), ("garage", "battle", "destroyed", "shoot"))
+        self.assertEqual(preview_states({}), ())
+        # A target the resolver cannot bind stays pending instead of creating a state.
+        broken = {"#hierarchy": [{"name": "root", "components": {
+            "0": {"comp.typename": "ActionComponent",
+                  "0000": action(6, 2, "KillEnemy", "missing")}}}]}
+        self.assertEqual(preview_states(broken), ())
+
+    def test_unmapped_targets_preserve_owner_scoped_relays(self):
+        relayed, unrelated, ambiguous = {}, {}, {}
+        actions = [
+            Action((), 10, "OnShoot", 0, 1, owner=1, relay="LoopEvent"),
+            Action((relayed,), 6, "LoopEvent", 1, -1, owner=1),
+            Action((unrelated,), 6, "LoopEvent", 1, -1, owner=2),
+            Action((ambiguous,), 1, "OnShoot", 0, 1, owner=1, ambiguous=True),
+        ]
+        self.assertEqual(unmapped_action_targets(actions), {id(unrelated)})
+
+    def test_unhandled_action_can_be_reported_without_resolving_it(self):
+        scene = {"#hierarchy": [{"components": {"0": {
+            "comp.typename": "ActionComponent",
+            "0000": {"act.type": 13, "act.event": 2, "act.userEventId": "OnShoot"},
+        }}}]}
+        self.assertEqual(attachment_actions(scene, report_unsupported=True), ([], {"OnShoot"}))
+        self.assertEqual(attachment_actions(scene), ([], set()))
+
+    def test_preview_events_replay_battle_prefix_and_league_entry(self):
+        self.assertEqual(preview_events("garage", []),
+                         ("TankAliveInHangar", "TankIsShownInNewScreen"))
+        self.assertEqual(preview_events("kill", []), ("TankAliveInBattle", "KillEnemy"))
+        self.assertEqual(preview_events("bronze", []), ("VehicleHasBronzeLeague",))
+        league = [Action((), 8, "VehicleHasNoLeague", 0.0, -1)]
+        self.assertEqual(preview_events("garage", league),
+                         ("VehicleHasNoLeague", "TankAliveInHangar", "TankIsShownInNewScreen"))
 
     def test_mesh_burst_integrates_gravity_after_position_and_keeps_birth_spacing(self):
         emitter = {"type": 0, "emissionVector": [0, 1, 0]}

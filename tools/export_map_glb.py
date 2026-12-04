@@ -54,6 +54,8 @@ import time
 
 import numpy as np
 
+from glb_buffer_views import append_view
+
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
@@ -1414,20 +1416,16 @@ class GlbBuilder:
         self.textures: list[dict] = []
         self.nodes: list[dict] = []
         self._tex_by_key: dict = {}
+        self._view_cache: dict = {}
         self.total_tris = 0
 
-    def add_view(self, payload: bytes) -> int:
-        while len(self.buffer) % 4:
-            self.buffer.append(0)
-        offset = len(self.buffer)
-        self.buffer.extend(payload)
-        self.buffer_views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(payload)})
-        return len(self.buffer_views) - 1
+    def add_view(self, payload: bytes, *, role: str = "vertex") -> int:
+        return append_view(self.buffer, self.buffer_views, payload, cache=self._view_cache, role=role)
 
     def add_texture(self, key, jpeg_or_png: bytes, mime: str) -> int:
         if key in self._tex_by_key:
             return self._tex_by_key[key]
-        view = self.add_view(jpeg_or_png)
+        view = self.add_view(jpeg_or_png, role="image")
         self.images.append({"bufferView": view, "mimeType": mime})
         self.textures.append({"source": len(self.images) - 1})
         self._tex_by_key[key] = len(self.images) - 1
@@ -1469,7 +1467,7 @@ class GlbBuilder:
             self.accessors.append({"bufferView": view, "componentType": 5126,
                                    "count": len(flat) // ncomp, "type": attr["type"]})
             attrs[attr["name"]] = len(self.accessors) - 1
-        idx_view = self.add_view(struct.pack(f"<{len(indices)}I", *indices))
+        idx_view = self.add_view(struct.pack(f"<{len(indices)}I", *indices), role="indices")
         self.accessors.append({"bufferView": idx_view, "componentType": 5125,
                                "count": len(indices), "type": "SCALAR"})
         self.meshes.append({"primitives": [{"attributes": attrs,

@@ -23,7 +23,8 @@ import time
 
 import numpy as np
 
-from export_tank_glb import Glb, TexStore, export_visual, resolve_tank, default_game_data
+from export_tank_glb import TexStore, export_vehicle_model, resolve_tank, default_game_data
+from glb_buffer_views import track_scene
 
 PHASE_SCHEMA = 1
 IDENTITY_ROW = [0.0, 1.0, 0.0, 0.0]
@@ -40,11 +41,10 @@ def phase_for_tank(game_data: Path, tank_id: int, nation: str, stem: str,
         resolved = resolve_tank(game_data, nation, stem)
         if not resolved["model_sc2"].exists():
             return {**out, "status": "missing_sc2"}
-        glb = Glb()
+        embedded, _ = track_scene(shipped)
         tex = TexStore(resolved["tex_roots"], 0)
-        roots, stats, alt = export_visual(resolved["model_sc2"], glb, tex, "semantic", stem,
-                                          capture_phase=True)
-        data = glb.finish(roots, "wotb-agent local sc2 exporter", alt)
+        data, stats, _ = export_vehicle_model(resolved["model_sc2"], tex, "semantic", stem,
+                                               embed_track_damage=embedded)
     except Exception as error:  # noqa: BLE001
         return {**out, "status": f"export_failed", "error": f"{type(error).__name__}: {error}"}
     if hashlib.sha256(data).hexdigest() != hashlib.sha256(shipped.read_bytes()).hexdigest():

@@ -25,7 +25,7 @@ BlitzKit 契约要点（对照基准）：
     见下 §静态变换与状态开关（2026-10-10 修正，与 BlitzKit 的有意分歧）；
   * mesh 挂在名为批次号（`0000`/`0001`）的子节点上；mesh 名恒为 `RenderBatch`；
   * 正常模型排除 `HP_*`、`*_crash_*`、`chassis_chassis_*`、`*lod<d>ummy*`。
-    左右断带节点单独写入 `track_damage.glb`。
+    左右断带节点支持独立 `track_damage.glb`，也可用 `--embed-track-damage` 与车模共享资源。
   * 每个部件的 LOD0 批次里**丢弃 `Shadow_Material` 烘焙阴影**，再取剩余候选；
   * `collision.glb` 按**装甲板号连续 run** 切节点（命名 `<part>_armor_<N>`），与客户端三角序一致；
   * NaN 规范化为 `0x7fc00000`；索引按最大索引自适应 uint16/uint32。
@@ -93,6 +93,8 @@ import sys
 import time
 
 import numpy as np
+
+from glb_buffer_views import append_view
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
@@ -589,7 +591,7 @@ def canon_nan(a: np.ndarray) -> np.ndarray:
 class Glb:
     """最小 GLB 2.0 写入器：identity 变换、单一 buffer、可共享顶点 accessor。"""
 
-    def __init__(self):
+    def __init__(self, *, share_payloads: bool = False):
         self.buf = bytearray()
         self.views: list[dict] = []
         self.accessors: list[dict] = []
@@ -603,19 +605,30 @@ class Glb:
         self.skins: list[dict] = []
         self._img_key: dict = {}
         self._attr_key: dict = {}
+        self._payload_views: dict | None = {} if share_payloads else None
+        self._shared_rows: dict | None = {} if share_payloads else None
 
-    def _view(self, payload: bytes) -> int:
-        while len(self.buf) % 4:
-            self.buf.append(0)
-        o = len(self.buf)
-        self.buf.extend(payload)
-        self.views.append({"buffer": 0, "byteOffset": o, "byteLength": len(payload)})
-        return len(self.views) - 1
+    def add_resource(self, entries: list[dict], entry: dict) -> int:
+        if self._shared_rows is not None:
+            cache = self._shared_rows.setdefault(id(entries), {})
+            key = json.dumps(entry, separators=(",", ":"), sort_keys=True)
+            if key in cache:
+                return cache[key]
+            cache[key] = len(entries)
+        entries.append(entry)
+        return len(entries) - 1
+
+    def preview_scene(self, roots: list[int], extras: dict | None, first_animation: int) -> dict:
+        return {**({"nodes": roots} if roots else {}), "extras": {**(extras or {}),
+                "wotbPreviewAnimations": list(range(first_animation, len(self.animations)))}}
+
+    def _view(self, payload: bytes, *, role: str = "accessor") -> int:
+        return append_view(self.buf, self.views, payload, cache=self._payload_views, role=role)
 
     def image(self, key, data: bytes, mime: str) -> int:
         if key in self._img_key:
             return self._img_key[key]
-        v = self._view(data)
+        v = self._view(data, role="image")
         self.images.append({"bufferView": v, "mimeType": mime})
         self.textures.append({"source": len(self.images) - 1, "sampler": 0})
         self._img_key[key] = len(self.images) - 1
@@ -630,22 +643,19 @@ class Glb:
         attrs = dict(self._attr_key[share_key]) if (share_key is not None and share_key in self._attr_key) else {}
         if not attrs:
             p = canon_nan(pos)
-            pv = self._view(p.astype("<f4").tobytes())
-            self.accessors.append({"bufferView": pv, "componentType": 5126, "count": len(p),
+            pv = self._view(p.astype("<f4").tobytes(), role="vertex")
+            attrs["POSITION"] = self.add_resource(self.accessors, {"bufferView": pv, "componentType": 5126, "count": len(p),
                                    "type": "VEC3", "min": p.min(0).tolist(), "max": p.max(0).tolist()})
-            attrs["POSITION"] = len(self.accessors) - 1
             if nrm is not None:
                 n = canon_nan(nrm)
-                nv = self._view(n.astype("<f4").tobytes())
-                self.accessors.append({"bufferView": nv, "componentType": 5126, "count": len(n), "type": "VEC3"})
-                attrs["NORMAL"] = len(self.accessors) - 1
+                nv = self._view(n.astype("<f4").tobytes(), role="vertex")
+                attrs["NORMAL"] = self.add_resource(self.accessors, {"bufferView": nv, "componentType": 5126, "count": len(n), "type": "VEC3"})
             for i, uv in enumerate(uvs or ()):
                 if uv is None:
                     continue
                 uv = canon_nan(np.asarray(uv, dtype="<f4"))
-                vv = self._view(uv.tobytes())
-                self.accessors.append({"bufferView": vv, "componentType": 5126, "count": len(uv), "type": "VEC2"})
-                attrs[f"TEXCOORD_{i}"] = len(self.accessors) - 1
+                vv = self._view(uv.tobytes(), role="vertex")
+                attrs[f"TEXCOORD_{i}"] = self.add_resource(self.accessors, {"bufferView": vv, "componentType": 5126, "count": len(uv), "type": "VEC2"})
             if joints is not None or weights is not None:
                 if joints is None or weights is None:
                     raise ValueError("Skin mesh needs both joints and weights")
@@ -653,35 +663,33 @@ class Glb:
                 w = np.asarray(weights, dtype="<f4")
                 if j.shape != w.shape or j.ndim != 2 or j.shape[1] != 4 or len(j) != len(pos):
                     raise ValueError("Invalid skin attribute shape")
-                jv = self._view(j.tobytes())
-                self.accessors.append({"bufferView": jv, "componentType": 5121,
+                jv = self._view(j.tobytes(), role="vertex")
+                attrs["JOINTS_0"] = self.add_resource(self.accessors, {"bufferView": jv, "componentType": 5121,
                                        "count": len(j), "type": "VEC4"})
-                attrs["JOINTS_0"] = len(self.accessors) - 1
-                wv = self._view(w.tobytes())
-                self.accessors.append({"bufferView": wv, "componentType": 5126,
+                wv = self._view(w.tobytes(), role="vertex")
+                attrs["WEIGHTS_0"] = self.add_resource(self.accessors, {"bufferView": wv, "componentType": 5126,
                                        "count": len(w), "type": "VEC4"})
-                attrs["WEIGHTS_0"] = len(self.accessors) - 1
             if share_key is not None:
                 self._attr_key[share_key] = dict(attrs)
         # 索引按最大索引自适应（BlitzKit/glTF-Transform 产 uint16）
         dtype, ctype = ("<u2", 5123) if (idx and max(idx) < 65536) else ("<u4", 5125)
-        iv = self._view(np.asarray(idx, dtype=dtype).tobytes())
-        self.accessors.append({"bufferView": iv, "componentType": ctype, "count": len(idx), "type": "SCALAR"})
-        prim = {"attributes": attrs, "indices": len(self.accessors) - 1, "mode": 4}
+        iv = self._view(np.asarray(idx, dtype=dtype).tobytes(), role="indices")
+        indices = self.add_resource(self.accessors, {
+            "bufferView": iv, "componentType": ctype, "count": len(idx), "type": "SCALAR"})
+        prim = {"attributes": attrs, "indices": indices, "mode": 4}
         if material is not None:
             prim["material"] = material
-        self.meshes.append({"primitives": [prim], "name": "RenderBatch"})
-        return len(self.meshes) - 1
+        return self.add_resource(self.meshes, {"primitives": [prim], "name": "RenderBatch"})
 
     def skin(self, joints: list[int], inverse_bind, skeleton: int | None = None) -> int:
         """Create a glTF skin. inverse_bind is one column-major MAT4 per joint."""
         bind = np.asarray(inverse_bind, dtype="<f4")
         if bind.ndim != 2 or bind.shape[1] != 16 or len(bind) != len(joints):
             raise ValueError("Invalid inverse bind matrices")
-        view = self._view(bind.tobytes())
-        self.accessors.append({"bufferView": view, "componentType": 5126,
-                               "count": len(bind), "type": "MAT4"})
-        entry = {"joints": list(joints), "inverseBindMatrices": len(self.accessors) - 1}
+        view = self._view(bind.tobytes(), role="inverse-bind")
+        bind_accessor = self.add_resource(self.accessors, {"bufferView": view, "componentType": 5126,
+                                          "count": len(bind), "type": "MAT4"})
+        entry = {"joints": list(joints), "inverseBindMatrices": bind_accessor}
         if skeleton is not None:
             entry["skeleton"] = skeleton
         self.skins.append(entry)
@@ -697,8 +705,9 @@ class Glb:
         return len(self.nodes) - 1
 
     def finish(self, roots: list[int], generator: str,
-               alt_roots: list[int] | None = None, *, scene_extras: dict | None = None) -> bytes:
-        scenes = [{"nodes": roots} if roots else {}]
+               alt_roots: list[int] | None = None, *, scene_extras: dict | None = None,
+               preview_scenes: list[dict] | None = None) -> bytes:
+        scenes = preview_scenes if preview_scenes is not None else [{"nodes": roots} if roots else {}]
         if scene_extras:
             scenes[0]["extras"] = scene_extras
         if alt_roots:
@@ -733,6 +742,8 @@ class Glb:
         bn = bytes(self.buf)
         while len(bn) % 4:
             bn += b"\x00"
+        if preview_scenes is not None and not bn:
+            return struct.pack("<IIIII", 0x46546C67, 2, 20 + len(js), len(js), 0x4E4F534A) + js
         total = 12 + 8 + len(js) + 8 + len(bn)
         return (struct.pack("<III", 0x46546C67, 2, total)
                 + struct.pack("<II", len(js), 0x4E4F534A) + js
@@ -1242,6 +1253,14 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                     continue
                 slot = _gltf_slot_name(glsl)
                 if image_format == "png":
+                    key = (str(sc2_path.parent), fname, glsl, mode, True)
+                    existing = glb._img_key.get(key)
+                    if existing is not None:
+                        target = pbr if glsl in ("baseColorTexture", "metallicRoughnessTexture") else mat
+                        target[glsl] = {"index": existing}
+                        if glsl == "baseColorTexture":
+                            base_alpha_varies = True
+                        continue
                     packed_pair = tag in {"DXT5nm", "DX10/dxgi82", "DX10/dxgi83", "DX10/dxgi84"}
                     out = _prep_texture(arr, slot, packed_pair=packed_pair)
                     keep_alpha = True
@@ -1284,8 +1303,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         # 注意该字段可能在 NMaterial 顶层，也可能只在其皮肤变体 `configArchive_N` 里。
         if m.get("customCullMode") == 0:
             mat["doubleSided"] = True
-        glb.materials.append(mat)
-        mat_cache[cache_key] = len(glb.materials) - 1
+        mat_cache[cache_key] = glb.add_resource(glb.materials, mat)
         stats["materials"] = len(glb.materials)
         return mat_cache[cache_key]
 
@@ -1649,6 +1667,24 @@ def resolve_tank(game_data: pathlib.Path, nation: str, stem: str) -> dict:
     return res
 
 
+def export_vehicle_model(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
+                         *, embed_track_damage: bool = False) -> tuple[bytes, dict, bool]:
+    glb = Glb(share_payloads=embed_track_damage)
+    roots, stats, inactive = export_visual(sc2_path, glb, tex, mode, stem, capture_phase=True)
+    generator = "wotb-agent local sc2 exporter"
+    if not embed_track_damage:
+        return glb.finish(roots, generator, inactive), stats, False
+    tracks, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True)
+    scenes = [{"nodes": roots, "extras": {"wotbTrackDamageScene": None}}]
+    if inactive:
+        scenes.append({"name": "wotb_inactive_states", "nodes": inactive,
+                       "extras": {"wotb": {"role": "inactive_hide_elements", "defaultVisible": False}}})
+    if tracks:
+        scenes[0]["extras"]["wotbTrackDamageScene"] = len(scenes)
+        scenes.append({"name": "wotb track damage", "nodes": tracks})
+    return glb.finish([], generator, preview_scenes=scenes), stats, bool(tracks)
+
+
 def export_track_damage(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
                         out: pathlib.Path) -> int:
     glb = Glb()
@@ -1664,7 +1700,7 @@ def export_track_damage(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: 
 
 def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
                 out_root: pathlib.Path, mode: str = "semantic", max_tex: int = 0,
-                track_damage_only: bool = False) -> dict:
+                track_damage_only: bool = False, embed_track_damage: bool = False) -> dict:
     """导出单辆的模型、装甲与可选断带变体。"""
     res = resolve_tank(game_data, nation, stem)
     out = out_root / str(tank_id)
@@ -1675,14 +1711,12 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
         st["error"] = "visual .sc2 missing"
         return st
     try:
-        glb = Glb()
         tex = TexStore(res["tex_roots"], max_tex)
         if track_damage_only:
             st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
             return st
-        roots, s, alt_roots = export_visual(res["model_sc2"], glb, tex, mode, stem,
-                                           capture_phase=True)
-        data = glb.finish(roots, "wotb-agent local sc2 exporter", alt_roots)
+        data, s, tracks_embedded = export_vehicle_model(res["model_sc2"], tex, mode, stem,
+                                                   embed_track_damage=embed_track_damage)
         (out / "model.glb").write_bytes(data)
         rows = s.get("nativeCamoPhase") or {}
         (out / "phase.json").write_text(
@@ -1698,7 +1732,11 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
         st["error"] = f"visual: {type(e).__name__}: {e}"
         return st
     try:
-        st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
+        if embed_track_damage:
+            (out / "track_damage.glb").unlink(missing_ok=True)
+            st["track_damage_embedded"] = tracks_embedded
+        else:
+            st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
     except Exception as e:  # noqa: BLE001
         st["error"] = f"track damage: {type(e).__name__}: {e}"
     if res["coll_sc2"].exists() and res["coll_scg"].exists():
@@ -1717,9 +1755,9 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
 
 def _export_one(payload: tuple) -> dict:
     """ProcessPool 的模块级 worker（Windows spawn 下闭包不可 pickle，参数一律走可序列化值）。"""
-    game_data, tank_id, nation, stem, out_root, mode, max_tex, track_damage_only = payload
+    game_data, tank_id, nation, stem, out_root, mode, max_tex, track_damage_only, embed_track_damage = payload
     return export_tank(pathlib.Path(game_data), tank_id, nation, stem,
-                       pathlib.Path(out_root), mode, max_tex, track_damage_only)
+                       pathlib.Path(out_root), mode, max_tex, track_damage_only, embed_track_damage)
 
 
 def _write_status(path: pathlib.Path, state: dict) -> None:
@@ -1740,7 +1778,9 @@ def main() -> int:
     ap.add_argument("--all", action="store_true", help="导出 tank 表全部车辆")
     ap.add_argument("--texture-mode", choices=["semantic", "none"], default="semantic")
     ap.add_argument("--max-tex", type=int, default=0, help="贴图最长边上限（0=不缩放，保持客户端原始尺寸）")
-    ap.add_argument("--track-damage-only", action="store_true", help="只导出可选断带模型")
+    track = ap.add_mutually_exclusive_group()
+    track.add_argument("--track-damage-only", action="store_true", help="只导出旧版独立断带模型")
+    track.add_argument("--embed-track-damage", action="store_true", help="在车辆 GLB 内共享基础模型与断带资源")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--list", action="store_true", help="只列出 tank_id → 模型名")
     args = ap.parse_args()
@@ -1781,8 +1821,8 @@ def main() -> int:
     print(f"客户端: {game_data}\n输出:   {args.out}（BlitzKit 缓存 data/cache/models/ 不受影响）"
           f"\n贴图口径: {args.texture_mode}  车辆数: {len(targets)}", flush=True)
 
-    payloads = [(str(game_data), tid, nat, stem, str(args.out), args.texture_mode, args.max_tex, args.track_damage_only)
-                for tid, nat, stem in targets]
+    payloads = [(str(game_data), tid, nat, stem, str(args.out), args.texture_mode, args.max_tex,
+                 args.track_damage_only, args.embed_track_damage) for tid, nat, stem in targets]
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for st in pool.map(_export_one, payloads):
             if st.get("error"):

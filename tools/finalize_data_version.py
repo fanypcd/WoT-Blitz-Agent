@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from glb_buffer_views import track_scene
 
 from camouflage_pack import export_files, inventory_files, read_json, validate_version
 from check_asset_coverage import authored_track_absences, require_coverage
@@ -95,7 +96,10 @@ def finalize(args: argparse.Namespace) -> None:
             raise ValueError(f"Missing same-model camo phases: {missing_phases}")
         for tank in sorted(roster):
             relative = f"glb/{tank}/track_damage.glb"
-            if tank in absent:
+            embedded, scene = track_scene(pack / "glb" / tank / "model.glb")
+            if embedded and (scene is None) != (tank in absent):
+                raise ValueError(f"Embedded track damage differs from client coverage: {tank}")
+            if embedded or tank in absent:
                 (pack / relative).unlink(missing_ok=True)
             else:
                 overlay_file(pack, relative, models / tank / "track_damage.glb")

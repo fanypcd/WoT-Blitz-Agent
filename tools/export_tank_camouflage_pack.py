@@ -189,6 +189,14 @@ def vehicle_data(root: Path, resources: SourceExport, tank_id: str,
             "sourceScene": resources.scene(model, scene)["file"] if needs_skin else None}
 
 
+def preview_entry(out: Path, folder: Path, result: dict) -> dict:
+    """Viewer index entry for one preset; state variants are relative pack paths."""
+    entry = {"file": (folder / "model.glb").relative_to(out).as_posix()}
+    if states := result.get("previewStates"):
+        entry["states"] = states
+    return entry
+
+
 def preview_task(task: tuple) -> tuple[str, str, dict]:
     root, out, model, tank_id, key, look, parts = task
     folder = out / "models" / tank_id / key
@@ -196,10 +204,10 @@ def preview_task(task: tuple) -> tuple[str, str, dict]:
     try:
         result = export_preset(root, folder, model, scene_at(model), look, parts)
         write_json(folder / "model.json", result)
-        return tank_id, key, {"file": (folder / "model.glb").relative_to(out).as_posix()}
+        return tank_id, key, preview_entry(out, folder, result)
     except (KeyError, ValueError, OSError) as exc:
-        for filename in ("model.glb", "model.json"):
-            (folder / filename).unlink(missing_ok=True)
+        (folder / "model.glb").unlink(missing_ok=True)
+        (folder / "model.json").unlink(missing_ok=True)
         folder.rmdir()
         return tank_id, key, {"error": f"{type(exc).__name__}: {exc}"}
 
