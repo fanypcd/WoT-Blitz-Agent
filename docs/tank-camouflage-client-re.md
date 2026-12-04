@@ -358,7 +358,7 @@ python tools/export_tank_camouflage.py --all --jobs 8 --out release/camouflage-1
 
 独立涂装目录有 17,533 个文件，共 22,635,107,456 字节。`inventory.json` SHA-256 为 `28be9db9599d4af515050288892672cc0d644071b3a6230ea9d30778c3ab8311`。入口为 `index.json`，逐车数据在 `vehicles/`，静态模型在 `models/<tankId>/<key>/model.glb`。
 
-`python tools/export_tank_camouflage.py --runtime-from release/camouflage-11220 --out release/camouflage-11220-runtime` 从已校验的完整导出生成查看器资产。完整目录的 `source/` 包含约 14.2 GB 的客户端场景、网格、纹理和动画等复现输入，随完整导出留在本地。查看器包的 `index.json` 标记 `profile: "runtime"`，使用原有目录、适用性、外观状态与诊断，逐车遮罩直接引用解码后的 PNG，并列出当前材质槽使用的色彩通道和客户端来源。静态 GLB、共用图案和图标保留原字节。运行时包省去客户端源文件及其引用图。
+`python tools/export_tank_camouflage.py --runtime-from release/camouflage-11220 --out release/camouflage-11220-runtime` 从已校验的完整导出生成查看器资产。完整目录的 `source/` 包含约 14.2 GB 的客户端场景、网格、纹理和动画等复现输入（历史全量导出目录已于 2026-12-04 清理，复现输入可由冻结客户端快照重生成）。查看器包的 `index.json` 标记 `profile: "runtime"`，使用原有目录、适用性、外观状态与诊断，逐车遮罩直接引用解码后的 PNG，并列出当前材质槽使用的色彩通道和客户端来源。静态 GLB、共用图案和图标保留原字节。运行时包省去客户端源文件及其引用图。
 
 `scripts/export_asset_pack.py --camouflage-dir <导出目录>` 支持全量构建，也支持 `--refresh-manifest` 向同版未 stamp 的候选包追加 `camouflage/`。打包前核对客户端构建和导出文件清单，重算 manifest 时复核资产包游戏版本。已有涂装的候选包在更换客户端构建时需要重新导出该目录。阿里云发布沿用对象库和 dataset 链接流程。[数据来源与发布](game-data-sources.md#52-资产-originalibaba增量发布流程) · [资产对象库](asset-store.md)
 
