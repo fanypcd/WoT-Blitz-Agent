@@ -1,5 +1,7 @@
 # 文档索引
 
+2026-12-04 修复线上回放伤情图标显示为文字：WotbTools `VehicleDamageBadges.vue` 按 `ui/battle-damage/<部件>-<damaged|destroyed>.webp` 取图，但资产包从未包含该组，`<img>` 404 后组件按设计降级为文字。数据面补齐 `battle-damage` 组——`export_ui_elements.py --group battle-damage` 从客户端 `Gfx/UI/DamagedModules` 两图集切出 24 件（12 部件 × 黄/红两态，79,210 逻辑字节，0 失败），线上三现役 dataset 各以 `cp -al` 硬链接增量发布（`11.22.0-20261204-ui1` 17738 条 / `11.21.0-20261204-ui2` 7834 条 / `11.21.0_1-20261204-ui2` 17656 条，delta 各 24 added、上一 release 哈希复核不变、full verify PASS）。公网三路径 72/72 sha256 回读一致，WotbTools `deploy/assets/verify.sh` PASS。11.21 数据集沿用同批 11.22 客户端切片（本机客户端已自更新，11.21 原图集字节不可得，未做跨版本逐字节比对；图标为 UI 状态图，消费契约按文件名）。**重打警告**：本地缓存已领先 ui1 代，对已 stamp 数据集跑全量 `export_asset_pack.py` 会卷入 map `grass`/`terrain`、`cover`、`tank_images` 漂移且新目录重建丢失 `sound/wpn`（仅原地暂存保留），补 ui 组必须走硬链接增量。 [UI 单图元素](game-data-sources.md) §2.9
+
 2026-12-04 修复线上动态涂装静止：线上 appearance1 数据集缺 `glb/<tank>/phase.json`（涂装脉冲相位表），前端按 fail-closed 契约禁用脉冲。发布 appearance2——11.22.0 叠加 740 份、11.21.0_1 叠加 728 份共享相位；随后 11.21.0_1 以按版本字节校验的导出升级 appearance3（739 份全覆盖，9 辆跨版本模型不同源的坦克改用各自版本行，19217 / 20497 补齐），11.22.0 侧 19217 / 20497 因测试集模型经重导与线上不同字节而保持 404。公网逐项回读 phase.json 200 且哈希一致。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
 
 2026-12-03 修复外观导出与主线履带损伤导出合并时的缩进回归。坦克渲染节点选择继续按原有的履带损伤节点与普通外观过滤条件执行，挂件、车库、地图导出及版本比对通过目标单测。Python CI 增加外观导出契约所需的 PyYAML。

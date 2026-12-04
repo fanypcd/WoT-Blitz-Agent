@@ -785,6 +785,7 @@ play_wpn_{small|mid|main|large|huge|huge_extra|auto}_3p
 | `ribbons` | `Gfx/UI/RibbonsLobby` | 4 | 2（2 对） | 战斗结果缎带 |
 | `tournament` | `Gfx/UI/Tournament` | 106 | 53（53 对） | 锦标赛元素（含 `markOfMastery1–3`） |
 | `lobby-icons` | `Gfx/Lobby/icons`（递归） | 867 | 437 基础 + 430 `@2x` | 大厅通用图标（货币/设置/强化树/机制等） |
+| `battle-damage` | `Gfx/UI/DamagedModules`（图集切片） | 24 | 24 | 模块/乘员黄红状态图标（12 部件 × 受损/损坏两帧；左右履带共用 `tracks`） |
 
 **旗帜角色**（`flag_<角色>_<sprite>`；sprite 全集 = 9 国 `usa/germany/ussr/uk/japan/china/
 france/european/other` + 7 子国家 `finland/poland/sweden/italy/australia/canada/czech`
@@ -824,6 +825,14 @@ data/cache/ui/_export_status.json   # client_version / total/done/unchanged/fail
 0 失败**；相对 11.21 仅新增 4 件（`lobby-icons/icon_garagegear_m[@2x]`、
 `icon_mark_garagegear_read[@2x]`），其余 1661 件逐字节不变（0 changed / 0 removed）。
 
+2026-12-04 `battle-damage` 组实测（同一客户端 `11.22.0.1379_7407169`）：**24 件 /
+79,210 逻辑字节，0 失败**（12 部件 × `-damaged`/`-destroyed`，图集
+`DamagedModulesDamageTankIcon@2x` 与 `DamagedModulesDamageCrew@2x` 各取黄帧与红帧）。
+公开消费契约：WotbTools `VehicleDamageBadges.vue` 按
+`ui/battle-damage/<部件>-<damaged|destroyed>.webp` 取图（`LEFT_TRACK`/`RIGHT_TRACK` 均映射
+`tracks`），`<img>` 加载失败时按设计降级为文字——**包内缺该组即表现为文案而非图标**
+（2026-12-04 线上伤情图标显示为文字的根因）。
+
 **进资产包 / asset origin（2026-11-25 已发布）**：
 
 - `scripts/export_asset_pack.py` 把 `data/cache/ui/**` 复制为包内 `ui/**`（按组白名单
@@ -838,6 +847,25 @@ data/cache/ui/_export_status.json   # client_version / total/done/unchanged/fail
 | `11.21.0_1` | `11.21.0_1-20261125-ui1` | `11.21.0_1-20261114-r1` | 7817（6156 + 1661） | `sha256:f69f70f8…` |
 | `11.4.0.138-r5` | `t11r3-20261125-ui3` | `t11r3-20261114-r7-ballistics` | 6244（6210 + 34） | `sha256:7ad865c2…` |
 | `11.22.0` | `11.22.0-20261126-mechanics1` | `11.21.0_1-20261125-ui1` | 7843（11.22 全量 + 1665 ui） | `sha256:7edf65be…` |
+| `11.22.0` | `11.22.0-20261204-ui1` | `11.22.0-20261204-appearance3` | 17738（17714 + 24） | `sha256:10afe030…` |
+| `11.21.0` | `11.21.0-20261204-ui2` | `11.21.0-20261125-ui1` | 7834（7810 + 24） | `sha256:75c84f13…` |
+| `11.21.0_1` | `11.21.0_1-20261204-ui2` | `11.21.0_1-20261204-appearance3` | 17656（17632 + 24） | `sha256:260b8b59…` |
+
+- **2026-12-04 伤情图标增量（三现役 dataset）**：`battle-damage` 24 件按与 ui1 相同的
+  `cp -al` 硬链接增量发布——克隆现役 release（上一 release 的 `manifest.json`/`index.json`
+  sha256 复核前后不变）、`cp --remove-destination` 放入 24 件、manifest 重算
+  （`generated` 刷新 + 24 条登记）、`verify --pack --full` PASS、`delta.json` 各 24 条
+  added（零其他变更）、`dataset.sh link`。公网 `/v/{11.22.0,11.21.0,11.21.0_1}/ui/battle-damage/*`
+  **72/72 sha256 回读一致**，WotbTools `deploy/assets/verify.sh https://assets.wotbtools.com`
+  PASS。**11.21 两个数据集沿用同批 11.22 客户端切片**（本机客户端已自更新至
+  `11.22.0.1379_7407169`，11.21 `DamagedModules` 原字节不可得，未做跨版本逐字节比对；
+  图标为 UI 状态图，消费契约按文件名）；超测通道未加（无消费方，维持 34 条口径）。
+  本地服务副本同步硬链接接入（`11.21.0-20261204-ui2` 与线上同 digest，本地包已逐字节
+  等于新 release；`11.21.0_1-20261204-ui2-local` / `11.22.0-20261204-ui1-local` 为本地
+  基座包 + 24 件，`verify --pack --full` 均 PASS）。**全量重打警告**：本地缓存已领先
+  ui1 代，对已 stamp 数据集跑全量 `export_asset_pack.py` 会卷入 map `grass`/`terrain`、
+  `cover`、`tank_images` 漂移，且新目录重建不保留 `sound/wpn`（仅原地暂存恢复）；
+  给已发布数据集补 ui 组必须走硬链接增量，不走全量重打。
 
 - **超测补到 34 条并用预览源核对**：WotbTools 坦克目录实际消费的是 27 张国旗
   （3 `flag_carousel_{germany,usa,china}@2x` + 6 `flag_text_*@2x` + 9 `flag_filter_*@2x`

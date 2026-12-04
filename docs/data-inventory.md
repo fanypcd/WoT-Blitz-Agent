@@ -217,8 +217,8 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
   PASS（53035 条路径），release 树盘上 **4.0 GB**。存储布局、迁移与 GC 见
   [asset-store.md](asset-store.md)
 
-**当前包内布局**（本地实测；本地 11.21 包 **7810 个文件 / 4505.2 MB**（含 2026-11-25 新增
-`ui/**` 1661 件 / 20.8 MB）；线上超测通道
+**当前包内布局**（本地实测；本地 11.21 包 **7834 个文件 / 4505.3 MB**（含 2026-12-04 补入
+`ui/battle-damage/**` 24 件；2026-11-25 新增 `ui/**` 1661 件 / 20.8 MB）；线上超测通道
 `t11r3-20261125-ui3` 为 **747 辆**预览数据 + 配置器数据 + `research/tech_tree/**` 9 件 +
 34 条坦克目录 `ui/**`，
 **6244 个文件 / 逻辑 4535.2 MB**（manifest 逐文件字节和口径；历史 4444.3 MB 为 du 块
@@ -265,7 +265,7 @@ smoke/fire/glow、燃烧坦克 fire/smoke/sparks），契约见
 | `map2d/<code>.webp` + `map2d/index.json` | 44 | §10b：`tools/export_2d_basemaps.py` 写（43 图 + index；**非打包器产物**，重打包后须重跑；资产 origin 免发版通道） |
 | `cover/<code>.webp` + `cover/index.json` | 44 | §10b：`tools/export_2d_basemaps.py` 写 512² picker 封面（43 图 + index；**非打包器产物**） |
 | `research/**` | 29 | 配置器数据（`meta.json` + 9 国别 `modules/*.json` + 全局目录/物品/技能/params/strings/涂装，20 件）+ `tech_tree/**` 9 件；由 `scripts/export_asset_pack.py` 从 `data/research/` 复制，图标仍留 WotbTools `common/research/icons/` |
-| `ui/**` | 1661 | 客户端 UI 单图元素（`flags` 284 / `medals` 360 / `crew-skills` 40 / `ribbons` 4 / `tournament` 106 / `lobby-icons` 867），由 `tools/export_ui_elements.py` 从 `Data/Gfx`（DLC 覆盖层优先）剥壳，打包器缺目录/空组 fail-closed；2026-11-25 起两个 11.21 release 全量随包，超测 release 只含 WotbTools 消费的 34 条（预览 ZIP 实测字节一致），详见 [game-data-sources.md](game-data-sources.md) §2.9 |
+| `ui/**` | 1685（11.21；11.22.0 为 1689） | 客户端 UI 单图元素（`flags` 284 / `medals` 360 / `crew-skills` 40 / `ribbons` 4 / `tournament` 106 / `lobby-icons` 867（11.22.0 为 871）/ `battle-damage` 24），由 `tools/export_ui_elements.py` 从 `Data/Gfx`（DLC 覆盖层优先）剥壳，打包器缺目录/空组 fail-closed；2026-11-25 起两个 11.21 release 全量随包，超测 release 只含 WotbTools 消费的 34 条（预览 ZIP 实测字节一致）；2026-12-04 起 `battle-damage`（伤情图标 24 件）随三现役 dataset 增量发布（`11.22.0-20261204-ui1` / `11.21.0-20261204-ui2` / `11.21.0_1-20261204-ui2`），详见 [game-data-sources.md](game-data-sources.md) §2.9 |
 | `index.json` | 1 | 打包器生成（地图 id → `key`（资产目录）/`display`/`variantKey`（注册表原 key）/`variant`（场景变体标签，来自 GLB `scene.extras.variantByMapId`））。同 space 变体共用一份资产，预览端按 id 切变体、按标签取该变体的基地点位 |
 | `manifest.json` | — | 打包器生成（全量 sha256；本身不登记自己） |
 
@@ -468,7 +468,7 @@ SmartDLC 覆盖层重读逐炮定义，历史端 1558 个炮位、新版端 1561
 | 动态装甲状态声明 | `tools/extract_armor_states.py` | `data/armor_states.json`（6 车 12 态；无块车不在产物中） | ✅ |
 | 俯视地面合成 | `tools/composite_overhead.py`（**朝向 = 契约常量 `YX`**，8 朝向相关只作 `audit` 诊断，见 [game-data-sources.md](game-data-sources.md) §5.5；**世代护栏**：meta 缺 `ground` 键的旧世代渲染件 `--write` 默认拒写，`--allow-legacy-render` 仅诊断用，回归 `tools/test_overhead_guard.py`）+ `tools/archive_overhead_bake.py`（烘焙件归档助手：成对校验 + 世代体检 + `--clear-pack`） | 写回 `<pack>/map/<key>/ground.webp`（**打包器之后跑**，随后 `--refresh-manifest` 重算 manifest）；重烘须 `--base-dir data/cache/maps`；`--verify` 反解读回实际烘入朝向 | ✅ |
 | 3D 回放炮声（OGG + 事件索引 + 炮→等级映射） | `tools/export_gun_sounds.py`（`SoundbanksInfo` 事件闭集 → 两 `weapon*.pck` 按 AKPK 抽 `.wem` → **外部 `vgmstream-cli`** 解码 → `soundfile` 编码 OGG；`--vgmstream` / `VGMSTREAM_CLI`）+ `tools/export_gun_class.py`（车辆 XML 炮元素 `<effects>` → 等级；无外部依赖） | 包内 `sound/wpn/`（75 OGG ≈3.8 MB + `index.json` + `gun_class.json`）；数据链与边界见 [game-data-sources.md](game-data-sources.md) §2.8 | ✅ 已发布（2026-11-19 进三现役 release 的 manifest）；WotbTools `gunfireAudio.ts` 消费；打包器重建保留 `sound/wpn/`（暂存回放 + manifest 登记，2026-11-19 起） |
-| 客户端 UI 单图元素（国家旗帜 / 勋章 / 技能图标 / 锦标赛 / 大厅图标） | `tools/export_ui_elements.py`（6 组显式白名单；`--group`/`--all`/`--list`；DLC 覆盖层优先；DVPL 剥壳裸 webp 不重编码；`_export_status.json` 记 client_version + 逐文件 sha256/尺寸）；单测 `tools/test_export_ui_elements.py` | `data/cache/ui/<group>/`（源缓存，1661 件 / 20.8 MB）→ 资产包 `ui/**`（打包器缺目录/空组 fail-closed）→ 2026-11-25 已发布 `11.21.0-20261125-ui1` / `11.21.0_1-20261125-ui1`（manifest 7810 / 7817 条）与 `t11r3-20261125-ui3`（6244 条，仅 34 条 UI）；对象库 1648 个唯一对象 / 20.7 MB，13 个同内容路径硬链接，两个 11.21 release 共享零新增字节，超测 34 条 added 0/reused 34 | ✅ 数据已发布（三 dataset + 公网回读 10/10 与 36/36）；WotbTools 已改为远端取用并删除全部 34 条随包复制件（含旧 usa/china 素材；2026-11-25，`wotbVersion` 5.7.2；bundle 无 tank-catalog 图片）；路径/角色/尺寸/发布记录见 [game-data-sources.md](game-data-sources.md) §2.9 |
+| 客户端 UI 单图元素（国家旗帜 / 勋章 / 技能图标 / 锦标赛 / 大厅图标 / 模块伤情） | `tools/export_ui_elements.py`（7 组显式白名单；`--group`/`--all`/`--list`；DLC 覆盖层优先；DVPL 剥壳裸 webp 不重编码，`battle-damage` 图集按切片描述无损重编码；`_export_status.json` 记 client_version + 逐文件 sha256/尺寸）；单测 `tools/test_export_ui_elements.py` | `data/cache/ui/<group>/`（源缓存，1689 件 / ≈19.9 MB）→ 资产包 `ui/**`（打包器缺目录/空组 fail-closed）→ 2026-11-25 已发布 `11.21.0-20261125-ui1` / `11.21.0_1-20261125-ui1`（manifest 7810 / 7817 条）与 `t11r3-20261125-ui3`（6244 条，仅 34 条 UI）；2026-12-04 补 `battle-damage` 24 件并增量发布 `11.22.0-20261204-ui1`（17738 条）/ `11.21.0-20261204-ui2`（7834）/ `11.21.0_1-20261204-ui2`（17656）；对象库 1648 个唯一对象 / 20.7 MB，13 个同内容路径硬链接，两个 11.21 release 共享零新增字节，超测 34 条 added 0/reused 34 | ✅ 数据已发布（三 dataset + 公网回读 10/10 与 36/36；2026-12-04 伤情图标三 dataset 公网回读 72/72）；WotbTools 已改为远端取用并删除全部 34 条随包复制件（含旧 usa/china 素材；2026-11-25，`wotbVersion` 5.7.2；bundle 无 tank-catalog 图片）；路径/角色/尺寸/发布记录见 [game-data-sources.md](game-data-sources.md) §2.9 |
 
 ### 6.2 Rust 侧解包（`src/wargaming/`，由 CLI 子命令驱动）
 
