@@ -1,6 +1,6 @@
 # 文档索引
 
-2026-12-04 修复线上动态涂装静止：线上 appearance1 数据集缺 `glb/<tank>/phase.json`（涂装脉冲相位表），前端按 fail-closed 契约禁用脉冲。发布 appearance2——11.22.0 叠加 740 份、11.21.0_1 叠加 728 份，两版本共用同一套相位资产（实测 730/742 个模型跨版本逐字节一致）；12 辆跨版本模型不同源或版本独有坦克按 fail-closed 跳过，脉冲保持禁用待按版本导出补齐。公网逐项回读 phase.json 200 且哈希一致。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
+2026-12-04 修复线上动态涂装静止：线上 appearance1 数据集缺 `glb/<tank>/phase.json`（涂装脉冲相位表），前端按 fail-closed 契约禁用脉冲。发布 appearance2——11.22.0 叠加 740 份、11.21.0_1 叠加 728 份共享相位；随后 11.21.0_1 以按版本字节校验的导出升级 appearance3（739 份全覆盖，9 辆跨版本模型不同源的坦克改用各自版本行，19217 / 20497 补齐），11.22.0 侧 19217 / 20497 因测试集模型经重导与线上不同字节而保持 404。公网逐项回读 phase.json 200 且哈希一致。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
 
 2026-12-03 修复外观导出与主线履带损伤导出合并时的缩进回归。坦克渲染节点选择继续按原有的履带损伤节点与普通外观过滤条件执行，挂件、车库、地图导出及版本比对通过目标单测。Python CI 增加外观导出契约所需的 PyYAML。
 
