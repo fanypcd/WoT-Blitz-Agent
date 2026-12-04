@@ -275,50 +275,7 @@ To test **unreleased local parser changes**, either publish a release first
 changes: `/wasm/<ref>/…` 404 → "engine load failed" in 3D / shots / armor while everything
 else works — rerun the fetch script.
 
-**Asset pack** — `release/asset_pack/` is gitignored and served by `serve_asset_pack.mjs` from
-disk, so it is always "local latest" as long as it has been rebuilt. Full refresh chain when
-map/tooling changes land (each step overwrites the previous one's output):
-
-```bash
-wotb-agent dump-shell-kinds --out data/shell_kinds.json           # shell-kind table (must come
-                                                                  # from the same tanks.pb the
-                                                                  # pack will ship; packer
-                                                                  # fails closed without it)
-python tools/export_tank_icons.py --all --out data/cache/local_tank_icons   # client cover icons
-cp data/cache/local_tank_icons/*.webp data/cache/tank_images/     # sync (the two dirs must stay
-                                                                  # byte-identical; packer reads
-                                                                  # cache/tank_images)
-python tools/export_tank_icons.py --emit-crops   # per-tank icon content boxes -> pack
-                                                 # tank_images/crops.json (display-layer crop;
-                                                 # icons re-exported ⇒ must re-run; packer
-                                                 # fails closed if missing or count-mismatched)
-python tools/export_research_loadout.py --out data/research  # configurator data (packer copies
-                                                 # all non-icon files to research/**;
-                                                 #  icons stay in WotbTools common)
-python scripts/export_asset_pack.py --map-index map_index.json   # rebuild pack (overwrites
-                                                                 # overhead-baked grounds!)
-python tools/composite_overhead.py --pack release/asset_pack --all --write \
-    --render-dir release/overhead-bake --base-dir data/cache/maps  # re-bake overhead views
-                                                                   # (orientation = fixed YX;
-                                                                   #  --base-dir avoids double-baking
-                                                                   #  on the already-composited files)
-python tools/materialize_destructible_variants.py --pack release/asset_pack \
-    --map-index map_index.json                                    # per-variant map dirs (hardlinks; MUST
-                                                                  # run before export_2d_basemaps — the 2D
-                                                                  # registry enumerates pack index keys)
-python tools/export_2d_basemaps.py                                # pack map2d/ + index (after re-pack)
-python scripts/export_asset_pack.py --out release/asset_pack --refresh-manifest
-# 版本变更页数据：相邻主线 dataset 的语义 diff（本地 /diffs 通道；生产尚未发布）
-python tools/version_diff.py --lineage data/version_lineage.json \
-    --datasets-root release/datasets --out release/diffs --all --strict
-# publish a new Alibaba release if production users must see it (see §Asset-data changes above);
-# COS is legacy only — do not upload new content to the COS bucket root
-```
-
-`export_asset_pack.py` rebuilds `ground.webp` from the client colormap and **destroys the
-overhead-baked grounds** — never serve a freshly exported pack without re-running the composite.
-`deploy/agent/source.json` pin and WASM artifacts (`common/assets/wasm/`) are gitignored in
-WotbTools; the pin file itself is committed.
+**Asset pack** — `release/asset_pack/` is served from disk. Follow the canonical [client asset export and publishing runbook](docs/asset-publishing.md) for frozen client inputs, asset coverage, map-derived files and releases. Rebuild map derivatives before serving a repack. Refresh the matching WASM artifact when its pin changes.
 
 ## PR review rounds（2026-11-27 user directive）
 

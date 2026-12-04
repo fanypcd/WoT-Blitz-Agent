@@ -105,7 +105,7 @@ Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼
 
 本地图卡测试集 `11.22.0-camo-card-preview` 增加 62 张 RGB 预览，共 6,901,138 字节。`camouflage/` 现为 5,696 件 / 9,762,432,481 字节（含 `patterns.json` 与 `inventory.json`）。`patterns.json` 用 `opaquePreviewFile` 关联原图与预览，前端按有效 `aniMask` 声明选择预览。[图卡语义](tank-camouflage-client-re.md#图卡预览)
 
-11.22 装甲查看器资产包括 `camouflage/` 运行时版 5,634 件 / 9,763,492,560 字节、`attachments/` 1,052 件 / 242,176,396 字节（`index.json` `sha256:5f61d2ef…`、`inventory.json` `sha256:60fdc703…`），以及 `garage/` 17 件 / 404,025,275 字节（2026-12-01 IBL 响应重导：5 张独立 `environment.webp` 共 1,820,648 字节，`index.json` `sha256:0c0e988a…`、`inventory.json` `sha256:a741342f…`；已 stamp 的 `11.22.0-full` 仍为 12 件 / 402,104,547 字节，新车库暂只进入本地测试数据集 `release/test-data/datasets/11.22.0`）。挂件索引含 56 套和 9,012 个可预览的逐车配对（75 GLB；`set_defender` 恢复，`set_ghost` / `set_rating_power_holo` 的发射粒子/固定精灵由 `ambientParticles`/`ambientSprites` 渲染，mesh/superEmitter/条带层仍只保留效果索引；`set_dreams_ny24` 为 state-0/1/2 三变体）。涂装和挂件索引使用客户端库存顺序，补齐简中、英文及俄文名称。查看器展台复用默认车库的方向光与 IBL（几何暂不显示），5 座车库的 GLB、光照、环境全景与预览仍随包提供。另有 `glb/<tank_id>/phase.json` 742 份 / 985,483 字节（19217 / 20497 以当前导出器重导模型后补齐）。本地 `11.22.0` 测试数据集（release `20261202-particle-fix`）共 15,351 件 / 14,936,311,254 字节，content digest `sha256:21fa8b1e…`、manifest SHA-256 `609cfaac…`，`verify --full` PASS；`11.22.0-full` 候选（release `11.22.0-20261201-viewer10-full`）14,307 件 / 14,770.0 MB、digest `sha256:84d89b57…` 保留，`11.22.0-attach` 与已发布的 `11.22.0-20261130-viewer10-camo-all` 保持原样。[名称与顺序](tank-camouflage-client-re.md#库存页名称与顺序) · [车库资源](tank-garage-client-re.md)
+11.22 装甲查看器资产包括 `camouflage/` 运行时版 5,634 件 / 9,763,492,560 字节、`attachments/` 1,052 件 / 242,176,396 字节（`index.json` `sha256:5f61d2ef…`、`inventory.json` `sha256:60fdc703…`），以及 `garage/` 17 件 / 404,025,275 字节（2026-12-01 IBL 响应重导：5 张独立 `environment.webp` 共 1,820,648 字节，`index.json` `sha256:0c0e988a…`、`inventory.json` `sha256:a741342f…`；已 stamp 的 `11.22.0-full` 仍为 12 件 / 402,104,547 字节，新车库现随线上 `11.22.0_1` 发布，本地测试集已于 2026-12-04 清理）。挂件索引含 56 套和 9,012 个可预览的逐车配对（75 GLB；`set_defender` 恢复，`set_ghost` / `set_rating_power_holo` 的发射粒子/固定精灵由 `ambientParticles`/`ambientSprites` 渲染，mesh/superEmitter/条带层仍只保留效果索引；`set_dreams_ny24` 为 state-0/1/2 三变体）。涂装和挂件索引使用客户端库存顺序，补齐简中、英文及俄文名称。查看器展台复用默认车库的方向光与 IBL（几何暂不显示），5 座车库的 GLB、光照、环境全景与预览仍随包提供。另有 `glb/<tank_id>/phase.json` 742 份 / 985,483 字节（19217 / 20497 以当前导出器重导模型后补齐）。本地 `11.22.0` 测试数据集（release `20261202-particle-fix`，15,351 件 / 14,936,311,254 字节，`verify --full` PASS）已于 2026-12-04 清理；`11.22.0-full` 候选（release `11.22.0-20261201-viewer10-full`）14,307 件 / 14,770.0 MB、digest `sha256:84d89b57…` 保留，`11.22.0-attach` 与已发布的 `11.22.0-20261130-viewer10-camo-all` 保持原样。[名称与顺序](tank-camouflage-client-re.md#库存页名称与顺序) · [车库资源](tank-garage-client-re.md)
 
 本地 `11.22.0-cosmetic-motion` 将 75 个挂件 GLB 和 441 个传奇涂装 GLB 接入动效。挂件含 27 个动画模型、6 层发射粒子与 41 层固定精灵粒子，9,269 个逐车配对可加载，310 个配对缺少可播放部件。传奇涂装含 127 个带动效的预设，其中 102 个使用骨骼动画，20 个使用材质动效，22 个使用粒子，共导出 3 层发射粒子与 324 层固定精灵粒子。各类可在同一预设共存。动画投影图案另外保留了 280 张源 DDS 的 2,280 张低级别 mipmap PNG，共 13,796,355 字节。全量涂装导出为 20,011 件 / 24,176,361,366 字节，涂装运行时包为 7,976 件 / 9,973,009,754 字节，挂件导出为 1,052 件 / 242,176,396 字节。测试数据集为 17,631 件 / 15,146,888,527 字节，release `20261202-cosmetic-motion-particles`，content digest `sha256:65318e98…`，manifest SHA-256 `45d64a9b…`，通过完整文件校验。 [传奇涂装与挂件播放](#全量挂件效果资源) · [图案 mipmap](tank-camouflage-client-re.md#动态投影图案的原始-mipmap)
 
@@ -134,7 +134,7 @@ Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼
 | `data/tanks.pb` 坦克数据库 | 本机客户端解包编码（`tools/extract_vehicles.py` → `tools/emit_vehicle_pb.py` + 补充表；BlitzKit 降为对照校验源） | ✅ 完全 | §2.2 |
 | `data/models.pb` 模型定义 | 同上（同批） | ✅ 完全 | §2.3 |
 | `data/cache/models/{id}/*.glb` | **本机客户端**（`tools/export_tank_glb.py` 自产；BlitzKit CDN 仅缺失兜底） | ✅ 已实现并接线 | §2.4 |
-| `glb/{tank_id}/track_damage.glb` | 对应游戏版本的客户端 SC2/SCG，精确选择 `chassis_track_crash_L` 和 `chassis_track_crash_R`。沿用 WotbTools 正常车模坐标、LOD0 与材质 | 可选，`export_tank_glb.py --track-damage-only` 可独立补导 | 11.22.0 本地候选 742 辆 |
+| `glb/{tank_id}/track_damage.glb` | 对应游戏版本的客户端 SC2/SCG，精确选择 `chassis_track_crash_L` 和 `chassis_track_crash_R`。沿用 WotbTools 正常车模坐标、LOD0 与材质 | `export_tank_glb.py --track-damage-only` 可独立补导。正式候选必须完成逐车覆盖校验 | 线上逐版本覆盖见数据清单 |
 | `data/cache/tank_images/{id}.webp` | **本机客户端**（`tools/export_tank_icons.py` 剥壳字节；BlitzKit 仅缺失兜底） | ✅ 已实现并接线 | §2.5 |
 | `data/game_data/{id}.json` 装甲/碰撞盒 | 本机客户端 DVPL | — | §2.2/§2.3 |
 | `data/tank_cache.json` | `tanks.pb` 派生（纯本地，**不经 WG API**） | ✅ 随 pb | — |
@@ -791,6 +791,7 @@ play_wpn_{small|mid|main|large|huge|huge_extra|auto}_3p
 | `ribbons` | `Gfx/UI/RibbonsLobby` | 4 | 2（2 对） | 战斗结果缎带 |
 | `tournament` | `Gfx/UI/Tournament` | 106 | 53（53 对） | 锦标赛元素（含 `markOfMastery1–3`） |
 | `lobby-icons` | `Gfx/Lobby/icons`（递归） | 867 | 437 基础 + 430 `@2x` | 大厅通用图标（货币/设置/强化树/机制等） |
+| `battle-damage` | `Gfx/UI/DamagedModules`（图集切片） | 24 | 24 | 模块/乘员黄红状态图标（12 部件 × 受损/损坏两帧；左右履带共用 `tracks`） |
 
 **旗帜角色**（`flag_<角色>_<sprite>`；sprite 全集 = 9 国 `usa/germany/ussr/uk/japan/china/
 france/european/other` + 7 子国家 `finland/poland/sweden/italy/australia/canada/czech`
@@ -830,6 +831,14 @@ data/cache/ui/_export_status.json   # client_version / total/done/unchanged/fail
 0 失败**；相对 11.21 仅新增 4 件（`lobby-icons/icon_garagegear_m[@2x]`、
 `icon_mark_garagegear_read[@2x]`），其余 1661 件逐字节不变（0 changed / 0 removed）。
 
+2026-12-04 `battle-damage` 组实测（同一客户端 `11.22.0.1379_7407169`）：**24 件 /
+79,210 逻辑字节，0 失败**（12 部件 × `-damaged`/`-destroyed`，图集
+`DamagedModulesDamageTankIcon@2x` 与 `DamagedModulesDamageCrew@2x` 各取黄帧与红帧）。
+公开消费契约：WotbTools `VehicleDamageBadges.vue` 按
+`ui/battle-damage/<部件>-<damaged|destroyed>.webp` 取图（`LEFT_TRACK`/`RIGHT_TRACK` 均映射
+`tracks`），`<img>` 加载失败时按设计降级为文字——**包内缺该组即表现为文案而非图标**
+（2026-12-04 线上伤情图标显示为文字的根因）。
+
 **进资产包 / asset origin（2026-11-25 已发布）**：
 
 - `scripts/export_asset_pack.py` 把 `data/cache/ui/**` 复制为包内 `ui/**`（按组白名单
@@ -844,6 +853,25 @@ data/cache/ui/_export_status.json   # client_version / total/done/unchanged/fail
 | `11.21.0_1` | `11.21.0_1-20261125-ui1` | `11.21.0_1-20261114-r1` | 7817（6156 + 1661） | `sha256:f69f70f8…` |
 | `11.4.0.138-r5` | `t11r3-20261125-ui3` | `t11r3-20261114-r7-ballistics` | 6244（6210 + 34） | `sha256:7ad865c2…` |
 | `11.22.0` | `11.22.0-20261126-mechanics1` | `11.21.0_1-20261125-ui1` | 7843（11.22 全量 + 1665 ui） | `sha256:7edf65be…` |
+| `11.22.0` | `11.22.0-20261204-ui1` | `11.22.0-20261204-appearance3` | 17738（17714 + 24） | `sha256:10afe030…` |
+| `11.21.0` | `11.21.0-20261204-ui2` | `11.21.0-20261125-ui1` | 7834（7810 + 24） | `sha256:75c84f13…` |
+| `11.21.0_1` | `11.21.0_1-20261204-ui2` | `11.21.0_1-20261204-appearance3` | 17656（17632 + 24） | `sha256:260b8b59…` |
+
+- **2026-12-04 伤情图标增量（三现役 dataset）**：`battle-damage` 24 件按与 ui1 相同的
+  `cp -al` 硬链接增量发布——克隆现役 release（上一 release 的 `manifest.json`/`index.json`
+  sha256 复核前后不变）、`cp --remove-destination` 放入 24 件、manifest 重算
+  （`generated` 刷新 + 24 条登记）、`verify --pack --full` PASS、`delta.json` 各 24 条
+  added（零其他变更）、`dataset.sh link`。公网 `/v/{11.22.0,11.21.0,11.21.0_1}/ui/battle-damage/*`
+  **72/72 sha256 回读一致**，WotbTools `deploy/assets/verify.sh https://assets.wotbtools.com`
+  PASS。**11.21 两个数据集沿用同批 11.22 客户端切片**（本机客户端已自更新至
+  `11.22.0.1379_7407169`，11.21 `DamagedModules` 原字节不可得，未做跨版本逐字节比对；
+  图标为 UI 状态图，消费契约按文件名）；超测通道未加（无消费方，维持 34 条口径）。
+  本地服务副本同步硬链接接入（`11.21.0-20261204-ui2` 与线上同 digest，本地包已逐字节
+  等于新 release；`11.21.0_1-20261204-ui2-local` / `11.22.0-20261204-ui1-local` 为本地
+  基座包 + 24 件，`verify --pack --full` 均 PASS）。**全量重打警告**：本地缓存已领先
+  ui1 代，对已 stamp 数据集跑全量 `export_asset_pack.py` 会卷入 map `grass`/`terrain`、
+  `cover`、`tank_images` 漂移，且新目录重建不保留 `sound/wpn`（仅原地暂存恢复）；
+  给已发布数据集补 ui 组必须走硬链接增量，不走全量重打。
 
 - **超测补到 34 条并用预览源核对**：WotbTools 坦克目录实际消费的是 27 张国旗
   （3 `flag_carousel_{germany,usa,china}@2x` + 6 `flag_text_*@2x` + 9 `flag_filter_*@2x`
@@ -1047,254 +1075,13 @@ BT-2（1025）：`<armor_8>0<vehicleDamageFactor>0.0</vehicleDamageFactor>`，Bl
 `source_plan_sha256` / `changed_planes` / `coverage` / `scope`（tanks/maps/wholeTable）/
 `inputs`（pins），便于回读审计。
 
-### 5.2 资产 origin（Alibaba）增量发布流程
+### 5.2 资产 origin（Alibaba）
 
-**当前生产 origin = `https://assets.wotbtools.com`**（Alibaba 主机 `ali-sh-asset-01` /
-47.101.141.111，`/srv/wotb-assets/current -> datasets/<default-id>`，dataset 再指向不可变
-`releases/<release-id>`）。Web 与新 Android 都读这里；COS 桶
-`wotbtools-assets-1478073677` 只保留给旧 APK 与临时回滚（legacy，见文末）。
+生产入口为 `https://assets.wotbtools.com`。当前正式版本及覆盖情况见[数据清单](data-inventory.md#21-alibaba-asset-origin数据面主力)。从冻结客户端导出、构建候选包、校验和上线的命令统一维护在[客户端数据导出与发布](asset-publishing.md)。
 
-发布链固定为 **重打包 → 俯视合成 → 2D 底图 → 变体目录物化 → `--refresh-manifest` →
-新 release 增量覆盖 → 主机重算 manifest/校验 → 原子切 `current`**。`--refresh-manifest`
-是必需的：合成器在打包之后改写 `ground.webp`，变体工具还会新增目录；不重算则 manifest
-条目与包内件不一致。朝向契约、重烘与读回校验见 §5.5。
-
-**变体目录物化**（2026-10-22 起）：
-`python tools/materialize_destructible_variants.py --pack release/asset_pack --map-index map_index.json`
-——多变体 space 的 lka 是每变体一张分段表，映射确有差异的变体（当前 7 个：
-`medvedkovo_03`、`amigosville_03`、`rudniki_01/02/03`、`canal_01`、`neptune_02`）必须
-有独立 `map/<key>/`；共享资产用硬链接，index 的该 map_id 指向本 key。其余 12 个变体
-分段表与基础变体一致，共用基础目录。工具按 `instances`（含 serverId）逐项比较，
-只物化真正不同的变体；不靠内容统计，也不改动共享资产的字节。
-
-**发布（Alibaba）**：
-
-1. 本地完成打包链并用 `--refresh-manifest` 重算；记录变更文件清单（只传这些）。
-2. 把变更文件 `scp` 到主机临时目录（如 `/srv/wotb-assets/incoming-<batch>/`）。
-3. 主机上 `cp -al releases/<current> releases/<new>`（硬链接复制，不重传全包）；
-   需要新变体目录时 `cp -al releases/<new>/map/<base> releases/<new>/map/<variant>`。
-4. 覆盖变更文件**必须断链**：`cp --remove-destination`（或临时文件 + `os.replace`）。
-   新 release 里未变更的文件与上一 release 共享 inode，直接 `cp` 会同时改写回滚版本。
-5. 主机上重算 manifest：遍历新 release 全部文件，排除 `manifest.json` / `version.json` /
-   `delta.json`，保留 base manifest 的 `version` / `data_version` / `upstream_commit` /
-   `worktree_dirty`，更新 `generated` 与逐文件 sha256；写 `delta.json` 记录相对 base 的变更。
-6. **校验 0 mismatch**：重算全部文件哈希与 manifest 条目比对；核对上一 release 的
-   `manifest.json` / `index.json` / 被覆盖文件的哈希未变（证明断链正确）；抽查变体目录
-   共享文件哈希与基础目录一致。
-7. `ln -s releases/<new> current.new && mv -T current.new current` 原子切换；公网逐文件
-   回拉比对 sha256，并在 WotbTools 仓跑 `bash deploy/assets/verify.sh https://assets.wotbtools.com`。
-8. 旧 release 保留回滚（至少保留当前 + 上一代）；`delta.json` 随 release 留存。
-
-**按游戏版本的 dataset 发布（2026-11-05）**：
-
-数据面不再只有一份 `current`，而是按游戏版本维护 dataset：
-
-```
-/srv/wotb-assets/
-  releases/<release-id>/              # 不可变，内容同上一节
-  datasets/<dataset-id> -> ../releases/<release-id>
-  current -> datasets/<default-id>    # 旧客户端兼容入口
-  versions.json                       # dataset 目录（前端选择器数据源）
-```
-
-- `dataset_id` 由 `game_version` 派生并进 URL：`release/11.22.0` → `11.22.0`；
-  预览变体 → `11.4.0.138-r5`；客户端 SmartDLC 槽位 → `11.21.0_1`。
-  字符集 = 小写字母/数字/`.`/`-`/`_`（均 URL 安全；2026-11-11 放宽 `_` 以容纳客户端
-  `s<ver>_<slot>` 槽位命名），禁止 `+` / `/`。两侧同款正则校验：本仓 `asset_release.py`
-  与 WotbTools `useDataVersion.ts`——**origin 的 `versions.json` 引入新字符集 id 之前，
-  必须先部署放宽后的前端 bundle**（旧 bundle 对 catalog 整目录 fail-closed）。
-  当前 dataset 登记：**`11.22.0`（default，2026-11-26 起——正式版全量，742 辆，release
-  `11.22.0-20261129-map-dynamics`，7843 件）** /
-  `11.21.0_1`（SmartDLC 槽位，739 辆，release `11.21.0_1-20261125-ui1`，保留回滚）/
-  `11.21.0`（客户端基线命名，738 辆，release `11.21.0-20261125-ui1`，保留回滚）/
-  `11.4.0.138-r5`（超测客户端版本号，label 超测服，747 辆，release
-  `t11r3-20261125-ui3`；2026-11-11 由 `supertest` 改名，未打补丁基线不用 `_0`——
-  客户端无该命名）。
-- 每个 release 内的 `version.json` 是不可变身份：`dataset_id` / `game_version` /
-  `variant` / `release` / `generated` / `content_digest` / `manifest_sha256` /
-  `tank_count` / `preview` / `min_client` / `status`。
-- `content_digest` = sha256(规范化 `{contract, data_version(语义子集), files[path,sha256]}`)；
-  排除 `generated` / `upstream_commit` / `worktree_dirty` / 提取时间戳，因此同内容重建
-  不改变 digest。`manifest.json` / `version.json` / `delta.json` / `overhead/` 不进入内容清单
-  （`--refresh-manifest` 已同步排除 `version.json` / `delta.json`）。
-- 工具（本仓）：
-  ```bash
-  python tools/asset_release.py stamp --pack release/asset_pack \
-      --dataset-id 11.21.0 --game-version release/11.21.0
-  python tools/asset_release.py catalog --root /srv/wotb-assets/datasets \
-      --out /srv/wotb-assets/versions.json --default 11.21.0
-  python tools/asset_release.py verify --root /srv/wotb-assets/datasets \
-      --catalog /srv/wotb-assets/versions.json
-  python tools/asset_release.py delta --old <prev-release> --new <release> --out <release>/delta.json
-  ```
-- 主机切换（WotbTools `deploy/assets/dataset.sh`，`flock` + 原子符号链接 + 自动重算
-  `versions.json` + verify）：`link --dataset <id> --release <release-id>`、
-  `default --dataset <id>`、`rollback --dataset <id> --release <release-id>`。
-- 对外路径：`/v/<dataset-id>/...` 与 `/versions.json`；根路径仍是 `current`，
-  旧客户端零改动。前端通过 `?data=<id>` 与显式下拉切换（WotbTools 实现）。
-- **生产登记（2026-11-05/06 登记；2026-11-14 default 移交 `11.21.0_1`；2026-11-25 补发 UI；2026-11-26 `11.22.0` 接任 default；2026-11-29 更新地图场景资产）**：四个 active dataset——**`11.22.0`（正式版，release `11.22.0-20261129-map-dynamics`，742 辆 / 7843 件，`sha256:f2a4509a…`，**default**）**、`11.21.0_1`（SmartDLC 槽位，release `11.21.0_1-20261125-ui1`，739 辆 / 7817 件，保留回滚）、`11.21.0`（738 辆，release `11.21.0-20261125-ui1`，7810 件，保留回滚）与 `11.4.0.138-r5`（超测服，release `t11r3-20261125-ui3`，747 辆 / 6244 件，仅显式选择）。旧通道
-  `11.21.0-t11-preview` 已 `dataset.sh unlink` 下线（release 保留回滚）；`current`
-现指向 `11.22.0`，`supertest` 不再占默认入口。
-  `asset_release.py delta` 对通道改名需显式 `--allow-dataset-change`（delta.json 记
-  `dataset_changed_from`）。`/versions.json` 与 `/v/<id>/...` 需 WotbTools 的 Caddyfile
-  redeploy 后生效（2026-11-06 已上线，回读 200）；新 Caddyfile 已在临时容器对真实 `/srv/wotb-assets`
-  验证（index/version/versions/dataset 路径全 200）。
-
-**存储去重（2026-11-05）**：release 树继续作为不可变的对外视图，但内容收敛到
-`/srv/wotb-assets/objects/<sha[:2]>/<sha256>`（内容寻址对象库），release 内文件改为对象
-**硬链接**——Caddy 仍按普通静态文件伺服，URL/ETag 语义不变。`tools/asset_store.py` 提供
-`import`（完整 pack 或“manifest + 变更文件”增量）、`materialize`（按 manifest 生成硬链接树）、
-`adopt`（已有 release 原地迁移/去重）、`gc`（无引用且无硬链接的对象）、`stats`/`verify`。
-实测 11.21 单包 5965 条 / 逻辑 4432.9 MB → 5841 个唯一对象 / 4216.7 MB（包内去重 4.9%）；
-11.21 与 t11_preview 的 5907 条共同路径中 5899 条逐字节相同；3 个本机包合计
-13075.9 MB → 4237.4 MB（67.6%）。**生产迁移（2026-11-05）**：9 个 release 逻辑
-**39449.5 MB** → **6107 个对象 / 4237.9 MB（去重 89.3%）**，`verify --full --links` PASS
-（53035 条路径、6107 个对象全量哈希），release 树盘上 **4.0 GB**。**t11p2 发布后
-（2026-11-06）**：10 个 release，**6147 个对象 / 4257.6 MB（去重 90.3%）**，盘上
-**4.1 GB**。旧的 `cp -al` 流程仍可用
-（之后 `adopt` 即可收敛）；`objects` 与 `releases` 必须同文件系统；备份用 `rsync -aH`
-（否则硬链接会被展开）。完整布局、发布 recipe、迁移与 GC 见
-[asset-store.md](asset-store.md)。
-
-**11.22.0 发布基线（2026-11-27，mechanics1）**：客户端
-`11.22.0.1379_7407169 release/11.22.0`（Steam buildid 26588673）→ dataset `11.22.0` /
-release `11.22.0-20261126-mechanics1`，**742 辆，7843 件 / 4.53 GB**，
-`content_digest sha256:7edf65be…`、`manifest_sha256 4976f44f…`。相对
-`11.21.0_1-20261125-ui1` 的 manifest 差异 **26 added / 0 removed / 1432 modified
-（1426 个唯一新内容 / 1317.6 MB）**。r2（相对 `11.21.0_1-20261125-ui1`）的族分布为
-`tank/` 266、`map/` 107、`cover/` 40、`map2d/` 40、`research/` 29、`glb/` 20、
-`game_data/` 13、`data/` 7、`suspension/` 4、`tank_images/` 4、`ui/` 4、`tread/` 3、
-`index.json` 1（538 条路径 / 506 个唯一对象 / 1049.7 MB）；r3 在此之上替换 **2x 坦克图
-（739 张图变化，manifest 743 件）**，mechanics1 再 **+`data/tankMechanics.json` + 187 件
-`tank/*.json`**（`delta.json` base=r3，1 added / 187 modified）。提取链修复见
-[index.md](index.md) 2026-11-26 条目（`is_collector` tag 口径 / `physicalWheels`）。
-**r2 相对 r1 仅 34 条 `map/<base>/destructibles.json`**（0 新增/0 删除）：`MapsHandler`
-的 `_materialize_map` 在逐 space 导出阶段就复制 destructibles，而全局类型库重导在其后，
-导致 36 个 base key 一直是旧实例表、7 个变体目录却是新表（同 space 内两代数据并存）。
-修正为导出后补写 base key（`_install_base_destructibles`，回归
-`test_apply_data_version.py`），r2 `delta` 精确 34 条 modified。**11.22 地图面实际变化**
-（base/变体统一后）：①26 个对战 space 的 `.sc2/.scg` 重序列化，导出语义仅
-**`env_spaceship.sc2` 从全部 32 个 scenery key 移除**（每个正好 −137,360 B 网格；
-`00_shared_content/environment/spaceship/` 7 张纹理被客户端删除）——terrain 高度图/
-边界/实例数、grass、ground.layers 逐字节不变；②`holland`/`canyon`/`forgecity` 的 `.lka`
-更新（serverId 变动 1/2/12 条）；③`XML/destructibles.xml` 83 条原型变化（7 个 space：
-rudniki 20 / fort 7 / himmelsdorf 7 / karieri 11 / skit 5 / grossberg 14 / neptune 19；
-health 3 条：5→150 与 2×5→1；matName 82 条：66 wood→ground、7 metal→ground、
-7 stone→ground、2 wood→metal）；④碰撞边界实体 `invisiblewall.sc2`（977）/
-`blocking_volume.sc2`（59）统一改名 `CollisionVolume`、`collision_type` 7→10、
-z 位置随客户端变换更新——共 **1,036 个实例（20 个 base space 880 + 6 个变体目录 156）**，
-另 base key 13 个实例 `type.health` 更新（rudniki 船 5→150、amigosville 3 个数字名对象
-落到空 stem 条目 5→1；变体同值）。
-发布链（r1/r2）：对象库 `import` 506 added / 7336 reused → `materialize` → `stamp` → `delta`
-（538 处，`--allow-dataset-change`，`base_release=11.21.0_1-20261125-ui1`）→ `dataset.sh link`
-+ **`default --dataset 11.22.0`**；r2：34 added / 7808 reused → materialize →
-`dataset.sh link --dataset 11.22.0 --release 11.22.0-20261126-r2`。r3/mechanics1 为
-origin 后续不可变 release；本机按 manifest 回拉 **931 件 / 13.4 MB**（r3 743 + mechanics1
-188），逐文件 sha256 校验、全量 `verify --pack --full` **7843 件 PASS**。验证：release
-`verify --pack --full` PASS（742 辆）；公网 manifest 与本地逐字节一致、29 条跨族抽样
-sha256 29/29、r2 四张 destructibles 抽样逐字节一致、根 `current` 同验；对象库
-**9412 对象 / 6423.3 MB（r2 时点）**，40 release 逻辑 178360.1 MB（去重 96.4%）。
-
-**上一代 release（2026-11-25，UI 单图元素进包 + 封面布旗）**：两个 11.21 dataset 全量随包、
-超测补到 WotbTools 实际消费的 34 条；均由对象库物化（既有 6149/6156/6210 条逐字节复用，
-无字节复制）：
-- default `11.21.0_1` → `11.21.0_1-20261125-ui1`：739 辆，**7817 件 / 4509.1 MB**，
-  `content_digest sha256:f69f70f8…`；
-- `11.21.0` → `11.21.0-20261125-ui1`：738 辆，**7810 件 / 4505.2 MB**，
-  `sha256:0a3f619a…`；
-- `11.4.0.138-r5` → `t11r3-20261125-ui3`：747 辆，**6244 件 / 4535.2 MB**，
-  `sha256:7ad865c2…`（34 条 UI 经预览 ZIP Range 实测与 11.21 字节 34/34 一致；ui3 相对
-  ui2 只新增 12 条：9 张 `tutor-tank` 封面布旗 + 3 张 USA/Germany/China filter）。
-
-本次增量 = `ui/**` **1661 路径 / 1648 个唯一对象 / 20.7 MB**（13 个同内容路径硬链接同一
-对象；两个 11.21 release 共享这 1648 个对象，第二个 dataset 零新增字节）；超测 34 条
-（ui2 22 + ui3 12）`import` added 0 / reused 34（**零新增字节**）。入对象库 `import`
-（1648 added + 13 reused）→ 按合并 manifest `materialize` 三 release → `stamp` → `delta`
-（1661/1661/34 处 added）→ `dataset.sh link`。验证：四个 release
-`asset_release verify --pack --full` PASS；`asset_store verify --full --links` PASS
-（231955 条路径 / 8869 对象）；`dataset.sh verify` PASS；公网 `versions.json` 已指向最新
-release、两 11.21 dataset 各抽 5 条 `ui/**` sha256 10/10 一致、超测新增 12 条按
-3 dataset × 12 条回读 36/36 一致；根路径 `current` 同验。
-
-**上一代 release（2026-11-17，共享地图 base 原地更新）**：当时三个 active dataset 共用同一套
-地图资产，本次直接更新共享 map/ base（不新建 release）：
-- default `11.21.0_1` → `11.21.0_1-20261114-r1`：739 辆，**6079 件 / 4484.5 MB**，
-  `content_digest sha256:98946fac…`；
-- `11.21.0` → `11.21.0-20261106-r2`：738 辆，**6072 件 / 4480.7 MB**，
-  `sha256:b65fc15b…`；
-- `11.4.0.138-r5` → `t11r3-20261114-r7-ballistics`：747 辆，**6133 件 / 4530.3 MB**，
-  `sha256:65eb50d9…`。
-
-本次地图增量：`map/` 669→776 件（+28 图草层 105 件、plant 投影贴花 2 件；86 件
-scenery/terrain 等替换）+ 根 `index.json`（55 图变体目录）+ `map2d/index.json`，共 **195 路径 / 140 唯一对象 / 966.7 MB**
-入对象库；三份 release 逐路径**硬链接到同一对象**（新 grass.bin inode 共享），
-`tank/research/cover/data` 等按版本分叉内容未动。manifest 按磁盘重算后
-`asset_release.py stamp` 重算 content_digest/manifest_sha256，`dataset.sh catalog`
-刷新 versions.json（3 dataset 仍 active，default 与 `current` 仍 `11.21.0_1`）。
-`dataset.sh verify --full` PASS；三份 `delta.json` 按各自 `base_release` 重生成（210/212/196 处变更）；公网 `/v/<id>/map/neptune/grass.{json,bin}`、
-`plant/decals.json`、`map2d/index.json` 逐文件 sha256 = manifest；根路径（current）
-同验；`deploy/assets/verify.sh https://assets.wotbtools.com` PASS。旧对象保留在
-objects（回滚证据），三份 release 的旧 manifest/version.json 备份在
-`_backup-mapbase-20261117/`。
-
-**release 快照（2026-11-13；已被上方 2026-11-17 / 2026-11-25 块取代）**：默认 dataset `11.21.0` →
-`11.21.0-20261106-r2`，**738 辆**（含 `research/tech_tree/**`），**5965 件 / 4433.0 MB**，
-`content_digest sha256:9198d0ca…`；当时 `current` 指向它（现指向 `11.22.0`，见上）。
-超测 dataset `11.4.0.138` → **`t11r3-20261113-r3`**（747 辆 /
-**6026 件 / 4482.5 MB**，`content_digest sha256:634da494…`），仅显式选择；同名 dataset
-上一代 `t11r3-20261113-r1` 与上一轮超测 `t11p2-20261106-r9`（743 辆 / 6000 件 /
-4460.9 MB，dataset `11.4.0.130`）均保留回滚；首发 `t11p2-20261105` 因穿深缺陷
-（弹道迁移未适配，见 §2.7）被同日替换，历史各代均保留。
-
-**再上一代 release（2026-11-01）**：`2d-basemap-v3-20261101`，基于 `t11-preview-20261029-techtree`
-
-**上一代 release（2026-11-04，超测通道回滚）**：`tank-burst-dpm-20261104`，基于 `2d-basemap-v3-20261101`
-硬链接复制 + **226 件 `tank/*.json` 断链覆盖**（临时文件 + `os.replace` 换 inode）——
-连发组（PomPom）DPM 的 `burst_group_*` 时序字段（36 件）与弹径权威修正后的 `caliber`
-（207 件，47b980b 删除炮名解析 120 回退）随本地包上线；226 件 configs 外 deep-diff 零差异。
-manifest **5978 件 / 逻辑 4238.5 MB、0 mismatch**（字节和口径；下文历史 MB 数为 du 块分配
-口径），`delta.json` 226 modified，公网抽验 4 件 sha256 三方一致（served = manifest = 本地包），
-`deploy/assets/verify.sh` PASS；回滚版本 manifest sha256 与 226 个被覆盖文件逐字节未变。
-**发布注意（两代教训都适用）**：①`cp -al` 后 `manifest.json` 与上一代共享 inode，重算必须写
-新 inode（临时文件 + `os.replace`）——原地 `open(w)` 会同时污染回滚版本的 manifest；②origin
-各代 release 一律硬链接增量，`data/*` / `tank_images/crops.json` / 预览车资产只在 origin 侧
-带 t11 预览合并键（740 辆），本地纯 11.21 包不含，**这些路径禁止从本地包覆盖**，否则预览
-数据面回退；③`upstream_commit` 按发布程序保留 base 值 `4bfccf7c`，本次 226 件 tank 字节
-实际产自 `cacb55ca` 工具链（本地包 manifest 记录），两条 provenance 并存见
-[index.md](index.md) 2026-11-04 条目。此前（10-28→11-04）DPM 修复未上线即因发布链从未
-覆盖过 tank 文件——增量发布时**每次都要核对差集是否完整**，不能只覆盖当批次主题文件。
-
-**上一 release（2026-11-01）**：`2d-basemap-v3-20261101`，基于 `t11-preview-20261029-techtree`；`version.json` 登记 dataset `11.21.0-t11-preview`（通道已于 2026-11-06 unlink 下线）。
-硬链接复制 + **14 件 map2d 增量（29→43 全量枚举首发布）+ 43 件 cover 全新目录** + 2 个索引
-（`map2d/index.json` 43 条、`cover/index.json` 43 条）；旧 29 张 map2d 与上一代**逐字节相同**
-（配方确定性），故为纯增量。manifest **5978 件 / 4444.3 MB、0 mismatch**，`delta.json` 59 件
-（58 added + 1 modified），公网 14+43+2 件逐文件回拉 sha256 一致，`deploy/assets/verify.sh` PASS；
-回滚版本 `t11-preview-20261029-techtree`（5920 件 / 4430.1 MB，manifest 已按磁盘重算并保留原
-`generated`，校验 0 mismatch）。
-
-**更早 release（2026-10-29）**：`t11-preview-20261029-techtree`，基于
-`t11-preview-20261027-research-t11` 硬链接复制 + 9 件 `research/tech_tree/*.json`
-增量（9 国科技树坐标 + 整车研发边，含两辆 XI 预览节点）；manifest **5920 件 /
-4430.1 MB、0 mismatch**，`delta.json` 9 件，公网 9 个文件逐文件回拉 sha256，
-`deploy/assets/verify.sh` PASS；上一代 `t11-preview-20261027-research-t11`（3 件
-research 增量）与 `t11-preview-20261027-research-all` / `research-modules` /
-`t11-preview-20261022-destructibles` / `t11-preview-20261022` / `initial-20261019`
-保留回滚。
-
-**历史批次（COS，legacy）**：2026-10-18 的 36 图 SpeedTree scenery 重导曾用
-`--only map/` 局部发布 15 条 / 511.7 MB；2026-10-20 的 8 个 0.01mm 精度 `tank/{id}.json`
-同理。此类记录只说明 COS legacy 的维护方式，不再适用于新内容发布。
-
-**COS legacy 工具**：[tools/upload_asset_pack_cos.py](../tools/upload_asset_pack_cos.py)
-（仅旧 APK / 临时回滚；`--only <prefix>` = 只登记本次上传的前缀，manifest 改为远端清单
-就地补丁）。注意事项：跳过判定必须是桶内 manifest 的逐文件 sha256（**同尺寸不同内容
-也要传**）；凭据只从 `COS_SECRET_ID` / `COS_SECRET_KEY` 读且注意 Windows 尾部 `\r`；
-浏览器的 `max-age=3600` 缓存窗口只对 COS legacy 生效。新 origin 由 Caddy 用短 TTL
-（`max-age=300, must-revalidate`）+ ETag 提供，App 端每次带 `If-None-Match` 条件重取。
-
-`manifest.json` 的 `generated` 是本次更新时刻，可能与 `index.json` 的 `generated`
-不同步（地图资产未变时 index 可保持原样）；`worktree_dirty=true` 的包**不等于**标注
-commit 的原样工作区（见 [data-inventory.md](data-inventory.md) §2.1）。
+- `releases/<release-id>` 不可变。公开路由 `/v/<dataset-id>/` 由 `datasets/<id>` 指向 release，根路由由 `current` 指向默认 dataset。`versions.json` 是选择器的目录。
+- dataset ID 使用小写字母、数字、点、连字符及下划线。下划线表示 SmartDLC 客户端槽位。`version.json` 记录 dataset/release 身份、文件 manifest SHA-256 和内容摘要。摘要只纳入规范化的内容路径、哈希与数据版本语义，排除时间戳和工作树信息。
+- 主机 `dataset.sh` 管理 link、default、rollback，发布前做完整文件验证。回滚 release 可与新 release 共享硬链接。存储与去重详见[资产对象库](asset-store.md)。COS 只供旧客户端和回滚。
 
 ### 5.2b 本机解包 → pb 编码器（现役数据源）
 
@@ -1625,7 +1412,11 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   位移 `dir×(100/60)×windAge²/2`；多条风叠加。只支持 `turbulenceLine=0`、
   `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风（湍流/噪声风仍 fail-closed）。
 - **与客户端的已知差异**（交付记录）：客户端用实时帧步与全局 RNG；运行时改为按粒子索引
-  的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动不单独建模；
+  的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动按 1s 发射
+  窗口的稳定哈希确定性折算（每窗口 `round(number + variation×hash(window))`，稳态池跨
+  `ceil(life+lifeVariation)` 个窗口，variation=0 保持原解析池 `ceil(number×maxLife)`），
+  不再整体忽略；Y 轴尺寸在缺省 `sizeOverLifeY`（导出器保证此时 X/Y 曲线相同）下跟随 X
+  曲线并带独立 `sizeVariation` 采样，不再重复乘基础宽度；
   `isLong`/`scaleVelocityFactor` 的拉伸四边形按摄像机朝向 billboard 渲染；
   `softParticles` 的深度柔化未实现（alpha 混合边界可能比客户端硬）。
 - **时钟接线**：回放/查看器用回放时钟写 `uTime`；地图预览没有回放时钟，`renderLoop.ts`
@@ -1780,7 +1571,9 @@ SC2 的 `Matrix4` 序列在导入列向量约定时转置，矩阵转四元数�
 变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True`
 重导并与候选包内 `model.glb` **逐字节比对**，一致才写；742 辆中 740 辆通过，19217 与 20497
 不一致（无文件，动画涂装按部分支持提示）。批次节点在 GLB 内全叫 `0000`，故按父部件节点名
-索引（同部件批次共享同一烘焙矩阵，部件名逐车唯一）。
+索引（同部件批次共享同一烘焙矩阵，部件名逐车唯一）。线上自 `11.22.0-20261204-appearance2`
+（740 份）与 `11.21.0_1-20261204-appearance3`（739 份，按 11.21.0_1 客户端数据根逐辆字节校验的版本行；19537 保留
+11.22.0 验证过的行）起随数据集发布。11.22.0 侧 19217 / 20497 保持无文件（其测试集模型经当前导出器重导、与线上模型不同字节，相位行不适用），前端按 fail-closed 禁用对应脉冲；其余 740 辆全覆盖。11.21.0_1 侧全覆盖。appearance1 曾缺失全部 phase.json 导致线上动态涂装静止，appearance2/appearance3 修复。
 
 **候选包（本地）**：
 - 装甲查看器 `release/viewer10-native-motion/datasets/11.22.0`，release
@@ -1908,7 +1701,10 @@ provisions 9，科技树边 0。回归 `tools/test_version_diff.py`（15 例）�
 导为 `research/modules` 的 `turrets[].guns[].stats.maxHealth`，沿用 `DefResolver` 的内联覆盖共享、
 同层重复标签取最后一个。比较器沿用逐炮塔的模块配对，两边均有数值时将差异输出到坦克 `changes[]`，
 路径为 `research.gun:<炮塔>/<炮名>:<等级>.stats.maxHealth`，类别为 `survivability`，供 WotbTools
-参数区和详情显示。单边字段保留在 `schema.stats.maxHealth`；历史版本对需从各自客户端补导两边。
+参数区和详情显示。比较器 0.2.0 也为只有单侧导出的炮管耐久生成 `changes[]`，缺值侧为 `null`，页面显示“未导出”。
+`summary.gunHealth[]` 携带 `id/name/tier/nation/type/turret/gun/old/new/detail`，按等级降序、车名、
+炮名排序。详情路径为 `tanks/<id>.json`。旧摘要中只有 `schema.added/removed["stats.maxHealth"]`
+时，计数无法定位具体坦克。
 仅配对配置的数值变化也会生成坦克条目，重复配置键仍归未解析；概要装甲按 `TankResolver::ArmorData`
 的扁平字段（如 `hull_sides`）读取，沿用 `armor.hull.sides` 等输出路径。回归 18 例。
 
@@ -1945,6 +1741,58 @@ stem、等级、标签和槽位配合各自的物品目录计算可装配集合�
 Pz. IV Ankou SP 仅增加此标签，因此从研发列表移至技术记录。真实版本对为新增 3、变化 16、
 技术记录 496、未解析 0。物品详情为消耗品 4 条、补给 9 条，均为车辆范围更新。
 
+**逐车外观归属（2026-12-04，比较器 0.2.0）**。`summary.itemChanges` 的涂装、挂件和车库行附带
+`item.kind/group/vehicles/icon/description_*` 等可用展示元数据。这些元数据不进入差异判断。
+`affectedVehicles[]` 使用字符串车辆 ID。新增与移除取对应版本已解析的适用车辆集合，适用范围变化
+通过 `vehicles.added/removed` 区分方向。涂装预览及挂件安装位置按逐车键比较，物品级变化关联两个
+版本都适用的车辆。逐车资源随适用范围增减时，前端用物品的适用范围摘要表达，`vehicleScoped`
+可标识缺少共同受影响车辆的资源行。挂件效果的现行判定口径见下文 0.2.1。
+语音与车库沿用发布目录的全局注册口径。`appearanceTanks` 仍为接口消费者提供相关车辆身份。WotbTools
+按车辆 ID 合并炮管、装备、装甲和其他参数，外观按涂装、挂件、车库和语音分组，每个物品只占一行。
+适用车数用于解释物品变化，不为车辆创建变更卡，也不计入坦克变更数。外观更新列表默认折叠。
+既有 `tanks` 和 `modelOnly` 契约保持兼容。
+
+本地使用线上 `standard2 → standard1` 的发布清单验证 `11.22.0 → 11.22.0_1`。每份包校验
+989 个比较元数据文件。坦克区显示 3 辆炮管耐久变更和 1 辆车模变更。涂装、乘员语音及节日车库
+集中显示在外观区。`11.21.0_1 → 11.22.0` 的通用涂装北极漂移适用 593 辆车，页面只显示一条新增记录。
+线上 `11.21.0-20261204-standard1` 缺少外观目录，比较 `11.21.0 → 11.22.0` 时标记缺基线。
+见 [数据存量](data-inventory.md)。
+
+**涂装状态动画（2026-12-04）**。涂装 runtime 的 `presets[tankId].preview.states` 可选，
+把车体和 `customEntities` 上已绑定的动作装入同一 GLB 的多个场景。`preview.file` 绑定文件，
+`preview.states[state].scene` 选择场景，`partial` 表示部分动作无法模拟。比较器使用发布清单
+的 SHA-256 和场景索引，变更字段为 `previewStates`。历史的 `states[state].file` 仍受支持。
+挂件采用同一场景契约，随机外观使用 `variantScenes` 和一致的随机下标。
+[导出契约](tank-camouflage-client-re.md#涂装预设的状态动画) · [数据存量](data-inventory.md)
+
+**比较器 0.2.1**。研究统计若在两版均能解析到同一模块，变更行携带 `moduleKey.turretLocal`
+及可用的 `gunLocal`。WotbTools 对已知同源字段在同一模块配对下按配置导出的 binary32 精度去重。
+Donnola 的装填时间和炮塔生命值各保留一行。逐车卡片默认折叠且等高，装甲比较器随卡片展开使用。
+
+百科参数按字段映射展示，研究数据中的移动和静止隐蔽等数值与其他参数同层。
+俯仰角按炮塔、火炮局部 ID 与同一俯仰边界去重，车体重量对应 `configs[].weight`，
+发动机功率和起火率沿用双方按发动机显示名解析的字段。可直接比较的六向装甲值列在车卡内，
+装甲板明细可在三维对比器下展开。
+
+挂件 `effects` 仅比较两版共同归档的客户端原始 SC2、SCG、动画及粒子精灵资源的清单哈希。
+共享材质依赖、展示 GLB、解析后的场景 JSON、预览状态和单侧导出覆盖属于不同的数据层次。
+缺少双侧来源时该项不判定差异；逐车挂载使用两边均完整的安装位置，客户端目录适用范围仍做集合比较。
+实测 `11.21.0_1 → 11.22.0` 的 26 条效果行来自两份共享材质，修复后效果行归零。
+`11.22.0 → 11.22.0_1` 没有挂件变化。
+
+车库 `index.json` 的可选 `preview` 转为比较项的 `item.icon`，只供展示。
+节日车库缩略图使用发布 GLB 渲染，存入本地 QA 包的 `garage/ny_2027/preview.webp`。
+尺寸 480 × 270，39,894 字节，SHA-256 `6fa6ef1ebc7aa2c1a6f55da767fda6b71a9e758bfa57c117fa6763bfc47b8839`。
+[数据存量](data-inventory.md)
+
+**其他 GLB 共享（2026-12-04）**。地图及车库导出器在同一 GLB 中按语义角色和确切字节
+复用缓冲视图，保持网格、贴图、实例变换和地图变体标签的绑定。车辆导出器的
+`--embed-track-damage` 复用正常车模和断带场景的资源。全量重导应通过 `--pb`
+指定目标数据集的 `data/tanks.pb`。默认场景数据
+`wotbTrackDamageScene` 指向附加场景，`null` 表示客户端没有断带几何。省略该键的旧包仍支持
+`track_damage.glb`。相位验算从 GLB 声明确定导出方式，重新生成的文件须逐字节匹配。
+[存量审计](data-inventory.md)
+
 #### 本地资产伺服
 
 `scripts/serve_asset_pack.mjs` 打开资产成功后才返回 HTTP 200。文件缺失时返回 404，文件权限错误返回 403，其他读取错误返回 500。传输开始后发生读取错误时，中断该响应并继续提供其他资源。
@@ -1958,7 +1806,6 @@ node scripts/serve_asset_pack.mjs 8129 release/asset_pack release/datasets relea
 # WotbTools: ?assets=http://127.0.0.1:8129&view=agent-version-diff
 ```
 
-**发布约束**：`/diffs` 不是 dataset manifest 的一部分，也不进对象库的
 **静态 `/diffs` 发布约束**：`/diffs` 不属于 dataset manifest，也不进对象库的
 release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
 

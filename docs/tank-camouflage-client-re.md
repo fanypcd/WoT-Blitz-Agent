@@ -358,7 +358,31 @@ python tools/export_tank_camouflage.py --all --jobs 8 --out release/camouflage-1
 
 独立涂装目录有 17,533 个文件，共 22,635,107,456 字节。`inventory.json` SHA-256 为 `28be9db9599d4af515050288892672cc0d644071b3a6230ea9d30778c3ab8311`。入口为 `index.json`，逐车数据在 `vehicles/`，静态模型在 `models/<tankId>/<key>/model.glb`。
 
-`python tools/export_tank_camouflage.py --runtime-from release/camouflage-11220 --out release/camouflage-11220-runtime` 从已校验的完整导出生成查看器资产。完整目录的 `source/` 包含约 14.2 GB 的客户端场景、网格、纹理和动画等复现输入，随完整导出留在本地。查看器包的 `index.json` 标记 `profile: "runtime"`，使用原有目录、适用性、外观状态与诊断，逐车遮罩直接引用解码后的 PNG，并列出当前材质槽使用的色彩通道和客户端来源。静态 GLB、共用图案和图标保留原字节。运行时包省去客户端源文件及其引用图。
+`python tools/export_tank_camouflage.py --runtime-from release/camouflage-11220 --out release/camouflage-11220-runtime` 从已校验的完整导出生成查看器资产。完整目录的 `source/` 包含约 14.2 GB 的客户端场景、网格、纹理和动画等复现输入（历史全量导出目录已于 2026-12-04 清理，复现输入可由冻结客户端快照重生成）。查看器包的 `index.json` 标记 `profile: "runtime"`，使用原有目录、适用性、外观状态与诊断，逐车遮罩直接引用解码后的 PNG，并列出当前材质槽使用的色彩通道和客户端来源。静态 GLB、共用图案和图标保留原字节。运行时包省去客户端源文件及其引用图。
+
+### 涂装预设的状态动画
+
+传奇涂装同时读取车辆主场景和预设通过 `customEntities` 实际挂载的场景。两者共用挂件的
+`ActionComponent` 事件解释。预览可用状态由已解析动作声明，带状态的预设有 `garage` 和
+`battle`，并按已绑定事件提供击杀、弹药架殉爆、撞击、自身被击毁、开火、装填、受击、
+履带修复、消耗品和联赛等状态。战斗事件先进入战斗待机，联赛状态直接执行对应事件。
+
+运行时 `presets[tankId].preview.file` 指向唯一的 `model.glb`。可选的 `preview.states`
+把状态名映射到 `{scene, partial}`，其中 `scene` 是 GLB 内从零开始的场景索引。首状态是默认
+场景。导出器直接在共享的表里复用同角色、同字节的缓冲视图以及完全相同的材质、网格和访问器。
+每个场景保留自己的节点、姿态和粒子。`wotbPreviewAnimations` 收录该场景的动画索引。
+GLB 场景数据里的 `wotbAttachmentMotion` 保存逐片段
+起停和重复次数，`wotbAttachmentHideAt` 和 `wotbAttachmentParticleLoop` 记录整组隐藏与粒子循环。
+`model.json` 的 `states` 仍是材质开关诊断，`body` 与 `attachments` 对应首状态，
+`previewStates` 记录逐状态文件和覆盖情况。
+
+同组件内的事件转发按客户端绑定处理。只能由未映射入口触发的运动和粒子沿用原有预览并标为
+`partial`。未解析动作、缺省粒子层、延时材质切换以及挂载部件的独立根隐藏也会在受影响的预览
+标记为 `partial`。未知动作类型（包括 9、13、14、15）仅用于诊断。版本比较通过发布
+manifest 校验各车辆的 GLB SHA-256，结合 `scene` 比较状态绑定。历史包仍可用逐状态 `file`。
+
+样本覆盖 J29（7265）的螺旋桨停止、10113 的开火动作、18801 的一次性炮塔动画、8833 的
+状态粒子差异和 24081 的未映射天线事件。
 
 `scripts/export_asset_pack.py --camouflage-dir <导出目录>` 支持全量构建，也支持 `--refresh-manifest` 向同版未 stamp 的候选包追加 `camouflage/`。打包前核对客户端构建和导出文件清单，重算 manifest 时复核资产包游戏版本。已有涂装的候选包在更换客户端构建时需要重新导出该目录。阿里云发布沿用对象库和 dataset 链接流程。[数据来源与发布](game-data-sources.md#52-资产-originalibaba增量发布流程) · [资产对象库](asset-store.md)
 

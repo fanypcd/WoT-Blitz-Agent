@@ -16,7 +16,9 @@ def read_json(path: Path) -> dict:
 def validate_version(index: dict, version: dict, namespace: str = "camouflage") -> None:
     label = index.get("gameVersion")
     tokens = label.split() if isinstance(label, str) else []
-    source = version.get("new_game_version")
+    # SmartDLC pins belong to the plan provenance. The client version file and
+    # appearance exporters still report the underlying build string.
+    source = version.get("client_build") or version.get("new_game_version")
     expected = source.split() if isinstance(source, str) else []
     release = version.get("game_version")
     if (index.get("schema") != 1 or not isinstance(release, str) or release not in tokens

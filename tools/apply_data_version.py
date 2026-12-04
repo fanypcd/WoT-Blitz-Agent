@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ from tank_image_overrides import apply_covers, load_catalog, matches_dataset
 from data_version_handlers import (CoreHandler, MapsHandler, ResearchHandler,
                                    VehicleAssetsHandler, Context)
 from plan_data_version import NON_DATA_PLANES
+from export_ui_elements import client_version
 HANDLERS = (ResearchHandler(), VehicleAssetsHandler(), CoreHandler(), MapsHandler())
 
 
@@ -85,6 +87,8 @@ def main() -> None:
                     help="逗号分隔的 handler（research,vehicle-assets,core,maps）")
     ap.add_argument("--keep-work", action="store_true", help="保留 .work staging 供排障")
     args = ap.parse_args()
+    # A planned Data tree already includes its pinned DLC. Ignore the live login's packs.
+    os.environ["WOTB_CLIENT_SNAPSHOT"] = "1"
 
     base = pathlib.Path(args.base_pack).resolve()
     out = pathlib.Path(args.out_pack).resolve()
@@ -218,6 +222,9 @@ def main() -> None:
         },
         "inputs": plan.get("pins") or {},
     })
+    build = client_version(ctx.game_data)
+    if build:
+        dv["client_build"] = build
     P.overlay_bytes(out, "data/data_version.json",
                     (json.dumps(dv, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
     meta_dir = out.with_name(out.name + ".manifest-data")

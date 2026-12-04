@@ -59,6 +59,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
 from pack_incremental import overlay_bytes
 from camouflage_pack import export_files as camouflage_files, install_tree, inventory_files, validate_version
+from check_asset_coverage import authored_track_absences, require_coverage
+from export_tank_glb import read_tank_table
 from tank_image_overrides import apply_covers, load_catalog, matches_dataset
 
 GROUND_LAYERS = ["cm", "lm", "tile0", "tile1", "mask0", "mask1", "hmap0", "hmap1"]
@@ -244,6 +246,16 @@ def main() -> None:
     cache_maps = data / "cache" / "maps"
     terrain_cache = data / "cache" / "terrain"
     out = args.out
+    models_dir = data / "cache" / "models"
+    ui_dir = data / "cache" / "ui"
+    try:
+        require_coverage(models_dir, ui_dir, authored_track_absences(models_dir / "_export_status.json"))
+        roster = {str(tank) for tank in read_tank_table(data / "tanks.pb")}
+        models = {file.parent.name for file in models_dir.glob("*/model.glb")}
+        if roster != models:
+            raise ValueError(f"model.glb missing={sorted(roster - models)} unexpected={sorted(models - roster)}")
+    except (OSError, ValueError) as error:
+        ap.error(f"{error}. 由同版客户端重跑 export_tank_glb.py 和 export_ui_elements.py --all")
     # sound/wpn（炮声）由 tools/export_gun_sounds.py 直接产出在包内，不在打包器重建面内；
     # 重建会 wipe 整个 out——先挪到包目录外暂存，重建后原位放回并登记进 manifest。
     # 2026-11-19 炮声补发后 sound/wpn 属于 manifest 内容（未登记文件在 asset_release
@@ -273,11 +285,12 @@ def main() -> None:
 
     # ---- 坦克 GLB（data/cache/models/{id}/，四级回退的最终答案已落盘） ----
     glb_n = 0
-    models_dir = data / "cache" / "models"
     if models_dir.is_dir():
         for f in sorted(models_dir.rglob("*.glb")):
             if cp(f, f"glb/{f.parent.name}/{f.name}"):
                 glb_n += 1
+        for f in sorted(models_dir.glob("*/phase.json")):
+            cp(f, f"glb/{f.parent.name}/phase.json")
 
     # ---- 坦克封面 ----
     img_n = 0
@@ -331,7 +344,6 @@ def main() -> None:
     # 客户端资源名即路径（`ui/flags/flag_text_usa.webp` 等），语义绑定来自客户端 UI yaml
     # （docs/game-data-sources.md §2.9）。缺目录/空组即拒绝打包——静默发布“没有旗帜”的包
     # 会让消费方在运行期 404 且难以定位；重跑 `tools/export_ui_elements.py --all` 即可。
-    ui_dir = data / "cache" / "ui"
     ui_n = 0
     if not ui_dir.is_dir():
         ap.error("缺少 data/cache/ui —— 先运行 `python tools/export_ui_elements.py --all`")

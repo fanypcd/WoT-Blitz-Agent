@@ -109,12 +109,15 @@ def pb_dir_wiring(tmp: pathlib.Path) -> None:
     base = tmp / "pack_pb"
     (base / "data").mkdir(parents=True)
     (base / "data/data_version.json").write_text("{}", encoding="utf-8")
-    (base / "data/tanks.pb").write_bytes(b"BASE738")
+    base_tanks = bytes.fromhex("0a0408011200")  # map entry: tank ID 1 and empty Tank message
+    target_tanks = base_tanks + bytes.fromhex("0a0608f1c4011200")  # adds tank ID 25201
+    (base / "data/tanks.pb").write_bytes(base_tanks)
     (base / "data/models.pb").write_bytes(b"BASEMODELS")
+    (base / "data/tankMechanics.json").write_text('{"schema": 1}', encoding="utf-8")
     (base / "data/tank_cache.json").write_text("{}", encoding="utf-8")
     pb_dir = tmp / "pb739"
     pb_dir.mkdir()
-    (pb_dir / "tanks.pb").write_bytes(b"PB739")
+    (pb_dir / "tanks.pb").write_bytes(target_tanks)
     (pb_dir / "models.pb").write_bytes(b"MODELS739")
     out = tmp / "out_pb"
 
@@ -135,10 +138,11 @@ def pb_dir_wiring(tmp: pathlib.Path) -> None:
     work = tmp / "work_seed"
     work.mkdir()
     P.reverse_pack_to_data(base, work)
+    assert json.loads((work / "data/tank_mechanics.json").read_bytes()) == {"schema": 1}
     seed_pb_dir(pb_dir, work / "data")
-    assert (work / "data/tanks.pb").read_bytes() == b"PB739"
+    assert (work / "data/tanks.pb").read_bytes() == target_tanks
     assert (work / "data/models.pb").read_bytes() == b"MODELS739"
-    assert (base / "data/tanks.pb").read_bytes() == b"BASE738", "base pack must not be written"
+    assert (base / "data/tanks.pb").read_bytes() == base_tanks, "base pack must not be written"
     # 缺文件 fail-closed。
     bad = tmp / "pb_bad"
     bad.mkdir()

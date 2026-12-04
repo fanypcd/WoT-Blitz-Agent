@@ -20,7 +20,8 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
-from attachment_preview_actions import PREVIEW_EVENTS, apply_attachment_preview, attachment_actions
+from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
+                                        preview_events)
 from export_tank_camouflage import (
     appearance_for, appearance_locales, appearance_text, declared_path, decoded, eligible,
     load_catalog, order_picker_items, scene_at, visit, write_json,
@@ -171,7 +172,9 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                            if key in ("garage", "battle") or events.intersection(group))
     base_scene = scene
     variants = []
+    scenes = []
     available_states = []
+    glb = Glb(share_payloads=True)
     textures = TexStore(source.parent, 0)
     for state in states:
         action_partial = False
@@ -184,12 +187,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             scene = deepcopy(base_scene)
             actions, pending = attachment_actions(scene)
             if actions:
-                events = PREVIEW_EVENTS.get(state, ())
-                if state not in (None, "garage", "battle") and state not in (
-                        "no-league", "bronze", "silver", "gold", "platinum", "diamond"):
-                    events = ("TankAliveInBattle", *events)
-                if state in ("garage", "battle") and any(a.event == "VehicleHasNoLeague" for a in actions):
-                    events = ("VehicleHasNoLeague", *events)
+                events = preview_events(state, actions)
                 effect_starts, action_partial = apply_attachment_preview(
                     scene, actions, events, motion_starts=motion_starts, root_hide_times=root_hide_times,
                     particle_loop_times=particle_loop_times, switch_timelines=switch_timelines)
@@ -200,9 +198,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                         action_partial |= any("ParticleEffectComponent" in c for _, c, _ in visit(entity))
             elif initial := attachment_default_switch(scene):
                 initial[0]["ssc.activeState"] = initial[1]
-        suffix = "" if state is None else f"-state-{state}"
-        rel = f"parts/{part_id}{suffix}.glb"
-        glb = Glb()
+        first_node = len(glb.nodes)
+        first_animation = len(glb.animations)
         if switch is not None:
             switch["ssc.activeState"] = state
         roots, stats = [], {}
@@ -227,7 +224,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                 records.append({**record, "schedule": schedule,
                                 "showDuringMotion": path == EMO_BOX and record["entity"] != "Box_base"})
             motion_data = {**stats, "attachmentSkins": records}
-        extras = (add_holiday_magic_motion(glb, scene, source) if holiday
+        extras = (add_holiday_magic_motion(glb, scene, source, first_node=first_node) if holiday
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
@@ -262,17 +259,20 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         if stripes:
             extras = {**(extras or {}), "attachmentStripes": stripes}
         partial = action_partial or any(count for key, count in particle_stats.items() if not key.startswith("rendered"))
-        variants.append((rel, glb.finish(roots, "wotb attachment inspection", scene_extras=extras), partial))
+        variants.append({"scene": len(scenes), "partial": partial})
+        scenes.append(glb.preview_scene(roots, extras, first_animation) if len(states) > 1
+                      else {**({"nodes": roots} if roots else {}), **({"extras": extras} if extras else {})})
         available_states.append(state)
-    for rel, payload, _ in variants:
-        (out / rel).write_bytes(payload)
-    asset = {"source": path, "file": variants[0][0]}
+    if not scenes:
+        raise ValueError("No available attachment preview")
+    rel = f"parts/{part_id}.glb"
+    (out / rel).write_bytes(glb.finish([], "wotb attachment inspection", preview_scenes=scenes))
+    asset = {"source": path, "file": rel}
     if path == TESLA or (direct and states[0] is not None):
-        asset["states"] = {state: {"file": rel, "partial": partial}
-                           for state, (rel, _, partial) in zip(available_states, variants, strict=True)}
+        asset["states"] = dict(zip(available_states, variants, strict=True))
     elif len(variants) > 1:
-        asset["variants"] = [rel for rel, _, _ in variants]
-    if (variants[0][2] if "states" in asset else any(partial for _, _, partial in variants)):
+        asset["variantScenes"] = [row["scene"] for row in variants]
+    if (variants[0]["partial"] if "states" in asset else any(row["partial"] for row in variants)):
         asset["partial"] = True
     return asset
 
