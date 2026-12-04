@@ -62,8 +62,11 @@ def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
     action = {"start": {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "*** Self ***",
                         "act.delay": 0, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
                         "act.stopWhenEmpty": False}}
-    emitter = {"layers": [{"spritePath": "fixed", "activeLODS": [True] * 4},
-                          {"spritePath": "rate", "activeLODS": [True] * 4}]}
+    emitter = {"layers": [{"spritePath": "fixed", "activeLODS": [True] * 4, "softParticles": True},
+                          {"spritePath": "rate", "activeLODS": [True] * 4,
+                           "softParticles": True, "depthDifferenceSlope": 4},
+                          {"spritePath": "invalid", "activeLODS": [True] * 4,
+                           "softParticles": True, "depthDifferenceSlope": 0}]}
     effect = {"pe.effectDuration": 2, "pe.repeatsCount": 0xFFFFFFFF, "pe.startFromTime": 0,
               "pe.emitters": [instance]}
     lod = {"lc.loddist": {f"distance{i}": i for i in range(4)}}
@@ -84,13 +87,91 @@ def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
     with patch("export_map_ambient_sprites._emitter", return_value=emitter), \
          patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
          patch("export_map_ambient_sprites._fixed_sprite",
-               side_effect=lambda layer, _: {"fps": 0} if layer["spritePath"] == "fixed" else None), \
+               side_effect=lambda layer, _, *, allow_soft: {"fps": 0}
+               if allow_soft and layer["spritePath"] == "fixed" else None), \
          patch("export_map_ambient_sprites._particle_sprite", return_value={}):
         entries = export_scene_ambient_sprites(None, {}, entities, dict.get, lambda _: transform, glb,
                                                variant_label=lambda entity: entity.get("variant"))
     assert [(row.get("mdVariant"), row.get("particles", False)) for row in entries] == [
         ("A", False), ("A", True), ("B", False), ("B", True), (None, False), (None, True),
     ]
+    assert [row["softDepthSlope"] for row in entries] == [2.0, 4.0] * 3
+
+
+def test_battle_start_requires_unambiguous_control_in_first_epoch():
+    from export_map_ambient_sprites import _first_battle_particle_start
+
+    start = {"act.event": 2, "act.type": 1, "act.userEventId": "onBattleStart",
+             "act.stateActivated": -1}
+    restart = {**start, "act.userEventId": "onBattleRestart"}
+    stop = {**start, "act.type": 4, "act.userEventId": "stop_motion"}
+    restart_stop = {**restart, "act.type": 4}
+    assert _first_battle_particle_start([start, restart], set(), "smoke") is start
+    assert _first_battle_particle_start([start, restart_stop], set(), "smoke") is start
+    assert _first_battle_particle_start([restart], set(), "smoke") is None
+    assert _first_battle_particle_start([start, stop], set(), "smoke") is None
+    assert _first_battle_particle_start([start], {"smoke"}, "smoke") is None
+    assert _first_battle_particle_start([{**start, "act.stateActivated": 1}], set(), "smoke") is None
+
+
+def test_fixed_sprite_keeps_linear_alpha_color_keys_and_rotates_spawn_offset():
+    from math import sqrt
+    from export_map_ambient_sprites import _linear_sprite_curves, _rotate_offset
+
+    line = {"alphaOverLife": [2, [[1, 1, 0], [1, 0.5, 1]]],
+            "colorOverLife": [2, [[1, 1, 0], [1, 0, 1]],
+                              [[1, 0.8, 0.5]], [[1, 0.2, 0.5]], [[1, 0, 0]]]}
+    assert _linear_sprite_curves(line) == {
+        "alpha": [[0, 1], [1, 0.5]], "color": [1, 1, 1], "nativeLife": True,
+        "colorRamp": [[0, 1, 0.8, 0.2], [0.5, 0.5, 0.8, 0.2], [1, 0, 0.8, 0.2]],
+    }
+    line["alphaOverLife"] = [2, [[2, 1, 0, 0, 0]]]
+    assert _linear_sprite_curves(line) is None
+    assert _rotate_offset([2, 0, 3], [0, 0, sqrt(0.5), sqrt(0.5)]) == [0, 2, 3]
+
+
+def test_one_shot_rate_preserves_birth_window_and_long_billboard_axes():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [1, 1, 1], "life": 1, "number": 30, "startTime": 0.25, "endTime": 0.75,
+             "particleOrientation": 1, "blending": 1, "forces": [], "inheritPosition": False,
+             "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": 0.4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1.0)
+    assert rate and entry["mapSingleCycle"] is True
+    assert entry["birthWindow"] == [0.25, 0.75]
+    assert entry["stretchVelocity"] == [1, 0.4]
+    assert "repeatCount" not in entry
+    assert _battle_one_shot_layer({**layer, "isLooped": True}, emitter, 1.0) == (None, False)
+
+
+def test_fragment_and_direct_starts_preserve_native_clear_then_restart_order():
+    from export_map_ambient_sprites import _append_scheduled, _battle_burst_starts
+
+    def start(event, target, delay, name=""):
+        return {"act.type": 1, "act.event": event, "act.userEventId": name,
+                "act.entityName": target, "act.delay": delay, "act.delayVariation": 0,
+                "act.stopAfterNRepeats": 1, "act.stopWhenEmpty": False, "act.stateActivated": -1}
+
+    burst = {"name": "burst", "actions": {"start": start(2, "*** Self ***", 12.25, "onBattleStart")}}
+    aircraft = {"name": "aircraft", "#hierarchy": [burst],
+                "actions": {"finish": start(3, "burst", 0)}}
+    def component(entity, name):
+        return entity.get("actions") if name == "ActionComponent" else None
+
+    entities = [("aircraft", aircraft), ("burst", burst)]
+    starts = _battle_burst_starts(entities, component, {"aircraft": 12.125})
+    assert starts == {id(burst): [12.125, 12.25]}
+    output = []
+    _append_scheduled(output, {"startEvent": "battleStart"}, starts[id(burst)])
+    assert output == [
+        {"startEvent": "battleStart", "offset": 12.125, "stopAt": 12.25},
+        {"startEvent": "battleStart", "offset": 12.25},
+    ]
+    assert _battle_burst_starts(entities, component, {}) == {}
+    burst["actions"]["unknown"] = start(2, "*** Self ***", 0, "engine-script")
+    assert _battle_burst_starts(entities, component, {"aircraft": 12.125}) == {}
 
 
 if __name__ == "__main__":

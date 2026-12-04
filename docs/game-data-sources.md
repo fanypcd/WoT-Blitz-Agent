@@ -1,5 +1,21 @@
 # 游戏数据来源与 BlitzKit 依赖评估
 
+## 地图动作、事件和动态雾
+
+数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`。诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位。重复数 0 表示循环。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态。地图预览用打开场景的时刻模拟开战。回放开战事件以实际记录的 period 3 为准。
+
+诺曼底坠机的有限动作由 `onBattleStart` 启动。Steam 客户端在 `0xb907c7` 将 `act.event=3` 注册为 Motion Fragment Finish。动作类型 9 在 `0xb7bcbe` 读取执行记录中的状态参数，状态切换器在 `0xdc8cb0` 检查并排队切换。当前覆盖的场景在 `act.stateActivated` 和 `act.switchIndex` 中声明同一个目标，字段含义有歧义的状态记录继续保守处理。源动画约 9.700 秒，播放速率 0.8，约开战 12.125 秒切到作者声明的四件残骸网格，保留其贴图、光照图与 UV。 `mapVisibility` 通过 `node, at, before, after` 记录开战相对时间和两侧状态。地面扬尘和碎屑六层在第 11.6 秒启动。空爆三层在两个目标上的动作片段结束和第 12.25 秒各触发一次，导出 12 条时间轴记录。DAVA 启动动作先执行 `Stop(true)` 再执行 `Start()`，更早一组由 `stopAt` 在重触发时切断。两层地面火光在第 13 秒启动。这些记录均包含 `startEvent: "battleStart"`。回放的起始状态始终可从时间轴重新求出。重开事件与缺少开战记录的回放没有可靠的触发时基。
+
+荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 和 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 delay 线性推进。导出 `dynamicFog`，累加得到每个绝对键时间。消费端核对 `VERTEX_FOG`、`FOG_LINEAR` 以及逐图颜色和限制，采用 `vp-fog-math.slh` 中的视空间欧氏距离和雾上限。未到开战时沿用地图静态雾参数。当前支持地形、常规布景、光照图、树、草和地图粒子。荒原无水体材质，半空间和大气分支暂不接入。
+
+荷兰八层固定发光的线性透明度和颜色键保留在 glTF，主相机使用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。贴图和软深度仍各自走原源字段。 `ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移，再应用保持长度的变换。现对同类发射器都按该顺序处理，影响梅德韦德科沃的十层和荷兰发光位置。
+
+诺曼底和矿山的已覆盖一次性速率粒子保留 `birthWindow`。正常停止发射后，已经出生的粒子继续走完各自寿命。回放没有保存客户端全局粒子随机状态，有限窗按可重放的 60 Hz 发射步骤取样。地面扬尘保留原生枢轴和不受外力的速度拉伸，碎屑重力读取 `ovr_prt` 归一化寿命键。矿山另外导出 19 个开战速率或固定精灵层。
+
+荷兰五个已覆盖网格流图层使用 `ambientMeshParticles`。保留 SCG 网格、原图集矩形、流速、带符号的流图偏移和原 Clamp 采样器。每层按发射窗口、最大寿命和发射率的关系确定所需网格槽，独立计算出生和透明度。候选文件与哈希见 [本地地图候选](data-inventory.md#本地地图候选)。
+
+其余开战粒子仍受具体格式和时序限制。诺曼底空爆的湍流火星及嵌套发射器，矿山的一部分带外力炮击层，以及荷兰和工厂的其他循环网格、混合材质与条带需要相应模拟。荷兰飞艇的多关节轨道和独立状态事件还未进入数据包。大气雾和半空间雾仍待接入。 [候选文件与校验](data-inventory.md)
+
 ## 百变魔术箱
 
 11.22.0 客户端 `EmoBox.sc2` 保留六段 DVAF 动画，其中一段负责盒盖。其余五段由 `ActionComponent` 选择。开战弹出手掌，命中弹出拳套，未击穿或跳弹弹出鸭子，受击弹出旗子，击毁、弹药架击毁或撞毁弹出皇冠。车库按 0.05、3、6 秒先后弹出手掌、鸭子、皇冠，每段时长约 2.517 秒。
@@ -1538,9 +1554,7 @@ App 侧消费（WotbTools `frontend/src/data/map2dOverlay.js`）与"包内兜底
   但几何在 scg（三角形带竖带，顶点对高差 = `mbc.visualHeight`）+ 组件带全部视觉字段 ⇒
   合并进主 GLB 的 `MapBorder` 网格 + `extras.mapBorder`（颜色/可见 z 区间/边缘淡出/z 偏移/
   距离淡出逐字段照抄）。
-- **粒子 FX = 结构性非目标（实测）**：36 图粒子实体逐祖先链检查，**100% 挂在带
-  `ActionComponent` 的祖先下**（触树落叶/击毁扬尘/爆炸）——客户端场景里不存在常驻粒子，
-  静态导出无对象可导；战斗特效属运行时系统（WotbTools battleFx），不在本仓数据面。
+- **地图粒子 FX**：动作声明区分进场启动、开战启动及其余运行时事件。按源图层与发射器结构导出已支持的子集。 [地图动作、事件和动态雾](#地图动作事件和动态雾)
 
 
 消费端（WotbTools）接线项见 [index.md](index.md) 2026-11-17 条目与
@@ -1625,14 +1639,12 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   位移 `dir×(100/60)×windAge²/2`；多条风叠加。只支持 `turbulenceLine=0`、
   `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风（湍流/噪声风仍 fail-closed）。
 - **与客户端的已知差异**（交付记录）：客户端用实时帧步与全局 RNG；运行时改为按粒子索引
-  的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动不单独建模；
-  `isLong`/`scaleVelocityFactor` 的拉伸四边形按摄像机朝向 billboard 渲染；
-  `softParticles` 的深度柔化未实现（alpha 混合边界可能比客户端硬）。
+  的稳定哈希与固定步长，暂停和回拖时可复算。连续发射的 `numberVariation` 采用逐秒窗口的稳定取样。
+  `isLong`/`scaleVelocityFactor` 的拉伸四边形目前按相机朝向绘制。软粒子在主相机画面使用源深度坡度。
 - **时钟接线**：回放/查看器用回放时钟写 `uTime`；地图预览没有回放时钟，`renderLoop.ts`
   的 mapMode 分支把**全部时间驱动材质**（水面、天空、地表流动、火焰与烟雾）统一按累积
-  挂钟推进，预览动画与回放一致；渲染内核不再做空闲跳帧（始终逐帧渲染、FPS 读数连续），水面滚动
-  与火焰烟雾不会冻结；地图预览页同时不再要求登录。
-- 当前 Normandy 命中 **28 层 `ambientParticles` + 10 个固定 `ambientSprites`**：三座
+  挂钟推进，有动画的地图预览持续渲染，空闲的暂停回放按需重画。地图预览保留匿名访问。
+- Normandy 的进场层为 **28 层 `ambientParticles` + 10 个固定 `ambientSprites`**：三座
   FireHouse 的 `smoke1`、烟囱 `smoke`（colorOverLife 渐变 + 30FPS 帧动画）、掩体的
   长寿命 smoke / fire / glow、燃烧坦克的 fire / smoke / sparks（双风场 +
   velocityOverLife）。导出写 `scenes[0].extras.ambientParticles`，固定火焰继续写

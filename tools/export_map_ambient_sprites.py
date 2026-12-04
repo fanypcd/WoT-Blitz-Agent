@@ -13,7 +13,9 @@ from wotb_sc2 import decode_bytes, decode_dvpl
 
 # DAVA ActionComponent::{eEvent,eType} and ParticleLayer::eParticleOrientation.
 SCENE_ADDED = 1
+USER_EVENT = 2
 PARTICLE_START = 1
+PARTICLE_STOP = 4
 ORIENTATION = {1: "camera", 2: "x", 4: "y", 8: "z"}
 BLENDING = {1: "alpha", 3: "additive"}
 # Shipped blending.slh. Keep the original map subset as its own contract.
@@ -233,6 +235,16 @@ def _quat_mul(a, b):
             aw * by - ax * bz + ay * bw + az * bx,
             aw * bz + ax * by - ay * bx + az * bw,
             aw * bw - ax * bx - ay * by - az * bz]
+
+
+def _rotate_offset(offset, quat):
+    x, y, z, w = quat
+    length_squared = sum(value * value for value in quat)
+    if length_squared == 0:
+        raise ValueError("Invalid zero-length emitter rotation")
+    conjugate = [-x, -y, -z, w]
+    rotated = _quat_mul(_quat_mul(quat, [*offset, 0]), conjugate)
+    return [value / length_squared for value in rotated[:3]]
 
 
 def _emission_quat(vector):
@@ -528,6 +540,41 @@ def _particle_sprite(layer, emitter, *, allow_inherit=False, allow_spin_curve=Fa
     return result
 
 
+def _soft_depth_slope(layer: dict) -> float | None:
+    if layer.get("softParticles") is not True:
+        return None
+    slope = layer.get("depthDifferenceSlope", 2.0)
+    if not _finite(slope) or slope <= 0:
+        raise ValueError("Invalid soft-particle depthDifferenceSlope")
+    return float(slope)
+
+
+def _linear_sprite_curves(layer):
+    alpha_line = layer.get("alphaOverLife")
+    color_line = layer.get("colorOverLife")
+    if not (isinstance(alpha_line, list) and len(alpha_line) == 2 and alpha_line[0] == 2
+            and isinstance(color_line, list) and len(color_line) == 5 and color_line[0] == 2):
+        return None
+    # Encoding 1 stores linear keys. Other encodings need their own evaluator.
+    if not all(isinstance(keys, list) and keys and all(
+        isinstance(key, list) and len(key) == 3 and key[0] == 1 for key in keys
+    ) for keys in [alpha_line[1], *color_line[1:]]):
+        return None
+    alpha = _curve(alpha_line)
+    color = _color_curves(color_line)
+    if alpha is None or color is None or len(alpha) > 16:
+        return None
+    if any(not 0 <= time <= 1 or not 0 <= value <= 1 for time, value in alpha):
+        return None
+    if any(not 0 <= time <= 1 for curve in color for time, _ in curve):
+        return None
+    times = sorted({time for curve in color for time, _ in curve})
+    color_ramp = [[time, *(_velocity_at([2, keys], time) for keys in color_line[1:4])]
+                  for time in times]
+    # The author's alpha-over-life replaces the packed color alpha.
+    return {"alpha": alpha, "colorRamp": color_ramp, "color": [1, 1, 1], "nativeLife": True}
+
+
 def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
                   blend_map=None, orientation_camera=False, allow_soft=False):
     types = ("particles", "mesh") if allow_mesh else ("particles",)
@@ -566,11 +613,14 @@ def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
     active = layer.get("activeLODS")
     alpha = layer.get("alphaOverLife", 1)
     packed = layer.get("colorOverLife", 0xFFFFFFFF)
+    curved = _linear_sprite_curves(layer) if isinstance(alpha, list) else None
+    scalar = (_finite(alpha) and 0 <= alpha <= 1
+              and isinstance(packed, int) and 0 <= packed <= 0xFFFFFFFF)
     if not (len(size) == len(pivot) == 3 and all(_finite(v) for v in (*size, *pivot))
             and min(size[:2]) > 0 and orient in ORIENTATION and blend in blend_table
-            and all(_finite(v) for v in (life, start, end, fps, alpha))
-            and life > 0 and 0 <= start < end and fps >= 0 and 0 <= alpha <= 1
-            and isinstance(packed, int) and 0 <= packed <= 0xFFFFFFFF
+            and all(_finite(v) for v in (life, start, end, fps))
+            and life > 0 and 0 <= start < end and fps >= 0
+            and (scalar or curved is not None)
             and isinstance(active, list) and len(active) == 4 and all(type(v) is bool for v in active)):
         return None
     return {
@@ -578,13 +628,174 @@ def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
         "blend": blend_table[blend], "life": life, "start": start, "end": end, "fps": fps,
         "loopFrames": bool(layer.get("loopSpriteAnimation")),
         "blendFrames": bool(layer.get("enableFrameBlend")),
-        "color": [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)],
-        "alpha": alpha * ((packed & 255) / 255),
+        **(curved if curved is not None else {
+            "color": [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)],
+            "alpha": alpha * ((packed & 255) / 255),
+        }),
     }
+
+
+def _is_battle_start(action):
+    return action.get("act.event") == USER_EVENT and action.get("act.userEventId") == "onBattleStart"
+
+
+def _first_battle_particle_start(actions, external_targets, name):
+    """Use one deterministic, uninterrupted start in the first battle epoch."""
+    if name in external_targets:
+        return None
+    controls = [action for action in actions if action.get("act.type") in (PARTICLE_START, PARTICLE_STOP)]
+    starts = [action for action in controls if _is_battle_start(action)
+              and action.get("act.type") == PARTICLE_START
+              and action.get("act.stateActivated") == -1]
+    if len(starts) != 1:
+        return None
+    for action in controls:
+        if action is starts[0]:
+            continue
+        if not (action.get("act.event") == USER_EVENT
+                and action.get("act.userEventId") == "onBattleRestart"):
+            return None
+    return starts[0]
+
+
+def _particle_gravity(layer):
+    forces = [force for force in layer.get("forces") or () if force.get("forceIsActive") is not False]
+    if len(forces) != 1:
+        return None
+    force = forces[0]
+    line = force.get("dragForceLine")
+    if (force.get("forceType") != "grav" or force.get("worldAlign") is not True
+            or force.get("isGlobal") is not False or force.get("dragForceInfinityRange") is not True
+            or force.get("killParticles") or force.get("dragForceTimingType") != "ovr_prt"
+            or not isinstance(line, list) or len(line) != 4 or line[0] != 2
+            or not isinstance(line[1], list) or not all(isinstance(key, list) and len(key) == 3
+                                                        and key[0] == 1 for key in line[1])):
+        return None
+    keys = _curve_keys(line[1])
+    life = layer.get("life")
+    variation = layer.get("lifeVariation") or 0
+    if (not keys or len(keys) > 8 or keys[-1][0] > 1
+            or not _finite(life) or not _finite(variation) or life + variation > 6):
+        return None
+    return keys
+
+
+def _battle_one_shot_layer(layer, emitter, duration):
+    # Import only on the map path. Attachment normalization imports the core
+    # particle decoder above and also owns the fully decoded curve/force types.
+    from export_attachment_particles import (
+        _alpha_segments, _fuse_blend_edges, _rate_sprite_layer, _sprite_entry,
+    )
+
+    start, end = layer.get("startTime"), layer.get("endTime")
+    if not (_finite(start) and _finite(end) and 0 <= start < end <= duration):
+        return None, False
+    if layer.get("isLooped"):
+        return None, False
+    try:
+        fuse_edges = _fuse_blend_edges(layer)
+    except ValueError:
+        return None, False
+    if layer.get("isSingle") is True:
+        if layer.get("isLong") or any(layer.get(key) not in (None, [0, 0, 0], (0, 0, 0))
+                                      for key in ("angleVariation3d", "spin3d", "spinVariation3d")):
+            return None, False
+        fixed = _sprite_entry(layer, emitter, [0, 0, 0], None, 0, [], duration, 0, native_life=True)
+        if fixed is None or fixed.get("randomFrameOnStart"):
+            return None, False
+        fixed.pop("position")
+        fixed.pop("texture")
+        fixed.pop("frames")
+        fixed["playOnce"] = True
+        if fuse_edges is not None:
+            fixed["fuseBlendEdges"] = fuse_edges
+        return fixed, False
+    alpha_segments = _alpha_segments(layer.get("alphaOverLife"))
+    rate = _rate_sprite_layer(layer)
+    pivot = layer.get("pivotPoint3d") or [0, 0, 0]
+    if (not isinstance(pivot, (list, tuple)) or len(pivot) != 3
+            or not all(_finite(value) for value in pivot) or pivot[2] != 0):
+        return None, False
+    rate["pivotPoint3d"] = [0, 0, 0]
+    gravity = _particle_gravity(layer)
+    if gravity is not None:
+        rate["forces"] = []
+    if alpha_segments is not None:
+        rate["alphaOverLife"] = None
+    sprite = _particle_sprite(rate, emitter, allow_inherit=True, allow_spin_curve=True,
+                             blend_map=ATTACHMENT_BLENDING, allow_client_shockwave=True,
+                             attachment_curves=True)
+    if sprite is None:
+        return None, False
+    if alpha_segments is not None:
+        sprite["alphaSegments"] = alpha_segments
+    if any(pivot[:2]):
+        sprite["pivot"] = pivot[:2]
+    if gravity is not None:
+        sprite["particleGravity"] = gravity
+    if layer.get("particleOrientation") != 1:
+        sprite["orientation"] = layer["particleOrientation"]
+    for source, output in (("_constantForces", "constantForces"), ("_simpleForce", "simpleForce"),
+                           ("_fresnel", "fresnel"), ("_sizeXSegments", "sizeXSegments"),
+                           ("_sizeYSegments", "sizeYSegments"), ("_spinSegments", "spinSegments")):
+        if source in rate:
+            sprite[output] = rate[source]
+    if layer.get("isLong"):
+        stretch = [layer.get("scaleVelocityBase"), layer.get("scaleVelocityFactor")]
+        if (not all(_finite(value) for value in stretch) or sprite.get("winds")
+                or sprite.get("simpleForce") or sprite.get("constantForces") or gravity or sprite.get("fresnel")
+                or layer.get("particleOrientation") != 1):
+            return None, False
+        sprite["stretchVelocity"] = stretch
+    if fuse_edges is not None:
+        sprite["fuseBlendEdges"] = fuse_edges
+    sprite.update(mapSingleCycle=True, birthWindow=[start, end])
+    return sprite, True
+
+
+def _battle_burst_starts(entities, component, fragment_times):
+    from attachment_preview_actions import _resolve_targets
+
+    starts = {}
+    blocked = set()
+    for path, entity in entities:
+        for action in (component(entity, "ActionComponent") or {}).values():
+            if not isinstance(action, dict) or action.get("act.type") not in (PARTICLE_START, PARTICLE_STOP):
+                continue
+            target = action.get("act.entityName")
+            if not isinstance(target, str):
+                continue
+            matches = _resolve_targets(entity, target)
+            if not matches and target == entity.get("name"):
+                matches = [entity]
+            if action.get("act.event") == USER_EVENT and action.get("act.userEventId") == "onBattleRestart":
+                continue
+            event_time = 0.0 if _is_battle_start(action) else (
+                fragment_times.get(path) if action.get("act.event") == 3 else None
+            )
+            delay = action.get("act.delay")
+            if (len(matches) != 1 or event_time is None or not _finite(delay) or delay < 0
+                    or action.get("act.type") != PARTICLE_START or action.get("act.delayVariation") != 0
+                    or action.get("act.stopAfterNRepeats") != 1 or action.get("act.stopWhenEmpty") is not False
+                    or action.get("act.stateActivated") != -1):
+                blocked.update(id(match) for match in matches)
+                continue
+            starts.setdefault(id(matches[0]), set()).add(event_time + delay)
+    return {target: sorted(times) for target, times in starts.items() if target not in blocked}
+
+
+def _append_scheduled(sprites, layer, delays):
+    for index, delay in enumerate(delays):
+        entry = {**layer, "offset": delay}
+        if index + 1 < len(delays):
+            # The native start action calls Stop(true) before restarting.
+            entry["stopAt"] = delays[index + 1]
+        sprites.append(entry)
 
 
 def export_scene_ambient_sprites(
     game_data, scene, entities, component_by_type, world_transform, glb, *, variant_label,
+    fragment_times=None, mesh_particles=None,
 ):
     """Emit supported scene-start particle layers with their inherited map variant."""
     emitters = {}
@@ -595,30 +806,52 @@ def export_scene_ambient_sprites(
                 emitters[int.from_bytes(raw, "little")] = node
     atlases = {}
     sprites = []
+    entities = list(entities)
+    burst_starts = _battle_burst_starts(entities, component_by_type, fragment_times or {})
+    external_targets = set()
+    for _, owner in entities:
+        for item in (component_by_type(owner, "ActionComponent") or {}).values():
+            if (isinstance(item, dict) and item.get("act.type") in (PARTICLE_START, PARTICLE_STOP)
+                    and isinstance(target := item.get("act.entityName"), str)
+                    and target not in ("*** Self ***", owner.get("name"))):
+                # Fail closed if another entity may control this target. DAVA
+                # action references use names or an explicit -> path.
+                external_targets.add(target.rsplit("->", 1)[-1])
     variants = {}
     for path, entity in entities:
         parent = path.rpartition(".#hierarchy[")[0]
         variant = variant_label(entity) or variants.get(parent)
         if variant is not None:
             variants[path] = variant
-        action = component_by_type(entity, "ActionComponent")
+        action = component_by_type(entity, "ActionComponent") or {}
         effect = component_by_type(entity, "ParticleEffectComponent")
         lod = component_by_type(entity, "LodComponent")
-        if not action or not effect or not lod or entity.get("visibility", 0) & 3:
+        if not effect or not lod or entity.get("visibility", 0) & 3:
             continue
-        own_starts = [item for item in action.values() if isinstance(item, dict)
-                      and item.get("act.event") == SCENE_ADDED and item.get("act.type") == PARTICLE_START
-                      and item.get("act.entityName") in ("*** Self ***", entity.get("name"))]
-        if len(own_starts) != 1:
-            continue
-        start = own_starts[0]
-        delay = start.get("act.delay")
+        controls = [item for item in action.values() if isinstance(item, dict)
+                    and item.get("act.entityName") in ("*** Self ***", entity.get("name"))]
+        own_starts = [item for item in controls if item.get("act.event") == SCENE_ADDED
+                      and item.get("act.type") == PARTICLE_START]
+        battle_start = not own_starts
         duration = effect.get("pe.effectDuration")
-        if not (_finite(delay) and delay >= 0 and start.get("act.delayVariation") == 0
-                and start.get("act.stopAfterNRepeats") == -1 and start.get("act.stopWhenEmpty") is False
-                and _finite(duration) and duration > 0 and effect.get("pe.repeatsCount") == 0xFFFFFFFF
-                and effect.get("pe.startFromTime") == 0):
+        if not (_finite(duration) and duration > 0 and effect.get("pe.startFromTime") == 0):
             continue
+        effect_repeats = effect.get("pe.repeatsCount")
+        delays = burst_starts.get(id(entity))
+        one_shot = battle_start and delays is not None and effect_repeats in (1, 0xFFFFFFFF)
+        if not one_shot:
+            if battle_start:
+                start = _first_battle_particle_start(controls, external_targets, entity.get("name"))
+            else:
+                start = own_starts[0] if len(own_starts) == 1 else None
+            if start is None:
+                continue
+            delay = start.get("act.delay")
+            if not (_finite(delay) and delay >= 0 and start.get("act.delayVariation") == 0
+                    and start.get("act.stopWhenEmpty") is False and start.get("act.stopAfterNRepeats") == -1
+                    and effect_repeats == 0xFFFFFFFF):
+                continue
+            delays = [delay]
         transform = world_transform(entity)
         if not _is_unit_scale(transform["scale"]):
             continue
@@ -637,23 +870,54 @@ def export_scene_ambient_sprites(
             local = instance.get("emitter.position", [])
             if len(local) != 3 or not all(map(_finite, local)):
                 continue
+            # GenerateParticle adds the authored spawn offset before applying
+            # the entity's length-preserving world transform.
+            if rotated:
+                try:
+                    local = _rotate_offset(local, rotation)
+                except ValueError:
+                    continue
             position = [a + b for a, b in zip(transform["translation"], local)]
             for layer in emitter.get("layers", []):
-                sprite = _fixed_sprite(layer, emitter)
-                particles = False
-                if sprite is None:
-                    sprite = _particle_sprite(layer, emitter)
-                    particles = sprite is not None
+                if mesh_particles is not None and layer.get("layerType") == "mesh":
+                    if not battle_start and effect.get("pe.clearOnRestart") is True:
+                        mesh_particles.add(layer, emitter, position, duration, delays[0], distances, variant)
+                    continue
+                if one_shot:
+                    sprite, particles = _battle_one_shot_layer(layer, emitter, duration)
+                else:
+                    sprite = _fixed_sprite(layer, emitter, allow_soft=True)
+                    particles = False
+                    if sprite is None:
+                        sprite = _particle_sprite(layer, emitter)
+                        particles = sprite is not None
                 source = layer.get("spritePath")
                 if sprite is None or not isinstance(source, str):
                     continue
-                # A stationary, constant sprite is identical across effect restarts.
-                if not particles and sprite["fps"] and effect.get("pe.clearOnRestart") is not True:
+                if battle_start:
+                    # The steady rate renderer can represent an uninterrupted
+                    # full effect window; finite or intermittent actions need
+                    # their own native birth and completion semantics.
+                    if not one_shot and (layer.get("startTime") != 0 or layer.get("endTime") != duration):
+                        continue
+                    sprite["startEvent"] = "battleStart"
+                try:
+                    soft_depth = _soft_depth_slope(layer)
+                except ValueError:
                     continue
-                # Fixed quads orient against authored axes: keep them on
-                # unrotated entities. Particle layers rotate their spawn frame
-                # with the entity (ParticleEffectSystem.cpp newTransform).
-                if not particles and rotated:
+                if soft_depth is not None:
+                    sprite["softDepthSlope"] = soft_depth
+                # A stationary, constant sprite is identical across effect restarts.
+                if not particles and not one_shot and effect.get("pe.clearOnRestart") is not True:
+                    if sprite["fps"]:
+                        continue
+                    if sprite.get("nativeLife") and not (
+                        sprite["start"] == 0 and sprite["end"] == duration and duration % sprite["life"] == 0
+                    ):
+                        continue
+                # Camera quads retain the view basis. Keep directed fixed
+                # quads on the existing supported unrotated path.
+                if not particles and rotated and sprite.get("axes") != "camera":
                     continue
                 if source not in atlases:
                     try:
@@ -677,20 +941,20 @@ def export_scene_ambient_sprites(
                     entry = {
                         **sprite, "particles": True, "position": position, "texture": texture,
                         "frames": frames if animated else frames[:1],
-                        "duration": duration, "offset": delay,
+                        "duration": duration,
                         "lod": {"distances": distances, "active": layer["activeLODS"]},
                     }
                     if basis is not None and not _is_identity_quat(basis):
                         entry["basis"] = basis
                     if variant is not None:
                         entry["mdVariant"] = variant
-                    sprites.append(entry)
+                    _append_scheduled(sprites, entry, delays)
                     continue
-                sprites.append({
+                _append_scheduled(sprites, {
                     **sprite, "position": position, "texture": texture,
                     "frames": frames if sprite["fps"] else frames[:1],
-                    "duration": duration, "offset": delay,
+                    "duration": duration,
                     "lod": {"distances": distances, "active": layer["activeLODS"]},
                     **({"mdVariant": variant} if variant is not None else {}),
-                })
+                }, delays)
     return sprites
