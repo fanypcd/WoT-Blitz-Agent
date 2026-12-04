@@ -314,7 +314,7 @@ impl TankResolver {
 
         let tanks = crate::wargaming::blitzkit::load_tanks();
         let top_hp = load_top_hp_map();
-        let top_shell_bonuses = load_top_shell_bonuses();
+        let top_shell_bonuses = load_top_shell_bonuses()?;
 
         for (id, tank) in tanks.iter() {
             let name = tank.name.clone();
@@ -488,33 +488,35 @@ fn apply_top_shell_bonuses(
 
 /// tank_id → 逐槽加成（槽位序 = 顶级炮 `shells` 序）。文件可选：普通车/旧数据集
 /// 没有它时返回空表，`ShellData` 的 `*_top` 保持 None，不影响既有 JSON 形状。
-fn load_top_shell_bonuses() -> HashMap<u32, Vec<ShellTopBonus>> {
-    let path = crate::data::data_path("upgrade_top_shells.json");
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return HashMap::new();
-    };
-    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&content) else {
-        eprintln!(
-            "warning: {} is not valid JSON; shell *_top disabled",
-            path.display()
-        );
-        return HashMap::new();
-    };
-    doc.get("tanks")
-        .and_then(|v| v.as_object())
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| {
-                    let id = k.parse::<u32>().ok()?;
-                    let slots = serde_json::from_value::<Vec<ShellTopBonus>>(
-                        v.get("slots")?.clone(),
-                    )
-                    .ok()?;
-                    Some((id, slots))
-                })
-                .collect()
+fn parse_top_shell_bonuses(content: &str) -> Result<HashMap<u32, Vec<ShellTopBonus>>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Slots { slots: Vec<ShellTopBonus> },
+        Legacy(Vec<ShellTopBonus>),
+    }
+    #[derive(Deserialize)]
+    struct Sidecar {
+        tanks: HashMap<u32, Entry>,
+    }
+    let doc: Sidecar = serde_json::from_str(content).context("invalid upgrade_top_shells.json")?;
+    Ok(doc
+        .tanks
+        .into_iter()
+        .map(|(id, entry)| {
+            let (Entry::Slots { slots } | Entry::Legacy(slots)) = entry;
+            (id, slots)
         })
-        .unwrap_or_default()
+        .collect())
+}
+
+fn load_top_shell_bonuses() -> Result<HashMap<u32, Vec<ShellTopBonus>>> {
+    let path = crate::data::data_path("upgrade_top_shells.json");
+    match std::fs::read_to_string(&path) {
+        Ok(content) => parse_top_shell_bonuses(&content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// 提取装甲摘要（前/侧/后，mm）：优先用游戏提取的精确装甲模型（game_data/{id}.json，
@@ -588,6 +590,15 @@ fn armor_from_model(armor_model: &serde_json::Value) -> Option<ArmorData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_shell_sidecar_reads_both_export_shapes_without_dropping_invalid_entries() {
+        let source = r#"{"tanks":{"15153":{"slots":[{"pen":0,"damage":30}]},"23361":[{"pen":10,"damage":20}]}}"#;
+        let result = parse_top_shell_bonuses(source).unwrap();
+        assert_eq!(result[&15153][0].damage, 30.0);
+        assert_eq!(result[&23361][0].pen, 10.0);
+        assert!(parse_top_shell_bonuses(r#"{"tanks":{"15153":{"slots":"broken"}}}"#).is_err());
+    }
 
     /// 俯仰锚定按实际搭载（comp blob 对号的炮）取，而非一律顶级配置。
     /// 样本 769：顶级炮塔双炮俯仰不同，后者为顶级主炮。

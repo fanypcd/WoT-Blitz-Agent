@@ -222,6 +222,12 @@ plan(--strict)/apply_data_version 增量应用（详见 [index.md](index.md) 202
 | 机动 | `<speedLimits>`、chassis 的 `<rotationSpeed>` |
 | shell `id` | `shells.xml` 的 `<id>`，经 `loadout::blitzkit_shell_global_id` 换算到回放/BlitzKit 的全局弹种域 |
 
+研究模块优先读取车辆 XML 中最后一次给出的内联数值，缺值时才查该国共享组件。StuG III 的固定炮塔重量为 0 kg。T26E4 的开炮隐蔽系数在同一个炮定义中出现两次，两个导出链都读取末项。
+
+名册中的 `collectible` 标签确定收藏身份。A201_Jezevec 带有该标签，其最后一个价格条目为 0；保留收藏身份与生效价格两项独立事实。
+
+XI 的逐弹槽旁路按 `tanks[id].slots[]` 保存穿深和伤害加成。缓存构建器也可读取旧的直接数组；文件存在但记录形状损坏时会报告数据错误。
+
 **弹药列表的权威来源是共享炮定义**：`vehicles/{nation}/components/guns.xml`
 的 `<shots><shell_tag><piercingPower>` 带弹道与穿深；车辆 XML 内联 `<shots>` 是价格/可用性叠加
 （`<shell>shared<price>…`），个别车引用的弹种族与共享定义不同（`J24_Type_57`：内联 base 族在
@@ -1421,9 +1427,9 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   FireHouse 的 `smoke1`、烟囱 `smoke`（colorOverLife 渐变 + 30FPS 帧动画）、掩体的
   长寿命 smoke / fire / glow、燃烧坦克的 fire / smoke / sparks（双风场 +
   velocityOverLife）。导出写 `scenes[0].extras.ambientParticles`，固定火焰继续写
-  `ambientSprites`（两者互不混入）。其余地图的进场粒子尚未导出（导出器仍只对
-  `33_neptune_nt` 启用；另 30 个有进场粒子的场景共 1,578 层，其中 1,364 层当前解析器
-  仍 fail-closed、214 层已可解析但受地图门禁限制，见 map-render-align-audit J1）。
+  `ambientSprites`（两者互不混入）。导出器对所有地图按同一套进场动作、循环、发射器和图集契约处理。
+  粒子与固定精灵继承最近一层实体客户端变体标签 `mdVariant`，与静态场景共用
+  `variantByMapId`。附件仍使用原有独立发射器解析。
 
 **挂件动效 `material.extras.wotbTextureScroll`（`tools/export_tank_glb.py`）**：
 `{speed:[u,v], offset:[u,v], additiveTint?:[r,g,b,a]}`。`speed/offset` 来自

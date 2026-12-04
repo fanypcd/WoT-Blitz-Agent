@@ -583,8 +583,10 @@ def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
     }
 
 
-def export_scene_ambient_sprites(game_data, scene, entities, component_by_type, world_transform, glb):
-    """Emit fixed scene-add sprites. Unsupported particle layers remain with the client."""
+def export_scene_ambient_sprites(
+    game_data, scene, entities, component_by_type, world_transform, glb, *, variant_label,
+):
+    """Emit supported scene-start particle layers with their inherited map variant."""
     emitters = {}
     for node in scene.get("#dataNodes", []):
         if node.get("##name") == "ParticleEmitterNode":
@@ -593,7 +595,12 @@ def export_scene_ambient_sprites(game_data, scene, entities, component_by_type, 
                 emitters[int.from_bytes(raw, "little")] = node
     atlases = {}
     sprites = []
-    for _, entity in entities:
+    variants = {}
+    for path, entity in entities:
+        parent = path.rpartition(".#hierarchy[")[0]
+        variant = variant_label(entity) or variants.get(parent)
+        if variant is not None:
+            variants[path] = variant
         action = component_by_type(entity, "ActionComponent")
         effect = component_by_type(entity, "ParticleEffectComponent")
         lod = component_by_type(entity, "LodComponent")
@@ -675,6 +682,8 @@ def export_scene_ambient_sprites(game_data, scene, entities, component_by_type, 
                     }
                     if basis is not None and not _is_identity_quat(basis):
                         entry["basis"] = basis
+                    if variant is not None:
+                        entry["mdVariant"] = variant
                     sprites.append(entry)
                     continue
                 sprites.append({
@@ -682,5 +691,6 @@ def export_scene_ambient_sprites(game_data, scene, entities, component_by_type, 
                     "frames": frames if sprite["fps"] else frames[:1],
                     "duration": duration, "offset": delay,
                     "lod": {"distances": distances, "active": layer["activeLODS"]},
+                    **({"mdVariant": variant} if variant is not None else {}),
                 })
     return sprites

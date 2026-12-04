@@ -123,6 +123,12 @@ def ffloat(el: ET.Element | None, tag: str) -> float | None:
         return None
 
 
+def module_float(inline: ET.Element, shared: ET.Element | None, tag: str) -> float | None:
+    """The last inline occurrence wins over the shared value, including an explicit zero."""
+    raw = DefResolver(inline, shared).text(tag)
+    return float(raw) if raw else None
+
+
 def fint(el: ET.Element | None, tag: str) -> int | None:
     v = ftext(el, tag)
     if v is None:
@@ -653,16 +659,16 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
         m = module_common_fields(entry, shared, local, names_by_lang, tables_by_lang, nation)
         if kind == "chassis":
             m["stats"] = {
-                "rotationSpeed": ffloat(entry, "rotationSpeed") or ffloat(shared, "rotationSpeed"),
+                "rotationSpeed": module_float(entry, shared, "rotationSpeed"),
                 "terrainResistance": parse_floats(ftext(entry, "terrainResistance") or (ftext(shared, "terrainResistance") if shared is not None else None)),
-                "maxLoad": ffloat(entry, "maxLoad") or ffloat(shared, "maxLoad"),
-                "weight": ffloat(entry, "weight") or ffloat(shared, "weight"),
-                "maxHealth": ffloat(entry, "maxHealth") or ffloat(shared, "maxHealth"),
-                "bulkHealthFactor": ffloat(entry, "bulkHealthFactor") or ffloat(shared, "bulkHealthFactor"),
+                "maxLoad": module_float(entry, shared, "maxLoad"),
+                "weight": module_float(entry, shared, "weight"),
+                "maxHealth": module_float(entry, shared, "maxHealth"),
+                "bulkHealthFactor": module_float(entry, shared, "bulkHealthFactor"),
                 # 履带耐久：客户端 hangarParams 的 chassisRepairTime = hysteresisHealth /
                 # healthRegenPerSec（BI 11.21 同值：T-34 24/3.5 = 6.86 s、116-F3 66/9.625）。
-                "hysteresisHealth": ffloat(entry, "hysteresisHealth") or ffloat(shared, "hysteresisHealth"),
-                "healthRegenPerSec": ffloat(entry, "healthRegenPerSec") or ffloat(shared, "healthRegenPerSec"),
+                "hysteresisHealth": module_float(entry, shared, "hysteresisHealth"),
+                "healthRegenPerSec": module_float(entry, shared, "healthRegenPerSec"),
                 # 车体在底盘上的挂点（车辆 XML <hullPosition>，顺序 [x, 上, 前]；
                 # 尺寸并集换算为 [x, 前, 上] 见前端 compute）。
                 "hullPosition": parse_vec_text(ftext(entry, "hullPosition") or (ftext(shared, "hullPosition") if shared is not None else None)),
@@ -671,10 +677,10 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
             }
         elif kind == "turrets":
             m["stats"] = {
-                "rotationSpeed": ffloat(entry, "rotationSpeed") or ffloat(shared, "rotationSpeed"),
-                "circularVisionRadius": ffloat(entry, "circularVisionRadius") or ffloat(shared, "circularVisionRadius"),
-                "maxHealth": ffloat(entry, "maxHealth") or ffloat(shared, "maxHealth"),
-                "weight": ffloat(entry, "weight") or ffloat(shared, "weight"),
+                "rotationSpeed": module_float(entry, shared, "rotationSpeed"),
+                "circularVisionRadius": module_float(entry, shared, "circularVisionRadius"),
+                "maxHealth": module_float(entry, shared, "maxHealth"),
+                "weight": module_float(entry, shared, "weight"),
             }
             yaw = parse_floats(ftext(entry, "yawLimits") or (ftext(shared, "yawLimits") if shared is not None else None))
             m["stats"]["yawLimits"] = yaw if yaw and len(yaw) == 2 else None
@@ -696,15 +702,15 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
                     gun = DefResolver(g, gshared)
                     gm = module_common_fields(g, gshared, glocal, names_by_lang, tables_by_lang, nation)
                     gm["stats"] = {
-                        "reloadTime": ffloat(g, "reloadTime") or ffloat(gshared, "reloadTime"),
-                        "aimingTime": ffloat(g, "aimingTime") or ffloat(gshared, "aimingTime"),
-                        "shotDispersionRadius": ffloat(g, "shotDispersionRadius") or ffloat(gshared, "shotDispersionRadius"),
-                        "maxAmmo": ffloat(g, "maxAmmo") or ffloat(gshared, "maxAmmo"),
+                        "reloadTime": module_float(g, gshared, "reloadTime"),
+                        "aimingTime": module_float(g, gshared, "aimingTime"),
+                        "shotDispersionRadius": module_float(g, gshared, "shotDispersionRadius"),
+                        "maxAmmo": module_float(g, gshared, "maxAmmo"),
                         "weight": ffloat(gshared, "weight") if gshared is not None else ffloat(g, "weight"),
-                        "invisibilityFactorAtShot": ffloat(g, "invisibilityFactorAtShot") or ffloat(gshared, "invisibilityFactorAtShot"),
+                        "invisibilityFactorAtShot": module_float(g, gshared, "invisibilityFactorAtShot"),
                         # 火炮转向速度（无炮塔车的“炮塔转速”替代值）：客户端 gun XML
                         # <rotationSpeed>，与炮塔 <rotationSpeed> 同单位/同系数（BK gunTraverseSpeed）。
-                        "rotationSpeed": ffloat(g, "rotationSpeed") or ffloat(gshared, "rotationSpeed"),
+                        "rotationSpeed": module_float(g, gshared, "rotationSpeed"),
                         # 炮塔转向/射击后/炮管损坏扩圈系数（客户端 gun <shotDispersionFactors>）
                         "dispersionFactors": parse_dispersion_factors(g, gshared),
                     }
@@ -721,18 +727,18 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
             m["guns"] = guns
         elif kind == "engines":
             m["stats"] = {
-                "power": ffloat(entry, "power") or ffloat(shared, "power"),
-                "fireStartingChance": ffloat(entry, "fireStartingChance") or ffloat(shared, "fireStartingChance"),
-                "weight": ffloat(entry, "weight") or ffloat(shared, "weight"),
+                "power": module_float(entry, shared, "power"),
+                "fireStartingChance": module_float(entry, shared, "fireStartingChance"),
+                "weight": module_float(entry, shared, "weight"),
                 "tags": (ftext(entry, "tags") or (ftext(shared, "tags") if shared is not None else None) or "").split(),
             }
         elif kind == "radios":
             m["stats"] = {
-                "distance": ffloat(entry, "distance") or ffloat(shared, "distance"),
-                "weight": ffloat(entry, "weight") or ffloat(shared, "weight"),
+                "distance": module_float(entry, shared, "distance"),
+                "weight": module_float(entry, shared, "weight"),
             }
         elif kind == "fuelTanks":
-            m["stats"] = {"weight": ffloat(entry, "weight") or ffloat(shared, "weight")}
+            m["stats"] = {"weight": module_float(entry, shared, "weight")}
         out.append(m)
     return out
 
@@ -1869,13 +1875,14 @@ def main() -> None:
     if args.merge and top_shells_path.exists():
         previous_shells = json.loads(top_shells_path.read_text(encoding="utf-8"))
         merged_top_shells.update({
-            int(k): v for k, v in (previous_shells.get("tanks") or {}).items()
+            int(k): v["slots"] if isinstance(v, dict) else v
+            for k, v in previous_shells["tanks"].items()
         })
     merged_top_shells.update(top_shells_by_tank)
     if merged_top_shells:
         top_shells_path.write_text(json.dumps({
             "meta": {"gameVersion": version, "count": len(merged_top_shells)},
-            "tanks": {str(k): merged_top_shells[k] for k in sorted(merged_top_shells)},
+            "tanks": {str(k): {"slots": merged_top_shells[k]} for k in sorted(merged_top_shells)},
         }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print(f"   [upgrade] top shells: {len(merged_top_shells)} tanks -> {top_shells_path}")
 
