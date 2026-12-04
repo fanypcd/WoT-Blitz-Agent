@@ -130,6 +130,33 @@ def _skin_and_clip(skeleton, motion_path, render, batches, groups):
     return MapSkin(poses, parents, inverses, channels, bindings), duration
 
 
+def _initial_destructible_owner(path, parents, by_path, component):
+    """Identify the visible child of a two-state owner with a state-activation effect."""
+    if len(parents) != 1:
+        return None
+    owner = by_path[parents[0]]
+    switcher = component(owner, "StateSwitcherComponent")
+    if (not switcher or switcher.get("ssc.activeState") != 0 or switcher.get("ssc.statesCount") != 2
+            or not isinstance(owner.get("id"), int) or owner["id"] <= 0):
+        return None
+    initial, damaged = switcher.get("ssc.state0"), switcher.get("ssc.state1")
+    if not (isinstance(initial, str) and isinstance(damaged, str) and initial != damaged):
+        return None
+    child = by_path[path]
+    peers = owner.get("#hierarchy", [])
+    if (child.get("name") != initial or child.get("visibility") != 0
+            or sum(peer.get("name") == initial for peer in peers) != 1
+            or sum(peer.get("name") == damaged and peer.get("visibility") == 2 for peer in peers) != 1):
+        return None
+    for action in (component(owner, "ActionComponent") or {}).values():
+        if (isinstance(action, dict) and action.get("act.event") == 11
+                and action.get("act.stateActivated") == 1 and action.get("act.type") == 1
+                and isinstance(target := action.get("act.entityName"), str) and target.startswith(damaged + "->")
+                and len(_resolve_targets(owner, target)) == 1):
+            return owner["id"]
+    return None
+
+
 def collect_map_motion(directory, entities, instances, groups, component, variant_labels, active_state_paths=()):
     """Collect uniquely controlled SimpleMotion entities without changing renderability."""
     by_path = dict(entities)
@@ -181,9 +208,14 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
                 raise ValueError("invalid motion timing")
             parents = path.split(".#hierarchy")[:-1]
             ancestors = [".#hierarchy".join(parents[:end]) for end in range(2, len(parents) + 1)]
-            if (path not in active_state_paths
-                    and any(component(by_path[key], "StateSwitcherComponent") for key in [*ancestors, path])):
-                raise ValueError("motion is under a state switch")
+            destructible_id = None
+            if path not in active_state_paths:
+                state_owners = [key for key in [*ancestors, path] if component(by_path[key], "StateSwitcherComponent")]
+                if state_owners:
+                    if action.get("act.event") == 1 and state_owners == ancestors[-1:]:
+                        destructible_id = _initial_destructible_owner(path, state_owners, by_path, component)
+                    if destructible_id is None:
+                        raise ValueError("motion is under an unsupported state switch")
             render = component(entity, "RenderComponent")["rc.renderObj"]
             clipfile = motion.get("motion.filepath")
             if not isinstance(clipfile, str) or Path(clipfile).suffix.lower() != ".anim":
@@ -210,6 +242,8 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
         }
         if action.get("act.event") == 2:
             schedule["startEvent"] = "battleStart"
+        if destructible_id is not None:
+            schedule["destructibleId"] = destructible_id
         motions[path] = (pose, inverse, channels, schedule, label, len(batches[path]))
     return motions, skipped
 

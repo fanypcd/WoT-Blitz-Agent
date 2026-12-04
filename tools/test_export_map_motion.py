@@ -198,6 +198,37 @@ class MapMotionTest(unittest.TestCase):
         self.assertFalse(write_battle_motion_visibility(glb, switches, {}, nodes, counts, skipped))
         self.assertIn(owner, skipped)
 
+    def test_visible_destructible_state_binds_only_the_exact_parent_entity(self):
+        scene, _, _ = _scene()
+        owner = scene["#hierarchy"][0]
+        active = owner["#hierarchy"][0]
+        active.update(name="initial", visibility=0)
+        owner["id"] = 8011
+        owner["#hierarchy"].append({"name": "wreck", "visibility": 2,
+                                    "#hierarchy": [{"name": "impact"}]})
+        owner["components"] = {
+            "0": {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                  "ssc.statesCount": 2, "ssc.state0": "initial", "ssc.state1": "wreck"},
+            "1": {"comp.typename": "ActionComponent",
+                  "0": {"act.event": 11, "act.stateActivated": 1, "act.type": 1,
+                        "act.entityName": "wreck->impact"}},
+        }
+        motions, skipped = _collect(scene, _group())
+        self.assertEqual(skipped, {})
+        self.assertEqual(motions[MAIN_PATH][3]["destructibleId"], 8011)
+        for invalid in (
+            {"act.entityName": "wreck->missing"},
+            {"act.event": 2},
+            {"act.stateActivated": 0},
+        ):
+            action = owner["components"]["1"]["0"]
+            original = action.copy()
+            action.update(invalid)
+            self.assertFalse(_collect(scene, _group())[0])
+            action.update(original)
+        owner["components"]["0"]["ssc.activeState"] = 1
+        self.assertFalse(_collect(scene, _group())[0])
+
     def test_partial_bindings_fail_closed(self):
         scene, _, render = _scene()
         self.assertTrue(uses_rigid_root(render, 2, 3, _group()))
