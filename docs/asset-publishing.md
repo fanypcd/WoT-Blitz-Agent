@@ -11,6 +11,7 @@
 1. 用 `plan_data_version.py --strict` 对照旧、新客户端快照，提供完整 `--tank-bridge`。`--preview-bridge` 只补充预览车辆。新车用同一快照生成 `tanks.pb`、`models.pb` 和 `gun_mask_slices.json`，通过 `apply_data_version.py --pb-dir ... --gun-mask-slices ...` 接入。版本变化涉及对战地图时重走地图派生链。[*数据源和格式*](game-data-sources.md)
 2. 增量使用 `apply_data_version.py`。逐车模型、碰撞、断带及涂装相位由模型导出器一起生成。全量从源缓存使用 `scripts/export_asset_pack.py`，先更新模型、封面与内容框、配置器、弹种、履带印、悬挂、炮声和地图缓存。重打包会覆盖 ground，之后依次运行俯视合成、地图变体物化、2D 底图导出和 manifest 重算。俯视缓存必须带 `ground=true`。[*地图派生顺序*](game-data-sources.md#55-俯视合成均衡档地面的朝向契约与重烘)
 3. 按变化重导 `camouflage/`、`attachments/`、`garage/`。涂装注册集变更须跑 `export_tank_camouflage.py --all`，再用 `--runtime-from` 生成发布版。使用同客户端的 `--localizations`。挂件与车库各有独立导出器和逐件 inventory。要复用整个资源域，先验证客户端文件和它消费的本地化没有相关变化。
+   目录名（`names`）按客户端语言表 + 动态本地化载荷重算：`export_tank_camouflage.py --refresh-from <线上同字节 runtime 包> --localizations <cdn-localizations> --localizations <dynamicContentLocalizations-<slot>>` 只重写 `index.json`/`inventory.json`，其余文件硬链接不变。动态本地化载荷是累积的，名字键对所有带涂装域的版本一致有效；基线缺键会让版本比对出现 identity 幻影差异，发现后应在**所有**带涂装域的数据集上以同一份载荷统一刷新，而不是逐对修补。
 4. 在未 stamp 的候选包运行 `python tools/finalize_data_version.py --pack <candidate> --game-data <snapshot>/Data`。增量传入之前使用的 `--plan`。检查器按源文件平面要求必要的 `--camouflage-dir`、`--attachments-dir` 和 `--garage-dir`。它从实际 `tanks.pb` 全量导出断带，并从同版图集重导七个 UI 组，校验逐车模型/相位覆盖与全部 24 张模块和乘员伤情图标，再重算 manifest。源 SC2 读取失败或导出异常会终止发布。只有源文件确实没有断带网格的车辆可通过导出状态记录缺省。
 
 **旧版补件**可以用冻结客户端独立重导一个资源域。旧版缺少可信客户端来源时保留现有线上 release，并在总账记录缺口。禁止用其他版本的几何文件填齐计数。
