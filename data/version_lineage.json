@@ -11,6 +11,14 @@
     {
       "dataset": "11.22.0",
       "predecessor": "11.21.0_1"
+    },
+    {
+      "dataset": "11.22.0_1",
+      "predecessor": "11.22.0"
+    },
+    {
+      "dataset": "11.22.0_2",
+      "predecessor": "11.22.0_1"
     }
   ]
 }

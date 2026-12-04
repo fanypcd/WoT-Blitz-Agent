@@ -164,7 +164,8 @@ def reverse_pack_to_data(pack: pathlib.Path, work: pathlib.Path) -> dict[str, in
             shutil.copy2(src, data / name)
             counts["copied"] += 1
     for src, dst in ((pack / "data/shellKinds.json", data / "shell_kinds.json"),
-                     (pack / "data/gunMaskSlices.json", data / "gun_mask_slices.json")):
+                     (pack / "data/gunMaskSlices.json", data / "gun_mask_slices.json"),
+                     (pack / "data/tankMechanics.json", data / "tank_mechanics.json")):
         if src.is_file():
             shutil.copy2(src, dst)
             counts["copied"] += 1

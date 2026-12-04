@@ -1679,12 +1679,14 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
         tex = TexStore(res["tex_roots"], max_tex)
         if track_damage_only:
             st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
-            if not st["track_damage_bytes"]:
-                st["error"] = "no authored broken-track geometry"
             return st
-        roots, s, alt_roots = export_visual(res["model_sc2"], glb, tex, mode, stem)
+        roots, s, alt_roots = export_visual(res["model_sc2"], glb, tex, mode, stem,
+                                           capture_phase=True)
         data = glb.finish(roots, "wotb-agent local sc2 exporter", alt_roots)
         (out / "model.glb").write_bytes(data)
+        rows = s.get("nativeCamoPhase") or {}
+        (out / "phase.json").write_text(
+            json.dumps({"schema": 1, "batches": rows}, ensure_ascii=False) + "\n", encoding="utf-8")
         st.update({k: s[k] for k in ("nodes", "meshes", "tris", "materials")})
         # 2026-10-10 修正的足迹（静态变换烘焙/状态过滤只在少数车非零，见模块 docstring）
         for k in ("static_baked", "state_containers_off", "state_nodes_dropped", "inactive_scene_nodes"):
@@ -1698,7 +1700,7 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
     try:
         st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
     except Exception as e:  # noqa: BLE001
-        st["track_damage_error"] = f"{type(e).__name__}: {e}"
+        st["error"] = f"track damage: {type(e).__name__}: {e}"
     if res["coll_sc2"].exists() and res["coll_scg"].exists():
         try:
             g2 = Glb()
@@ -1790,8 +1792,6 @@ def main() -> int:
             else:
                 state["done"] += 1
                 state["results"].append(st)
-                if st.get("track_damage_error"):
-                    print(f"[warn] {st['tank_id']} {st['stem']} track damage: {st['track_damage_error']}", flush=True)
             if (state["done"] + state["failed"]) % 25 == 0:
                 state["elapsed_sec"] = round(time.time() - started, 1)
                 _write_status(status, state)

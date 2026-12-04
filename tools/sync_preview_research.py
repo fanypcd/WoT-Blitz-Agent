@@ -268,7 +268,7 @@ def tank_refs(modules: dict) -> dict[int, dict]:
 
 
 def validate(out: pathlib.Path, bridge_ids: set[int] | None = None,
-             baseline_counts: dict | None = None) -> dict:
+             baseline_counts: dict | None = None, baseline_ids: set[int] | None = None) -> dict:
     """同步结果校验。t11 专属断言（upgradeProgression/abilities/312 节点 census/
     modulesDumpSection/42 耐久参数）仅当 bridge 含 t11 登记位时启用——其余 preview
     场景（如 11.21.0_1 的单车 Relic bridge）走通用校验 + 基线 census 派生期望。"""
@@ -395,8 +395,14 @@ def validate(out: pathlib.Path, bridge_ids: set[int] | None = None,
     expected_tt = EXPECTED_TT if t11_ids else baseline_counts.get("techTree")
     if expected_tt is not None and counts.get("techTree") != expected_tt:
         problems.append(f"techTree census {counts.get('techTree')} != {expected_tt}")
-    # 车数 = 基线车数（基座 meta）+ bridge 全部车型（t11r3 为 738+9；11.21.0_1 为 738+1）。
     expected_tanks = baseline_counts.get("tanks", 738) + len(bridge_ids)
+    if baseline_ids is not None:
+        expected_ids = baseline_ids | bridge_ids
+        expected_tanks = len(expected_ids)
+        actual_ids = set(modules_by_tank)
+        if actual_ids != expected_ids:
+            problems.append(f"tank IDs missing={sorted(expected_ids - actual_ids)} "
+                            f"unexpected={sorted(actual_ids - expected_ids)}")
     if counts.get("tanks") != expected_tanks:
         problems.append(f"counts.tanks {counts.get('tanks')} != {expected_tanks}")
 
@@ -430,7 +436,7 @@ def main() -> None:
         shutil.copytree(base, out)
         print(f"baseline: {base} -> {out}", flush=True)
     before = snapshot(out)
-    # 基线 census/车数：validate 的非 t11 期望值从这里派生（树/车数应只增 bridge 增量）。
+    # An existing vehicle in the bridge is refreshed in place. It must not be counted twice.
     baseline_meta_path = out / "meta.json"
     baseline_counts = (json.loads(baseline_meta_path.read_text(encoding="utf-8"))
                        .get("counts") or {}) if baseline_meta_path.is_file() else {}
@@ -438,13 +444,15 @@ def main() -> None:
     bridge_ids = {int(k) for k in json.loads(
         (bridge_path if bridge_path.is_absolute() else ROOT / args.bridge)
         .read_text(encoding="utf-8"))}
+    baseline_ids = {int(tank["tankId"]) for path in (out / "modules").glob("*.json")
+                    for tank in json.loads(path.read_text(encoding="utf-8")).get("tanks", {}).values()}
 
     run_exporter("--game-data", str(args.game_data), "--bridge", str(ROOT / args.bridge),
                  "--modules-only", "--merge", "--out", str(out))
     run_exporter("--game-data", str(args.game_data), "--items-only", "--out", str(out))
     params_check = sync_params(out, pathlib.Path(args.game_data))
     globals_check = sync_globals(out, pathlib.Path(args.game_data), ["en", "zh-Hans"])
-    checks = validate(out, bridge_ids=bridge_ids, baseline_counts=baseline_counts)
+    checks = validate(out, bridge_ids=bridge_ids, baseline_counts=baseline_counts, baseline_ids=baseline_ids)
     checks["params"] = params_check
     checks["globals"] = globals_check
     checks["paramsDurability"] = json.loads(

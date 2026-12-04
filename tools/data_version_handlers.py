@@ -21,9 +21,10 @@ TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import pack_incremental as P
+from export_tank_glb import read_tank_table
 from plan_data_version import CORE_PLANES, NON_DATA_PLANES
 ASSET_PLANES = {"vehicle-xml", "vehicle-params", "vehicle-model", "vehicle-textures",
-                "tank-icons"}
+                "tank-icons", "vehicle-roster"}
 RESEARCH_PLANES = {"vehicle-xml", "vehicle-roster", "shared-xml", "techtree", "strings",
                    "research-crew"}
 
@@ -125,10 +126,19 @@ class VehicleAssetsHandler:
     def run(self, ctx: Context) -> None:
         if not self.active(ctx):
             return
-        ids = _tank_ids(ctx.plan, {"vehicle-model", "vehicle-params", "tank-icons"})
-        removed = _tank_ids(ctx.plan, {"vehicle-model", "vehicle-params", "tank-icons",
-                                       "vehicle-xml"}, removed_only=True)
-        ids = [t for t in ids if t not in set(removed)]
+        old_pb = ctx.base / "data/tanks.pb"
+        target_pb = ctx.pb_dir / "tanks.pb" if ctx.pb_dir else old_pb
+        new_ids = set()
+        if ctx.pb_dir:
+            old_roster = set(read_tank_table(old_pb))
+            target_roster = set(read_tank_table(target_pb))
+            new_ids = target_roster - old_roster
+            removed = sorted(old_roster - target_roster)
+        else:
+            removed = _tank_ids(ctx.plan, {"vehicle-model", "vehicle-params", "tank-icons",
+                                           "vehicle-xml"}, removed_only=True)
+        changed_ids = set(_tank_ids(ctx.plan, {"vehicle-model", "vehicle-textures", "vehicle-params", "tank-icons"}))
+        ids = sorted((changed_ids | new_ids) - set(removed))
         work = ctx.work / "assets"
         models = work / "models"
         suspension = work / "suspension"
@@ -146,14 +156,14 @@ class VehicleAssetsHandler:
             for p in (icons / f"{tid}.webp",):
                 p.unlink(missing_ok=True)
 
-        model_ids = [t for t in ids
-                     if "vehicle-model" in (ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
+        model_ids = [t for t in ids if t in new_ids or {"vehicle-model", "vehicle-textures"}
+                     & set(ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
         param_ids = [t for t in ids
-                     if "vehicle-params" in (ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
+                     if t in new_ids or "vehicle-params" in (ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
         icon_ids = [t for t in ids
-                    if "tank-icons" in (ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
+                    if t in new_ids or "tank-icons" in (ctx.plan["tanks"].get(str(t), {}).get("kinds") or [])]
 
-        base_pb = ctx.pb_dir / "tanks.pb" if ctx.pb_dir else ctx.base / "data/tanks.pb"
+        base_pb = target_pb
         if model_ids:
             cmd = [sys.executable, "-I", str(TOOLS / "export_tank_glb.py"),
                    "--game-data", str(ctx.game_data), "--pb", str(base_pb),
@@ -193,13 +203,10 @@ class VehicleAssetsHandler:
         report = {"updated": 0, "reused": 0, "deleted": 0, "tanks": ids}
         for tid in ids:
             src = models / str(tid)
-            if src.is_dir():
+            if tid in model_ids:
+                if not (src / "model.glb").is_file() or not (src / "phase.json").is_file():
+                    raise SystemExit(f"缺少模型或相位导出: {src}")
                 P.sync_tree(ctx.out, f"glb/{tid}", src, report)
-            else:
-                # 模型导出失败时不得留下旧 GLB。
-                if (ctx.out / "glb" / str(tid)).exists() and "vehicle-model" in (
-                        ctx.plan["tanks"].get(str(tid), {}).get("kinds") or []):
-                    raise SystemExit(f"缺少模型导出: {src}")
             # suspension/tread 生命周期跟 vehicle-params（model-only 变化不重导也不删，
             # 基线文件仍然有效——It115 换模型不动悬挂数据的实例）。
             if tid in param_ids:
@@ -281,7 +288,7 @@ class CoreHandler:
                              "或加 --core-online")
         removed = _tank_ids(ctx.plan, {"vehicle-xml", "vehicle-params", "vehicle-model"},
                             removed_only=True)
-        if removed and not ctx.core_online:
+        if removed and not ctx.core_online and not ctx.pb_dir:
             raise SystemExit(f"tank 移除需要先更新 pb：{removed[:10]}；准备新 pb 或加 --core-online")
         work = ctx.work
         data = work / "data"
