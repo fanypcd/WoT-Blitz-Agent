@@ -1,5 +1,12 @@
 # 游戏数据来源与 BlitzKit 依赖评估
 
+## 回放坦克射击和炮管后坐
+
+- `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `gunRecoil.<gun_NN>` 提供 `enabled`、`distance`（米）、`durationBackward` 与 `durationForward`（秒）。客户端 `GunRecoilSystem::OnShoot` 清零计时器（Steam 11.22.0 `wotblitz.exe` RVA `0x421cee`），`0x422d3f–0x422de9` 对相同炮管的两阶段相位取正弦。每发按照回放 `t_fire` 和场上实体号重启。原样保存作者显式写入的零距离。
+- 逐车 XML 和共享炮定义按内联优先解析 `<effects>`。`XML/gun_effects.yaml` 的 `effect` 指向客户端 SC2。查表使用车辆 ID 与炮塔、炮模块的局部 ID，`_mb` 独立方案保留，`customDefaultEffect` 保留资源链接。模型里 `HP_gunFire_NN` 的渲染包围盒中心用于同名 `gun_NN` 的炮口定位，和原生 `0x3444d8–0x3445a0` 查找、变换及中心计算相同。
+- `tools/export_replay_gun_effects.py` 写 `data/replay_gun_effects/`，`scripts/export_asset_pack.py` 登记到 `gun-effects/`。`index.json` schema 1 的 `vehicles` 表存 `guns[炮塔局部ID:炮局部ID]`、`recoil[gun_NN]` 三元组和 `muzzles[gun_NN]` 坐标。`effects` 表按客户端标签引用独立 GLB。GLB 场景 extras 中的 `ambientParticles` 复用场景粒子契约，`gunEffectEnd` 控制有效期，`gunEffectComplete` 决定通用炮口效果是否回退。透明烟层复用场景粒子软深度。短特效以 DAVA 高性能档的时间倍率 1，有限粒子按已有 60 Hz 回放策略重建。
+- 11.22.0 本地候选收录 738 辆的 1,557 个炮塔／炮配置与 1,667 个炮口，709 辆的 1,345 条后坐记录，以及 19 个 GLB 的 102 条粒子层。相关路径、残余缺口和验收用例见 [差异报告](replay-effects-diff-11.22.0.md)。
+
 ## 地图动作、事件和动态雾
 
 数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`。诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位。重复数 0 表示循环。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态。地图预览用打开场景的时刻模拟开战。回放开战事件以实际记录的 period 3 为准。

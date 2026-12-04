@@ -730,7 +730,7 @@ def _birth_tint(raw):
     return curves
 
 
-def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False):
+def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False, replenish_single=False):
     # Import only on the map path. Attachment normalization imports the core
     # particle decoder above and also owns the fully decoded curve/force types.
     from export_attachment_particles import (
@@ -749,7 +749,8 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False):
     single = layer.get("isSingle") is True
     if single and simulate_single:
         life = layer.get("life")
-        if not _finite(life) or life < end - start:
+        replenishes = replenish_single and not layer.get("lifeVariation")
+        if not _finite(life) or life <= 0 or (life < end - start and not replenishes):
             return None, False
         # TYPE_SINGLE_PARTICLE emits on the first eligible update and cannot
         # replenish before this emission window ends.
@@ -826,6 +827,8 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False):
     sprite.update(mapSingleCycle=True, birthWindow=[start, end])
     if single:
         sprite["singleParticle"] = True
+        if replenishes and life < end - start:
+            sprite["singleReplenish"] = True
     return sprite, True
 
 

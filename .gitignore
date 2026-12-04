@@ -86,6 +86,7 @@ release/
 data/tank_data/
 # 逐车悬挂导出（tools/export_tank_suspension.py 产物，可重跑再生）
 data/tank_suspension/
+data/replay_gun_effects/
 # 逐车履带印导出（tools/export_tank_tread.py 产物，可重跑再生）
 data/tank_tread/
 data/tank_tread_textures/
