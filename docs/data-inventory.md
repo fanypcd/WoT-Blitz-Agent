@@ -182,6 +182,10 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 （`_1` 224 变更件、`_2` 1 变更件），compare 端点两邻边 HTTP 200，默认入口保持 `11.22.0`。
 `standard2` 的名字回填只重写 `camouflage/`、`attachments/` 的 `index.json`/`inventory.json`（各 4 件），
 媒体与模型字节零变化；11.22.0→11.22.0_1 比对的 identity 幻影由 61 条降为 0。
+origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
+`/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
+涂装+挂件目录索引由 25.8MB 原始降至 ~1.5MB 压缩传输；二进制（`.webp`/`.glb`/`.apk`）不压缩，
+Range/ETag/CORS 契约经 `verify-origin.sh` 复核 PASS。
 旧超测路径 `/v/11.4.0.130/` 和 `/v/11.4.0.138/` 仍指向规范的超测 ID。默认 release 变更通过 dataset 管理。`map/` 的公开注册表含 36 张基础图与 7 个独立映射变体，`map2d/` 共 43 张底图及索引。详细格式见[地图数据规范](game-data-sources.md#56-2d-战术底图wotbtools-前端资产的派生链)。
 
 11.21.0 的伤情源按 Steam depot `444202 / 7369903689024228557` 核验。缺失的 Rinoceronte `It115_Rinoceronte.sc2.dvpl` 应为 9,736 字节、SHA-1 `57ecd53c56640edf2d61d710b1e5f62e550b4a16`。已补的 737 个模型与线上对象逐件比对 SHA-256，确认同字节后在主机复用。线上完整核验及 739 项变更逐文件回读通过。
