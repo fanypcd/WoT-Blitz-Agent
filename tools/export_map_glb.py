@@ -1612,17 +1612,17 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         collect_battle_motion_switches, collect_fragment_switches,
         write_battle_motion_visibility, write_fragment_visibility,
     )
-    from export_map_motion import collect_rigid_map_motion, write_rigid_map_motion
+    from export_map_motion import collect_map_motion, write_map_motion
 
     entities = list(iter_entities_recursive(scene))
     crashes = collect_fragment_switches(entities, component_by_type)
     timed_switches = collect_battle_motion_switches(entities, component_by_type)
     switched_paths = {path for switch in timed_switches.values() for path in switch.after}
     renderables = collect_renderables(scene, switched_paths)
-    motions, skipped_motions = collect_rigid_map_motion(
+    motions, skipped_motions = collect_map_motion(
         directory, entities, renderables["instances"], groups_by_id,
         component_by_type, renderables["variant_labels"],
-        battle_paths=crashes.keys() | timed_switches.keys(), active_state_paths=timed_switches)
+        active_state_paths={switch.motion_path for switch in timed_switches.values() if switch.motion_path})
     crashes = {path: crash for path, crash in crashes.items() if path in motions}
     crash_after = {path for crash in crashes.values() for path in crash.after}
     state_branches = crash_after | {path for crash in crashes.values() for path in crash.before}
@@ -2296,7 +2296,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
 
     schedules_by_path: dict[str, dict] = {}
     mounts_by_path: dict[str, int] = {}
-    map_motions = write_rigid_map_motion(
+    map_motions = write_map_motion(
         glb, motions, motion_nodes, skipped_motions, schedules_by_path, mounts_by_path)
     visibility = write_fragment_visibility(
         glb, crashes, schedules_by_path, state_nodes, after_counts, skipped_motions)

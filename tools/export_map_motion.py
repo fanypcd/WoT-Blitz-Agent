@@ -130,8 +130,8 @@ def _skin_and_clip(skeleton, motion_path, render, batches, groups):
     return MapSkin(poses, parents, inverses, channels, bindings), duration
 
 
-def collect_rigid_map_motion(directory, entities, instances, groups, component, variant_labels, battle_paths=(), active_state_paths=()):
-    """Collect independently schedulable rigid entities without changing renderability."""
+def collect_map_motion(directory, entities, instances, groups, component, variant_labels, active_state_paths=()):
+    """Collect uniquely controlled SimpleMotion entities without changing renderability."""
     by_path = dict(entities)
     batches = {}
     for _, _, datasource, material, path, cls, *_ in instances:
@@ -157,11 +157,9 @@ def collect_rigid_map_motion(directory, entities, instances, groups, component, 
     motions, skipped = {}, {}
     for path, owned_actions in controls.items():
         entity = by_path[path]
-        battle = path in battle_paths
         enter = [(owner, action) for owner, action in owned_actions
-                 if action.get("act.type") == 6 and (
-                     (battle and action.get("act.event") == 2 and action.get("act.userEventId") == "onBattleStart")
-                     or (not battle and action.get("act.event") == 1))]
+                 if action.get("act.type") == 6 and (action.get("act.event") == 1
+                     or (action.get("act.event") == 2 and action.get("act.userEventId") == "onBattleStart"))]
         if not enter:
             continue
         try:
@@ -210,7 +208,7 @@ def collect_rigid_map_motion(directory, entities, instances, groups, component, 
             "delay": delay, "playbackRate": rate, "duration": duration,
             "repeats": 0 if repeats == -1 else repeats, "rewindOnFinish": rewind,
         }
-        if battle:
+        if action.get("act.event") == 2:
             schedule["startEvent"] = "battleStart"
         motions[path] = (pose, inverse, channels, schedule, label, len(batches[path]))
     return motions, skipped
@@ -282,8 +280,8 @@ def _write_skin(glb, skin, children, world, variant):
     return {"clip": clip_name, "root": root}, mount_index
 
 
-def write_rigid_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None, mounts_by_path=None):
-    """Wrap existing meshes with their authored root joint and standard glTF channels."""
+def write_map_motion(glb, motions, node_ids, skipped, schedules_by_path=None, mounts_by_path=None):
+    """Attach the authored joints, bind data and standard glTF channels."""
     schedules = []
     for path, (pose, inv, channels, schedule, variant, expected) in motions.items():
         children = node_ids.get(path, [])

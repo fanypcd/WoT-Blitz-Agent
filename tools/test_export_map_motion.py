@@ -13,7 +13,7 @@ from export_map_battle_motion import (
     write_battle_motion_visibility, write_fragment_visibility,
 )
 from export_map_glb import GlbBuilder, component_by_type, iter_entities_recursive
-from export_map_motion import collect_rigid_map_motion, uses_rigid_root, write_rigid_map_motion
+from export_map_motion import collect_map_motion, uses_rigid_root, write_map_motion
 
 
 IDENTITY = np.eye(4).tolist()
@@ -66,12 +66,12 @@ def _clip():
     return 2., [{"uid": "other-joint", "channels": []}, {"uid": "aircraft-joint", "channels": channels}]
 
 
-def _collect(scene, group, battle_paths=()):
+def _collect(scene, group):
     instances = [("aircraft", WORLD, 2, 3, MAIN_PATH, "SkinnedMesh", 0, None)]
     with patch("export_map_motion.read_attachment_clip", return_value=_clip()):
-        return collect_rigid_map_motion(
+        return collect_map_motion(
             Path("client"), iter_entities_recursive(scene), instances, {2: group},
-            component_by_type, {"$.#hierarchy[0]": "md1"}, battle_paths=battle_paths)
+            component_by_type, {"$.#hierarchy[0]": "md1"})
 
 
 class MapMotionTest(unittest.TestCase):
@@ -83,7 +83,7 @@ class MapMotionTest(unittest.TestCase):
         glb = GlbBuilder()
         glb.meshes.append({"primitives": []})
         glb.add_node(0, WORLD, "aircraft")
-        schedules = write_rigid_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped)
+        schedules = write_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped)
         blob = glb.finish("test", {"mapMotions": schedules})
         length = struct.unpack_from("<I", blob, 12)[0]
         doc = json.loads(blob[20:20+length])
@@ -138,16 +138,15 @@ class MapMotionTest(unittest.TestCase):
         tracks.append({"uid": "second-joint", "channels": tracks[-1]["channels"]})
         instances = [("aircraft", WORLD, 2, 3, MAIN_PATH, "SkinnedMesh", 0, None)]
         with patch("export_map_motion.read_attachment_clip", return_value=(duration, tracks)):
-            motions, skipped = collect_rigid_map_motion(
-                Path("client"), entities, instances, {2: group}, component_by_type, {},
-                battle_paths=switches, active_state_paths=switches)
+            motions, skipped = collect_map_motion(
+                Path("client"), entities, instances, {2: group}, component_by_type, {}, active_state_paths=switches)
         self.assertEqual(skipped, {})
         glb = GlbBuilder()
         glb.meshes.append({"primitives": [{"attributes": {}}]})
         glb.add_node(0, WORLD, "aircraft")
         glb.add_node(0, WORLD, "initial")
         mounts = {}
-        schedules = write_rigid_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped, mounts_by_path=mounts)
+        schedules = write_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped, mounts_by_path=mounts)
         self.assertEqual(schedules[0]["startEvent"], "battleStart")
         self.assertEqual(schedules[0]["delay"], .25)
         self.assertEqual(len(glb.animations[0]["channels"]), 6)
@@ -167,6 +166,37 @@ class MapMotionTest(unittest.TestCase):
         self.assertEqual([row["after"] for row in events], [False, True])
         self.assertEqual(glb.nodes[-1]["children"], [mounts[MAIN_PATH]])
         self.assertTrue(glb.nodes[-1]["extras"]["mapInitiallyHidden"])
+
+    def test_static_battle_switch_needs_both_authored_branches(self):
+        def mesh(name):
+            return {"name": name, "components": {"0": {"comp.typename": "RenderComponent"}}}
+
+        node = {"name": "tower", "#hierarchy": [mesh("tower"), mesh("debris")], "components": {
+            "0": {"comp.typename": "StateSwitcherComponent", "ssc.statesCount": 2,
+                  "ssc.activeState": 0, "ssc.state0": "tower", "ssc.state1": "debris"},
+            "1": {"comp.typename": "ActionComponent", "0000": {
+                "act.type": 9, "act.event": 2, "act.entityName": "*** Self ***",
+                "act.userEventId": "onBattleStart", "act.delay": 3., "act.delayVariation": 0,
+                "act.stateActivated": 0, "act.switchIndex": 1,
+            }},
+        }}
+        scene = {"#hierarchy": [node]}
+        switches = collect_battle_motion_switches(list(iter_entities_recursive(scene)), component_by_type)
+        owner = "$.#hierarchy[0]"
+        self.assertIsNone(switches[owner].motion_path)
+        counts = {owner: (1, 1)}
+        glb = GlbBuilder()
+        for mesh_index in range(2):
+            glb.add_node(mesh_index, WORLD, f"batch-{mesh_index}")
+        nodes = {owner + ".#hierarchy[0]": [0], owner + ".#hierarchy[1]": [1]}
+        events = write_battle_motion_visibility(glb, switches, {}, nodes, counts, {})
+        self.assertEqual([(r["at"], r["after"]) for r in events], [(3., False), (3., True)])
+        self.assertEqual(glb.nodes[-1]["children"], [1])
+        self.assertTrue(glb.nodes[-1]["extras"]["mapInitiallyHidden"])
+        skipped = {}
+        del nodes[owner + ".#hierarchy[1]"]
+        self.assertFalse(write_battle_motion_visibility(glb, switches, {}, nodes, counts, skipped))
+        self.assertIn(owner, skipped)
 
     def test_partial_bindings_fail_closed(self):
         scene, _, render = _scene()
@@ -191,7 +221,7 @@ class MapMotionTest(unittest.TestCase):
         del scope["components"]
         motions, skipped = _collect(scene, _group())
         glb = GlbBuilder()
-        self.assertEqual(write_rigid_map_motion(glb, motions, {}, skipped), [])
+        self.assertEqual(write_map_motion(glb, motions, {}, skipped), [])
         self.assertEqual(glb.animations, [])
         self.assertIn("were not exported", skipped[MAIN_PATH])
 
@@ -213,14 +243,14 @@ class MapMotionTest(unittest.TestCase):
         self.assertEqual(set(before), {MAIN_PATH})
         wreck_path, = before[MAIN_PATH].after
         self.assertTrue(wreck_path.endswith(".#hierarchy[0].#hierarchy[1]"))
-        motions, skipped = _collect(scene, _group(), before)
+        motions, skipped = _collect(scene, _group())
         self.assertFalse(skipped)
         glb = GlbBuilder()
         glb.meshes.append({"primitives": []})
         glb.add_node(0, WORLD, "aircraft")
         glb.add_node(0, WORLD, "wreck")
         by_path = {}
-        write_rigid_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped, by_path)
+        write_map_motion(glb, motions, {MAIN_PATH: [0]}, skipped, by_path)
         self.assertEqual(by_path[MAIN_PATH]["startEvent"], "battleStart")
         self.assertEqual(by_path[MAIN_PATH]["repeats"], 1)
         tracks = write_fragment_visibility(glb, before, by_path, {wreck_path: [1]}, {MAIN_PATH: 1})

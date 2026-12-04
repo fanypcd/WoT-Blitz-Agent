@@ -6,6 +6,8 @@
 
 诺曼底坠机的有限动作由 `onBattleStart` 启动。Steam 客户端在 `0xb907c7` 将 `act.event=3` 注册为 Motion Fragment Finish。动作类型 8 和 9 共用 `0xb7bcbe` 分支，经 `0xdc8cb0` 检查并排队切换。反序列化在 `0xb78dc1` 把 `act.stateActivated` 存入描述记录的 +0x0c，在 `0xb78dd9` 把 `act.switchIndex` 存到 +0x28。执行记录的类型和索引分别在 +0x04 和 +0x0c，对应描述记录 +0x20 和 +0x28。输出的目标状态读取 `act.switchIndex`。源动画约 9.700 秒，播放速率 0.8，约开战 12.125 秒切到作者声明的四件残骸网格，保留其贴图、光照图与 UV。 `mapVisibility` 通过 `node, at, before, after` 记录开战相对时间和两侧状态。地面扬尘和碎屑六层在第 11.6 秒启动。空爆三层在两个目标上的动作片段结束和第 12.25 秒各触发一次，导出 12 条时间轴记录。DAVA 启动动作先执行 `Stop(true)` 再执行 `Start()`，更早一组由 `stopAt` 在重触发时切断。两层地面火光在第 13 秒启动。这些记录均包含 `startEvent: "battleStart"`。回放的起始状态始终可从时间轴重新求出。重开事件与缺少开战记录的回放没有可靠的触发时基。
 
+同一 SC2动作结构也用于独立骨骼动作和静态场景切换。诺曼底的两架额外飞机各以 0.25 倍速单次播放约 9.7 秒的 DVAF 轨道，播放完成回到首帧。矿山的矿塔在开战 3 秒由完好切到作者指定的两个残骸批次，邻接倒塌网格在第 3.2 秒以 5 倍速单次播放约 15.042 秒的轨道。荷兰的风车在 3.6 秒由完好网格切换到两个破损批次。静态和带骨架的分支均核对全部作者网格批次，分支缺失或骨骼无法绑定时保留初始状态。
+
 荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 和 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 delay 线性推进。导出 `dynamicFog`，累加得到每个绝对键时间。消费端核对 `VERTEX_FOG`、`FOG_LINEAR` 以及逐图颜色和限制，采用 `vp-fog-math.slh` 中的视空间欧氏距离和雾上限。未到开战时沿用地图静态雾参数。当前支持地形、常规布景、光照图、树、草和地图粒子。荒原无水体材质，半空间和大气分支暂不接入。
 
 荷兰八层固定发光的线性透明度和颜色键保留在 glTF，主相机使用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。贴图和软深度仍各自走原源字段。 `ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移，再应用保持长度的变换。现对同类发射器都按该顺序处理，影响梅德韦德科沃的十层和荷兰发光位置。
