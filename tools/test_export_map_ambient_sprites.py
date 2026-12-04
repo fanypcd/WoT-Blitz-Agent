@@ -167,6 +167,21 @@ def test_one_shot_stretched_rate_preserves_two_planes_native_fresnel_and_constan
         assert row["alphaOverLife"] == [[0., alpha]] and row["alpha"] == 1.
 
 
+def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4, "forces": [],
+             "size3d": [1, 1, 1], "life": .3, "number": 100, "startTime": 0, "endTime": .1,
+             "particleOrientation": 1, "blending": 1, "inheritPosition": False, "velocity": 2}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "emissionVector": [0, "destroyDirection"], "emissionVelocityVector": [3, 4, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 1., simulate_single=True)
+    assert rate and sprite["singleParticle"] is True
+    assert sprite["speed"] == 10 and sprite["birthWindow"] == [0, .1]
+    assert _battle_one_shot_layer(layer, {**emitter, "type": 1}, 1., simulate_single=True) == (None, False)
+    assert _battle_one_shot_layer({**layer, "life": .05}, emitter, 1., simulate_single=True) == (None, False)
+
+
 def test_scene_rate_loop_exports_the_original_local_restart_ranges():
     from export_map_ambient_sprites import _scene_loop_layer
 

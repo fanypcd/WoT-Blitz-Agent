@@ -326,7 +326,7 @@ def _particle_sprite(layer, emitter, *, allow_inherit=False, allow_spin_curve=Fa
     if emitter.get("generateOnSurface") and shape != "sphere":
         return None
     if emitter.get("emissionVelocityVector") is not None:
-        # Custom velocity directions need a second rotation applied to speed only.
+        # A velocity input may also read a runtime property modulator.
         return None
     emission_vector = emitter.get("emissionVector", [0.0, 0.0, 1.0])
     emission = _emission_quat(emission_vector)
@@ -730,7 +730,7 @@ def _birth_tint(raw):
     return curves
 
 
-def _battle_one_shot_layer(layer, emitter, duration):
+def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False):
     # Import only on the map path. Attachment normalization imports the core
     # particle decoder above and also owns the fully decoded curve/force types.
     from export_attachment_particles import (
@@ -746,7 +746,21 @@ def _battle_one_shot_layer(layer, emitter, duration):
         fuse_edges = _fuse_blend_edges(layer)
     except ValueError:
         return None, False
-    if layer.get("isSingle") is True:
+    single = layer.get("isSingle") is True
+    if single and simulate_single:
+        life = layer.get("life")
+        if not _finite(life) or life < end - start:
+            return None, False
+        # TYPE_SINGLE_PARTICLE emits on the first eligible update and cannot
+        # replenish before this emission window ends.
+        layer = {**layer, "isSingle": False, "number": 1.0, "numberVariation": 0.0}
+        velocity = emitter.get("emissionVelocityVector")
+        if (emitter.get("type") == 0 and emitter.get("shockwaveMode") == 0
+                and layer.get("particleOrientation") == 1 and _emission_quat(velocity) is not None):
+            # Rotating a point spawn does not move it. Its independent
+            # velocity remains the authored input, even with a position modulator.
+            emitter = {**emitter, "emissionVector": velocity, "emissionVelocityVector": None}
+    elif single:
         if layer.get("isLong") or any(layer.get(key) not in (None, [0, 0, 0], (0, 0, 0))
                                       for key in ("angleVariation3d", "spin3d", "spinVariation3d")):
             return None, False
@@ -810,6 +824,8 @@ def _battle_one_shot_layer(layer, emitter, duration):
     if fuse_edges is not None:
         sprite["fuseBlendEdges"] = fuse_edges
     sprite.update(mapSingleCycle=True, birthWindow=[start, end])
+    if single:
+        sprite["singleParticle"] = True
     return sprite, True
 
 
@@ -866,6 +882,37 @@ def _battle_burst_starts(entities, component, fragment_times):
     return {target: sorted(times) for target, times in starts.items() if target not in blocked}
 
 
+def _destruction_particle_starts(entities, component):
+    from attachment_preview_actions import _resolve_targets
+    from export_map_motion import collect_motion_wreck_paths
+
+    parents = {wreck.rpartition(".#hierarchy[")[0]: wreck
+               for wreck in collect_motion_wreck_paths(entities, component)}
+    starts, blocked = {}, set()
+    paths = {id(entity): path for path, entity in entities}
+    for path, entity in entities:
+        wreck = parents.get(path)
+        if wreck is None:
+            continue
+        for action in (component(entity, "ActionComponent") or {}).values():
+            if (not isinstance(action, dict) or action.get("act.type") != PARTICLE_START
+                    or not isinstance(target := action.get("act.entityName"), str)):
+                continue
+            matches = _resolve_targets(entity, target)
+            if len(matches) != 1 or not paths[id(matches[0])].startswith(wreck + ".#hierarchy["):
+                continue
+            target_id = id(matches[0])
+            delay = action.get("act.delay")
+            if (action.get("act.event") != 11 or action.get("act.stateActivated") != 1
+                    or action.get("act.delayVariation") != 0 or action.get("act.stopAfterNRepeats") != 1
+                    or action.get("act.stopWhenEmpty") is not False or action.get("act.switchIndex") != -1
+                    or not _finite(delay) or delay < 0 or target_id in starts):
+                blocked.add(target_id)
+            else:
+                starts[target_id] = (entity["id"], delay)
+    return {target: row for target, row in starts.items() if target not in blocked}
+
+
 def _append_scheduled(sprites, layer, delays):
     for index, delay in enumerate(delays):
         entry = {**layer, "offset": delay}
@@ -901,6 +948,7 @@ def export_scene_ambient_sprites(
     sprites = []
     entities = list(entities)
     burst_starts = _battle_burst_starts(entities, component_by_type, fragment_times or {})
+    destruction_starts = _destruction_particle_starts(entities, component_by_type)
     external_targets = set()
     for _, owner in entities:
         for item in (component_by_type(owner, "ActionComponent") or {}).values():
@@ -919,19 +967,24 @@ def export_scene_ambient_sprites(
         action = component_by_type(entity, "ActionComponent") or {}
         effect = component_by_type(entity, "ParticleEffectComponent")
         lod = component_by_type(entity, "LodComponent")
-        if not effect or not lod or entity.get("visibility", 0) & 3:
+        destruction = destruction_starts.get(id(entity))
+        if not effect or not lod or (entity.get("visibility", 0) & 3 and destruction is None):
             continue
         controls = [item for item in action.values() if isinstance(item, dict)
                     and item.get("act.entityName") in ("*** Self ***", entity.get("name"))]
         own_starts = [item for item in controls if item.get("act.event") == SCENE_ADDED
                       and item.get("act.type") == PARTICLE_START]
-        battle_start = not own_starts
+        battle_start = not own_starts and destruction is None
         duration = effect.get("pe.effectDuration")
         if not (_finite(duration) and duration > 0 and effect.get("pe.startFromTime") == 0):
             continue
         effect_repeats = effect.get("pe.repeatsCount")
         delays = burst_starts.get(id(entity))
-        one_shot = battle_start and delays is not None and effect_repeats in (1, 0xFFFFFFFF)
+        one_shot = (battle_start and delays is not None or destruction is not None) and effect_repeats in (1, 0xFFFFFFFF)
+        if destruction is not None:
+            if not one_shot or controls or effect.get("pe.clearOnRestart") is not True:
+                continue
+            delays = [destruction[1]]
         looping = False
         delay_variation = 0.0
         if not one_shot:
@@ -954,8 +1007,14 @@ def export_scene_ambient_sprites(
                 continue
             delays = [delay]
         transform = world_transform(entity)
-        if not _is_unit_scale(transform["scale"]):
-            continue
+        scale = transform["scale"]
+        if not _is_unit_scale(scale):
+            # Destroy effects with inheritScale disabled preserve rotated
+            # vector length. A uniform positive scale cancels in that transform.
+            if (destruction is None or effect.get("pe.inheritScale") is not False
+                    or len(scale) != 3 or not all(_finite(value) and value > 0 for value in scale)
+                    or not _is_unit_scale([value / scale[0] for value in scale])):
+                continue
         rotation = transform["rotation"]
         rotated = rotation != IDENTITY_QUAT
         if rotated and not (len(rotation) == 4 and all(_finite(v) for v in rotation)):
@@ -987,7 +1046,7 @@ def export_scene_ambient_sprites(
                 if nested is not None:
                     sprite, particles = nested, True
                 elif one_shot:
-                    sprite, particles = _battle_one_shot_layer(layer, emitter, duration)
+                    sprite, particles = _battle_one_shot_layer(layer, emitter, duration, simulate_single=destruction is not None)
                 else:
                     sprite = _scene_loop_layer(layer, emitter, duration) if looping else None
                     particles = sprite is not None
@@ -1003,6 +1062,10 @@ def export_scene_ambient_sprites(
                 source = layer.get("spritePath")
                 if sprite is None or not isinstance(source, str):
                     continue
+                if destruction is not None:
+                    if not particles:
+                        continue
+                    sprite["destructibleId"] = destruction[0]
                 if battle_start:
                     # The steady rate renderer can represent an uninterrupted
                     # full effect window; finite or intermittent actions need
