@@ -1636,9 +1636,9 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   FireHouse 的 `smoke1`、烟囱 `smoke`（colorOverLife 渐变 + 30FPS 帧动画）、掩体的
   长寿命 smoke / fire / glow、燃烧坦克的 fire / smoke / sparks（双风场 +
   velocityOverLife）。导出写 `scenes[0].extras.ambientParticles`，固定火焰继续写
-  `ambientSprites`（两者互不混入）。其余地图的进场粒子尚未导出（导出器仍只对
-  `33_neptune_nt` 启用；另 30 个有进场粒子的场景共 1,578 层，其中 1,364 层当前解析器
-  仍 fail-closed、214 层已可解析但受地图门禁限制，见 map-render-align-audit J1）。
+  `ambientSprites`（两者互不混入）。导出器对所有地图按同一套进场动作、循环、发射器和图集契约处理。
+  粒子与固定精灵继承最近一层实体客户端变体标签 `mdVariant`，与静态场景共用
+  `variantByMapId`。附件仍使用原有独立发射器解析。
 
 **挂件动效 `material.extras.wotbTextureScroll`（`tools/export_tank_glb.py`）**：
 `{speed:[u,v], offset:[u,v], additiveTint?:[r,g,b,a]}`。`speed/offset` 来自

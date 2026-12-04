@@ -1341,3 +1341,5 @@ https://assets.wotbtools.com` PASS。前端已上线无需再动——百科 DPM
   先查 [wotbtools-cross-reference.md](wotbtools-cross-reference.md) 是否已有裁决。
 - 历史推导过程不在工作区文件中保留，需要时查 git 历史。
 - `examples/`（逆向探针脚本）与 `tmp_*/`（分析转储）不入库，文档中提及处仅作证据出处记录。
+
+- 2026-12-04 地图常驻粒子导出适用全部地图，固定精灵和速率粒子沿用客户端变体标签。覆盖与约定见 [数据来源](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)。
