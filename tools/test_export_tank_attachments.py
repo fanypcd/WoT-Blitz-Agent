@@ -586,6 +586,8 @@ class AttachmentSlotsTests(unittest.TestCase):
                  "colorOverLife": 0xffffffff, "frameOverLifeFPS": 0,
                  "enableFlow": True, "flowmapPath": "flow", "flowmapSampler": 0x201150,
                  "flowSpeed": .5, "flowOffset": 1.,
+                 "enableUvScale": True, "uvScale": [2., 3.],
+                 "enableUvScroll": True, "uvScrollSpeed": [.1, .2],
                  "enableNoise": True, "noisePath": "noise", "noiseSampler": 0x201150,
                  "noiseScale": .02, "enableNoiseScroll": True,
                  "noiseUScrollSpeed": 1., "noiseVScrollSpeed": 1.}
@@ -602,6 +604,8 @@ class AttachmentSlotsTests(unittest.TestCase):
         self.assertEqual(row["flow"]["speed"], .5)
         self.assertEqual(row["flow"]["strength"], 1.)
         self.assertEqual(row["flow"]["rect"], [0, 0, 1, 1])
+        self.assertEqual(row["flow"]["uvScale"], [2., 3.])
+        self.assertEqual(row["flow"]["uvSpeed"], [.1, .2])
         self.assertIn("texture", row["flow"])
         self.assertEqual(row["noise"]["speed"], [1., 1.])
         self.assertEqual(row["noise"]["strength"], .02)

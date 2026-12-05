@@ -15,7 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
 
 from export_tank_camouflage import (  # noqa: E402
-    flatten_entities, resolve_slot_candidates, slot_records,
+    flatten_entities, resolve_slot_candidates, slot_records, stable_source_entities,
 )
 from export_tank_camouflage_media import crop_icon  # noqa: E402
 
@@ -92,6 +92,22 @@ def test_icon_without_padding_is_byte_exact():
     assert cropped == raw
     assert crop is None
     assert source_size == [8, 8]
+
+
+def test_diagnostic_entity_ids_are_record_positions():
+    result = {"body": {"attachmentSkins": [
+        {"entity": "gatling_draw_silhouette", "sourceEntity": 2075363678336},
+        {"entity": "turret", "sourceEntity": 2284492973632},
+    ]}}
+    stable = stable_source_entities(result)
+    assert stable is result
+    assert [r["sourceEntity"] for r in stable["body"]["attachmentSkins"]] == [0, 1]
+
+
+def test_diagnostic_entity_ids_leave_scenes_without_skins_alone():
+    result = {"preset": "plain", "body": {"attachmentSkins": []}}
+    assert stable_source_entities(result) == {"preset": "plain", "body": {"attachmentSkins": []}}
+    assert stable_source_entities({"preset": "plain"}) == {"preset": "plain"}
 
 
 if __name__ == "__main__":

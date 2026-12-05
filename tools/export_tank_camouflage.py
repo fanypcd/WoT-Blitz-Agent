@@ -345,6 +345,20 @@ def resolve_slot_candidates(slots: dict, name: str):
             if row[0].get("template") == name]
 
 
+def stable_source_entities(result: dict) -> dict:
+    """Serialize deterministic entity keys in the diagnostic model.json.
+
+    ``sourceEntity`` correlates skin records with motion schedules inside one
+    export run; it is a Python object id and changes between runs. Replace it
+    with the record's position so a re-export is byte-identical.
+    """
+    body = result.get("body")
+    skins = body.get("attachmentSkins") if isinstance(body, dict) else None
+    for index, record in enumerate(skins or ()):
+        record["sourceEntity"] = index
+    return result
+
+
 def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                   parts: dict) -> dict:
     from copy import deepcopy
@@ -624,7 +638,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     result = {**metas[0], "partial": any(meta["partial"] for meta in metas)}
     if preview:
         result["previewStates"] = preview
-    return result
+    return stable_source_entities(result)
 
 
 def save_texture(store: TexStore, reference: str, path: Path) -> dict:

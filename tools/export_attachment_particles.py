@@ -259,7 +259,7 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
         "forces", "simplifiedForces",
         "enableAlphaRemap",
         "enableVertexAnimation", "isDisabled",
-        "waterDeformation", "enableUvScale", "enableUvScroll",
+        "waterDeformation",
         "foregroundEffect", "useThreePointGradient",
     )):
         return None
@@ -311,6 +311,15 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
                     "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation",
                     "flowSpeedOverLife", "flowOffsetOverLife"))):
             return None
+    if any(layer.get(k) for k in ("enableUvScale", "enableUvScroll")):
+        if not layer.get("enableFlow"):
+            return None
+        for key in ("uvScale", "uvScrollSpeed"):
+            value = layer.get(key)
+            if value is not None and not (
+                    isinstance(value, list) and len(value) == 2
+                    and all(isinstance(v, (int, float)) and np.isfinite(v) for v in value)):
+                return None
     if layer.get("enableMask") is True:
         if (not isinstance(layer.get("maskSpritePath"), str)
                 or any(layer.get(k) for k in (
@@ -1813,7 +1822,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             flow = {"texture": texture_id, "rect": rects[0][:4],
                                     "speed": float(layer["flowSpeed"]),
                                     "strength": float(layer["flowOffset"]),
-                                    "uvScale": [1.0, 1.0], "uvSpeed": [0.0, 0.0]}
+                                    "uvScale": ([float(v) for v in layer.get("uvScale", [1.0, 1.0])]
+                                                if layer.get("enableUvScale") else [1.0, 1.0]),
+                                    "uvSpeed": ([float(v) for v in layer.get("uvScrollSpeed", [0.0, 0.0])]
+                                                if layer.get("enableUvScroll") else [0.0, 0.0])}
                             for entry in fixed:
                                 entry["flow"] = flow
                         if layer.get("enableNoise") is True:
