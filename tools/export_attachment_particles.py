@@ -17,7 +17,7 @@ from typing import Iterator
 
 import numpy as np
 
-from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite
+from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite, _soft_depth_slope
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
     state_keep_children,
@@ -226,15 +226,6 @@ def _single_entry(layer: dict, emitter: dict, position, basis, texture, frames,
     if basis is not None:
         entry["basis"] = basis
     return entry
-
-
-def _soft_depth_slope(layer: dict) -> float | None:
-    if layer.get("softParticles") is not True:
-        return None
-    slope = layer.get("depthDifferenceSlope", 2.0)
-    if not (type(slope) in (int, float) and np.isfinite(slope) and slope > 0):
-        raise ValueError("Invalid soft-particle depthDifferenceSlope")
-    return float(slope)
 
 
 def _fuse_blend_edges(layer: dict) -> list[float] | None:
@@ -488,7 +479,7 @@ def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, o
             "rate": rate, "life": life, "start": start, "end": end, "duration": duration, "offset": offset}
 
 
-def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration, offset):
+def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration, offset, *, allow_overlap=False):
     """Stationary, Z-facing meshes with a single particle or nonoverlapping births."""
     if (emitter.get("type") != 0 or emitter.get("shortEffect") or emitter.get("generateOnSurface")
             or layer.get("particleOrientation") != 8 or layer.get("cullMode") != 2
@@ -515,7 +506,7 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
             return None
     rate = 1.0 if single else layer.get("number")
     if not (isinstance(rate, (int, float)) and np.isfinite(rate) and rate > 0
-            and (single or (not layer.get("numberVariation") and rate * life <= 1))):
+            and (single or (not layer.get("numberVariation") and (allow_overlap or rate * life <= 1)))):
         return None
     packed = layer.get("colorOverLife", layer.get("colorRandom"))
     color, channels = _color(packed)
@@ -913,8 +904,12 @@ def _constant_particle_forces(layer, life):
         if force.get("forceIsActive") is False:
             continue
         kind, power = force.get("forceType"), force.get("dragForceLine")
+        if kind not in ("drag", "grav"):
+            # Wind forces are handled by the separate wind stack. An unsupported
+            # wind must not hide a supported drag/gravity entry in the same layer.
+            continue
         start, end = force.get("startTime"), force.get("endTime")
-        if (kind not in ("drag", "grav") or force.get("isGlobal") or not force.get("worldAlign")
+        if (force.get("isGlobal") or not force.get("worldAlign")
                 or not force.get("dragForceInfinityRange") or force.get("killParticles")
                 or not isinstance(power, list) or len(power) != 3
                 or not all(isinstance(v, (int, float)) and np.isfinite(v) for v in (*power, start, end))
