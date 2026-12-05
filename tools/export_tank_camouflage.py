@@ -345,6 +345,20 @@ def resolve_slot_candidates(slots: dict, name: str):
             if row[0].get("template") == name]
 
 
+def stable_source_entities(result: dict) -> dict:
+    """Serialize deterministic entity keys in the diagnostic model.json.
+
+    ``sourceEntity`` correlates skin records with motion schedules inside one
+    export run; it is a Python object id and changes between runs. Replace it
+    with the record's position so a re-export is byte-identical.
+    """
+    body = result.get("body")
+    skins = body.get("attachmentSkins") if isinstance(body, dict) else None
+    for index, record in enumerate(skins or ()):
+        record["sourceEntity"] = index
+    return result
+
+
 def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                   parts: dict) -> dict:
     from copy import deepcopy
@@ -426,6 +440,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     root_hide_times=hide_times, particle_loop_times=loop_times,
                     switch_timelines=switch_timelines)
                 extra |= action_partial
+                for node, components, _ in visit(scene_obj):
+                    timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
+                    if timeline and any(index < 0 for _, index in timeline):
+                        extra |= any("ParticleEffectComponent" in child for _, child, _ in visit(node))
                 # Events outside PREVIEW_EVENTS (OnStartCustomEffects, LoopEvent,
                 # ...) have no state mapping. Keep the previous always-on result
                 # and flag the state instead of silently dropping the effect.
@@ -436,13 +454,19 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             return starts, motion_starts, hide_times, loop_times, switch_timelines, extra
 
         def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False,
-                            effect_starts=None):
+                            effect_starts=None, model_stats=None):
             nonlocal partial
+            model_stats = model_stats or {}
+            joints = {record["sourceEntity"]: record["joints"]
+                      for record in model_stats.get("attachmentSkins", ())}
+            meshes, stripes = [], []
             particles, sprites, diagnostics = export_attachment_particles(
                 source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose,
-                effect_starts=effect_starts)
+                effect_starts=effect_starts, joint_nodes=joints, mesh_entries=meshes,
+                branch_nodes=model_stats.get("attachmentParticleBranches"), stripe_entries=stripes)
             by_anchor = {}
-            for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites)):
+            for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites),
+                                 ("ambientMeshParticles", meshes), ("attachmentStripes", stripes)):
                 for entry in entries:
                     name = entry.pop("poseAnchor", anchor)
                     by_anchor.setdefault(name, {}).setdefault(key, []).append(entry)
@@ -496,14 +520,11 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         # preset state script below, exactly like the single-state export did.
         for entry in plan:
             part_scene = deepcopy(entry["scene"])
-            starts, motion_starts, hide_times, _, switch_timelines, part_partial = evaluate(
-                part_scene, state)
-            partial |= part_partial
-            # A state variant is baked at t=0. A delayed switch or a root hide
-            # inside a mounted part has no per-part time base here.
-            partial |= bool(switch_timelines or hide_times)
+            starts, motion_starts, hide_times, loop_times, switch_timelines, part_partial = evaluate(part_scene, state)
+            partial |= part_partial or bool(loop_times)
             exported = 0
             for slot, base_transform, anchor in entry["targets"]:
+                first_part_root = len(attachment_roots)
                 slot_trs = slot["transform"]
                 transform = compose_static(base_transform, {"tc.localTranslation": slot_trs["position"],
                                                             "tc.localRotation": slot_trs["quaternion"],
@@ -514,16 +535,23 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                         entry["path"], glb, textures[entry["path"]], "semantic",
                         entry["path"].name, scene=part_scene, authored_pose=True,
                         initial_transform=transform, image_format="png", require_lod_component=False,
-                        texture_motion=True, attachment_skin=True, skip_missing_base=True)
+                        texture_motion=True, attachment_skin=True, skip_missing_base=True,
+                        attachment_switches=switch_timelines)
+                partial |= bool(stats.get("unresolved_attachment_switch")
+                                or (switch_timelines and not entry["companion"]))
                 effects = collect_effects(entry["path"], part_scene, transform, anchor,
-                                          effect_starts=starts)
-                if not roots and not (effects.get("rendered") or effects.get("rendered_sprite")):
+                                          effect_starts=starts, model_stats=stats)
+                if not roots and not any(count for key, count in effects.items() if key.startswith("rendered")):
                     continue
                 add_motion(entry["path"], stats, motion_starts)
                 if anchor is not None:
                     for index in roots:
                         glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor
                 attachment_roots.extend(roots)
+                if hide_times:
+                    group = glb.node(entry["item"], children=attachment_roots[first_part_root:])
+                    glb.nodes[group]["extras"] = {"wotbAttachmentVisibility": [[0, True], [min(hide_times), False]]}
+                    attachment_roots[first_part_root:] = [group]
                 installed.add(entry["item"])
                 exported += 1
                 # Part scenes follow the attachment contract: a material whose
@@ -558,14 +586,13 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         starts, motion_starts, hide_times, loop_times, switch_timelines, main_partial = evaluate(
             variant_scene, state)
         partial |= main_partial
-        # Timed switches cannot be baked into a single state pose; the
-        # pre-switch branch stays visible and the state is flagged partial.
-        partial |= bool(switch_timelines)
         first_body_node = len(glb.nodes)
         roots, stats, _ = export_visual(model, glb, textures[model], "semantic",
                                         model.name.removesuffix(".sc2.dvpl"), scene=variant_scene,
                                         preset=preset, authored_pose=True, image_format="png",
-                                        texture_motion=True, attachment_skin=True)
+                                        texture_motion=True, attachment_skin=True,
+                                        attachment_switches=switch_timelines)
+        partial |= bool(stats.get("unresolved_attachment_switch"))
         if not roots:
             raise ValueError(f"No drawable geometry in {model.name}")
         required_textures.extend(stats.get("required_tex_fail", []))
@@ -579,7 +606,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     node.setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = name
         add_motion(model, stats, motion_starts)
         stats["particles"] = collect_effects(model, variant_scene, track_pose=True,
-                                             effect_starts=starts)
+                                             effect_starts=starts, model_stats=stats)
         if hide_times:
             extras["wotbAttachmentHideAt"] = min(hide_times)
         if loop_times:
@@ -611,7 +638,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     result = {**metas[0], "partial": any(meta["partial"] for meta in metas)}
     if preview:
         result["previewStates"] = preview
-    return result
+    return stable_source_entities(result)
 
 
 def save_texture(store: TexStore, reference: str, path: Path) -> dict:

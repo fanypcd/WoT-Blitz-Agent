@@ -1,6 +1,7 @@
 """Check attachment mounts, animation bindings, and particle preview selection."""
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import random
 import struct
@@ -12,6 +13,7 @@ import zlib
 import numpy as np
 
 from export_attachment_effects import animation_clip, declared_attachment_parts, emitter_layers, sprite_bindings
+from export_attachment_flow import material_track
 from export_attachment_motion import add_attachment_animation
 from attachment_preview_actions import (Action, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
@@ -487,6 +489,183 @@ class AttachmentSlotsTests(unittest.TestCase):
         }}}]}
         self.assertEqual(attachment_actions(scene, report_unsupported=True), ([], {"OnShoot"}))
         self.assertEqual(attachment_actions(scene), ([], set()))
+
+    def test_switch_action_alias_uses_the_existing_trigger_and_target_rules(self):
+        switch = {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                  "ssc.state0": "closed", "ssc.state1": "open"}
+        action = {"act.type": 9, "act.event": 2, "act.userEventId": "OnShoot",
+                  "act.entityName": "*** Self ***", "act.delay": 0,
+                  "act.switchIndex": 1, "act.stopAfterNRepeats": -1}
+        scene = {"#hierarchy": [{"name": "hatch", "components": {
+            "0": switch,
+            "1": {"comp.typename": "ActionComponent", "0": action,
+                  "1": {**action, "act.event": 8, "act.userEventId": "UnknownTrigger", "act.switchIndex": 0},
+                  "2": {**action, "act.userEventId": "KillEnemy", "act.switchIndex": 2}},
+        }}]}
+
+        actions, pending = attachment_actions(scene, report_unsupported=True)
+        self.assertEqual([value.kind for value in actions], [8])
+        self.assertEqual(pending, {"UnknownTrigger", "KillEnemy"})
+        self.assertEqual(preview_states(scene), ("garage", "battle", "shoot"))
+        _, partial = apply_attachment_preview(scene, actions, ("OnShoot",))
+        self.assertFalse(partial)
+        self.assertEqual(switch["ssc.activeState"], 1)
+
+    def test_native_flow_quad_bakes_the_client_atlas_clock_and_mask(self):
+        effect = {"name": "flow", "components": {"0": {
+            "comp.typename": "ParticleEffectComponent", "pe.effectDuration": 1.,
+            "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0, "pe.inheritScale": False,
+            "pe.emitters": [{"emitter.position": [0, 0, 0]}]}}}
+        layer = {"layerType": "particles", "activeLODS": [True] * 4, "spritePath": "sprite",
+                 "spriteSampler": 0x201150, "flowmapPath": "flow", "flowmapSampler": 0x201150,
+                 "maskSpritePath": "mask", "maskSampler": 0x201150, "enableMask": True,
+                 "enableFlow": True, "enableFlowAnimation": True, "frameOverLifeEnabled": True,
+                 "loopSpriteAnimation": True, "blending": 1, "particleOrientation": 1,
+                 "number": 120, "life": .05, "startTime": 0., "endTime": .1,
+                 "size3d": [1, 1, 1], "alphaOverLife": 1., "frameOverLifeFPS": 30}
+        emitter = {"name": "flame", "type": 1, "size": [1, 1, 0], "emissionVector": [0, 0, 1],
+                   "layers": [layer]}
+        atlas = (b"pixels", [[0, 0, .5, 1], [.5, 0, .5, 1]])
+        entries = []
+        glb = Glb()
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas", return_value=atlas),
+              patch("export_attachment_flow._atlas", return_value=atlas)):
+            particles, sprites, stats = export_attachment_particles(
+                {"#hierarchy": [effect]}, Path("source.sc2.dvpl"), glb, Path("."),
+                effect_starts={id(effect): 0.}, mesh_entries=entries)
+
+        self.assertEqual((particles, sprites), ([], []))
+        self.assertEqual(stats, {"rendered_native_flow": 1})
+        self.assertTrue(entries)
+        row = entries[0]
+        self.assertTrue(row["single"])
+        self.assertTrue(row["loopFrames"])
+        self.assertEqual(row["rect"], [0, 0, .5, 1])
+        self.assertEqual(row["nativeAtlas"]["flowFrames"], [[0, 0, .5, 1], [.5, 0, .5, 1]])
+        # The client's mask channel only applies to mesh particle layers.
+        self.assertNotIn("maskFrames", row["nativeAtlas"])
+        self.assertEqual(len(row["nativeAtlas"]["keys"]), math.ceil(.05 / (1 / 60)) + 1)
+        self.assertTrue(all(len(key) == 9 for key in row["nativeAtlas"]["keys"]))
+        self.assertAlmostEqual(row["nativeAtlas"]["keys"][0][0], 0.)
+        self.assertIsNone(row["motion"]["facing"])
+        self.assertIn("mesh", row)
+        self.assertIn("texture", row)
+
+    def test_emitter_rotation_rotates_the_spawn_offset(self):
+        effect = {"name": "rotated", "components": {"0": {
+            "comp.typename": "ParticleEffectComponent", "pe.effectDuration": 1.,
+            "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0, "pe.inheritScale": False,
+            "pe.emitters": [{"emitter.position": [1, 0, 0],
+                             "emitter.rotation": [0, 0, 2 ** -.5, 2 ** -.5]}]}}}
+        layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4,
+                 "spritePath": "sprite", "spriteSampler": 0x201150,
+                 "particleOrientation": 2, "blending": 3, "size3d": [.1, .2, 0],
+                 "life": 1., "startTime": 0., "endTime": .1, "alphaOverLife": 1.,
+                 "colorOverLife": 0xffffffff, "frameOverLifeFPS": 0}
+        emitter = {"type": 0, "layers": [layer]}
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas",
+                    return_value=(b"pixels", [[0, 0, 1, 1]]))):
+            _, sprites, stats = export_attachment_particles(
+                {"#hierarchy": [effect]}, Path("source.sc2.dvpl"), Glb(), Path("."),
+                effect_starts={id(effect): 0.})
+
+        self.assertEqual(stats, {"rendered_sprite": 1})
+        np.testing.assert_allclose(sprites[0]["position"], [0, 1, 0], atol=1e-6)
+
+    def test_fixed_sprite_binds_flow_and_noise_atlases(self):
+        effect = {"name": "sprite", "components": {"0": {
+            "comp.typename": "ParticleEffectComponent", "pe.effectDuration": 1.,
+            "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0, "pe.inheritScale": False,
+            "pe.emitters": [{"emitter.position": [0, 0, 0]}]}}}
+        layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4,
+                 "spritePath": "sprite", "spriteSampler": 0x201150,
+                 "particleOrientation": 2, "blending": 3, "size3d": [.1, .2, 0],
+                 "life": 1., "startTime": 0., "endTime": .1, "alphaOverLife": 1.,
+                 "colorOverLife": 0xffffffff, "frameOverLifeFPS": 0,
+                 "enableFlow": True, "flowmapPath": "flow", "flowmapSampler": 0x201150,
+                 "flowSpeed": .5, "flowOffset": 1.,
+                 "enableUvScale": True, "uvScale": [2., 3.],
+                 "enableUvScroll": True, "uvScrollSpeed": [.1, .2],
+                 "enableNoise": True, "noisePath": "noise", "noiseSampler": 0x201150,
+                 "noiseScale": .02, "enableNoiseScroll": True,
+                 "noiseUScrollSpeed": 1., "noiseVScrollSpeed": 1.}
+        emitter = {"type": 0, "layers": [layer]}
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas",
+                    return_value=(b"pixels", [[0, 0, 1, 1]]))):
+            _, sprites, stats = export_attachment_particles(
+                {"#hierarchy": [effect]}, Path("source.sc2.dvpl"), Glb(), Path("."),
+                effect_starts={id(effect): 0.})
+
+        self.assertEqual(stats, {"rendered_sprite": 1})
+        row = sprites[0]
+        self.assertEqual(row["flow"]["speed"], .5)
+        self.assertEqual(row["flow"]["strength"], 1.)
+        self.assertEqual(row["flow"]["rect"], [0, 0, 1, 1])
+        self.assertEqual(row["flow"]["uvScale"], [2., 3.])
+        self.assertEqual(row["flow"]["uvSpeed"], [.1, .2])
+        self.assertIn("texture", row["flow"])
+        self.assertEqual(row["noise"]["speed"], [1., 1.])
+        self.assertEqual(row["noise"]["strength"], .02)
+        self.assertIn("texture", row["noise"])
+
+    def test_unmapped_native_flow_flags_fall_back_instead_of_guessing(self):
+        effect = {"name": "flow", "components": {"0": {
+            "comp.typename": "ParticleEffectComponent", "pe.effectDuration": 1.,
+            "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0, "pe.inheritScale": False,
+            "pe.emitters": [{"emitter.position": [0, 0, 0]}]}}}
+        layer = {"layerType": "particles", "activeLODS": [True] * 4, "spritePath": "sprite",
+                 "spriteSampler": 0x201150, "flowmapPath": "flow", "flowmapSampler": 0x201150,
+                 "enableFlow": True, "enableFlowAnimation": True, "frameOverLifeEnabled": True,
+                 "loopSpriteAnimation": True, "blending": 1, "particleOrientation": 1,
+                 "enableNoise": True, "number": 120, "life": .05, "startTime": 0.,
+                 "endTime": .1, "size3d": [1, 1, 1], "alphaOverLife": 1., "frameOverLifeFPS": 30}
+        emitter = {"name": "flame", "type": 1, "size": [1, 1, 0], "emissionVector": [0, 0, 1],
+                   "layers": [layer]}
+        entries = []
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas",
+                    return_value=(b"pixels", [[0, 0, .5, 1], [.5, 0, .5, 1]])),
+              patch("export_attachment_flow._atlas",
+                    return_value=(b"pixels", [[0, 0, .5, 1], [.5, 0, .5, 1]]))):
+            _, _, stats = export_attachment_particles(
+                {"#hierarchy": [effect]}, Path("source.sc2.dvpl"), Glb(), Path("."),
+                effect_starts={id(effect): 0.}, mesh_entries=entries)
+
+        self.assertEqual(entries, [])
+        self.assertNotIn("rendered_native_flow", stats)
+
+    def test_material_uv_scaling_only_applies_to_mesh_layers(self):
+        layer = {"frameOverLifeFPS": 0, "enableUvScale": True, "uvScale": [2, 2],
+                 "enableUvScroll": True, "uvScrollSpeed": [1, 0]}
+        sprite = material_track(layer, 0., .05, 2, random.Random(7), mesh=False, has_mask=False)
+        mesh = material_track(layer, 0., .05, 2, random.Random(7), mesh=True, has_mask=False)
+        self.assertEqual(sprite[0][1:3], [1., 1.])
+        self.assertEqual(sprite[-1][3:5], [0., 0.])
+        self.assertEqual(mesh[0][1:3], [2., 2.])
+        self.assertGreater(mesh[-1][3], 0.)
+        self.assertEqual(mesh[-1][4], 0.)
+
+    def test_looped_fixed_sprite_uses_the_loop_window_and_camera_default(self):
+        layer = {"layerType": "particles", "isSingle": True, "particleOrientation": 0,
+                 "isLooped": True, "loopEndTime": 2., "size3d": [1, 1, 0], "life": 1.,
+                 "startTime": 0., "endTime": 1., "blending": 3, "colorOverLife": 0xffffffff,
+                 "alphaOverLife": 1., "frameOverLifeFPS": 0}
+        entry = _sprite_entry(layer, {"type": 0}, [0, 0, 0], [0, 0, 0, 1], 0,
+                              [[0, 0, 1, 1]], 3., 0., native_life=True)
+        self.assertEqual(entry["duration"], 2.)
+        self.assertEqual(entry["end"], 2.)
+        self.assertEqual(entry["life"], 1.)
+        self.assertEqual(entry["axes"], "camera")
+
+        delayed = _sprite_entry({**layer, "startTime": .5}, {"type": 0}, [0, 0, 0],
+                            [0, 0, 0, 1], 0, [[0, 0, 1, 1]], 3., 0., native_life=True)
+        self.assertEqual(delayed["start"], .5)
+        self.assertIsNone(_sprite_entry({**layer, "loopVariation": 1.}, {"type": 0}, [0, 0, 0],
+                                        [0, 0, 0, 1], 0, [[0, 0, 1, 1]], 3., 0.,
+                                        native_life=True))
 
     def test_preview_events_replay_battle_prefix_and_league_entry(self):
         self.assertEqual(preview_events("garage", []),
