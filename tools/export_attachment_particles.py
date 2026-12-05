@@ -904,8 +904,12 @@ def _constant_particle_forces(layer, life):
         if force.get("forceIsActive") is False:
             continue
         kind, power = force.get("forceType"), force.get("dragForceLine")
+        if kind not in ("drag", "grav"):
+            # Wind forces are handled by the separate wind stack. An unsupported
+            # wind must not hide a supported drag/gravity entry in the same layer.
+            continue
         start, end = force.get("startTime"), force.get("endTime")
-        if (kind not in ("drag", "grav") or force.get("isGlobal") or not force.get("worldAlign")
+        if (force.get("isGlobal") or not force.get("worldAlign")
                 or not force.get("dragForceInfinityRange") or force.get("killParticles")
                 or not isinstance(power, list) or len(power) != 3
                 or not all(isinstance(v, (int, float)) and np.isfinite(v) for v in (*power, start, end))

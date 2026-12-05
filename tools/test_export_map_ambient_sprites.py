@@ -167,6 +167,46 @@ def test_one_shot_stretched_rate_preserves_two_planes_native_fresnel_and_constan
         assert row["alphaOverLife"] == [[0., alpha]] and row["alpha"] == 1.
 
 
+def test_long_layer_without_orientation_bits_still_exports_one_stretched_quad():
+    """DAVA isLong replaces the facing basis with velocity × camera.
+
+    Oth50_STT authors `particleOrientation: 0` on its long muzzle flash/glow
+    layers; zero facing bits must not turn the quad off when the stretch path
+    supplies its own basis.
+    """
+    layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4,
+             "size3d": [.6, .9, 0], "life": .13, "number": 1, "startTime": 0, "endTime": .1,
+             "particleOrientation": 0, "blending": 8, "forces": [], "inheritPosition": False,
+             "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": 0,
+             "velocity": 1e-4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1., simulate_single=True)
+    assert rate and entry["stretchVelocity"] == [1, 0]
+    assert "orientation" not in entry
+
+
+def test_drag_survives_an_adjacent_wind_force_in_a_stretched_rate_layer():
+    """A supported drag entry must not be dropped because a wind force shares the layer."""
+    drag = {"forceType": "drag", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceLine": [1, 1, 1], "forceDirection": [0, 0, 1],
+            "startTime": 0, "endTime": 15}
+    wind = {"forceType": "wind", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceLine": [0, 0, 0], "forceDirection": [0, 1, 0],
+            "forceWindFreq": 0, "forceWindBias": 1, "turbulenceLine": 1,
+            "startTime": 0, "endTime": 15}
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [.18, .09, 1], "life": .08, "lifeVariation": .05, "number": 200,
+             "startTime": 0, "endTime": .1, "particleOrientation": 0, "blending": 3,
+             "inheritPosition": False, "isLong": True, "scaleVelocityBase": 1,
+             "scaleVelocityFactor": 0, "forces": [drag, wind]}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1.)
+    assert rate and entry["stretchVelocity"] == [1, 0]
+    assert entry["constantForces"] == [{"mode": 1, "power": [1, 1, 1], "window": [0, 15]}]
+
+
 def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth():
     from export_map_ambient_sprites import _battle_one_shot_layer
 

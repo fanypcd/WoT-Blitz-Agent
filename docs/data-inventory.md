@@ -511,7 +511,7 @@ GLB，共享贴图、网格及相同的动画数据。五个实车样本的 23 �
 
 ## 本地地图候选
 
-2026-12-05 射击候选 `11.22.0-20261205-map-and-tank-shot-effects-local` 继承上一份地图候选的 16,972 件，增加 `gun-effects/index.json` 和 19 个独立射击粒子 GLB，新增 49,381,045 字节。合计 16,992 件、15,517,524,037 字节，manifest SHA-256 `7571cf1d8fe49bf2443846391244c29d929a3a29271fa168d345e8de728ac8a8`。738 辆含 1,557 个炮塔／炮配置和 1,667 个炮口，709 辆含 1,345 条后坐记录，19 个 GLB 共 102 条粒子层。导出和合包见 [数据契约](game-data-sources.md#回放坦克射击和炮管后坐)，逐项差异见 [差异报告](replay-effects-diff-11.22.0.md)。
+2026-12-05 射击候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r2` 继承上一份地图候选的 16,972 件，增加 `gun-effects/index.json` 和 19 个独立射击粒子 GLB，新增 49,438,129 字节。合计 16,992 件、15,517,581,121 字节，manifest SHA-256 `6a23b94a71d64dc48bfdc3f7fdeac6f9ad8a082cb315bc2d7bee27ecaa5302d6`，内容摘要 `sha256:6b3f567fe4681325c2bdfb5def3b3e3239cbf53ae6a8ceeb3ff71bae358ed74f`。738 辆含 1,557 个炮塔／炮配置和 1,667 个炮口，709 辆含 1,345 条后坐记录，19 个 GLB 共 105 条粒子层（r2 为 Oth50_STT 补出两条长火光和一条拖曳火星）。导出和合包见 [数据契约](game-data-sources.md#回放坦克射击和炮管后坐)，逐项差异见 [差异报告](replay-effects-diff-11.22.0.md)。
 
 `11.22.0-20261204-map-effects-boat-impacts-local` 基于正式 `11.22.0-20261203-appearance1`。包内共 16,972 件、15,468,142,992 字节。24 个 `map/*/scenery.glb` 有作者地图动效差异，其余 16,948 件逐字节复用正式数据。manifest SHA-256 为 `009b3d46616cd76aa44623bae6d3e25ad65aeeaba100b332036f91fd8dd2f67b`，内容摘要为 `sha256:e7c45b708473c65d48415f64e84a7c6e0eda630f600d7e56baa5b4f63a8b12d8`，生成于 2026-12-04T15:37:00Z。
 

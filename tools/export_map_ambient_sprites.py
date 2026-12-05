@@ -776,6 +776,11 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False, r
             fixed["fuseBlendEdges"] = fuse_edges
         return fixed, False
     alpha_segments = _alpha_segments(layer.get("alphaOverLife"))
+    if layer.get("isLong") is True and layer.get("particleOrientation") == 0:
+        # ParticleRenderObject.cpp replaces a long particle's facing basis with
+        # velocity × camera; the orientation bitmask does not select that basis.
+        # A zero mask therefore still means one stretched quad, not "no basis".
+        layer = {**layer, "particleOrientation": 1}
     rate = _rate_sprite_layer(layer)
     pivot = layer.get("pivotPoint3d") or [0, 0, 0]
     if (not isinstance(pivot, (list, tuple)) or len(pivot) != 3
@@ -819,7 +824,7 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False, r
     if layer.get("isLong"):
         stretch = [layer.get("scaleVelocityBase"), layer.get("scaleVelocityFactor")]
         if (not all(_finite(value) for value in stretch) or sprite.get("winds")
-                or sprite.get("simpleForce") or sprite.get("constantForces") or gravity):
+                or sprite.get("simpleForce") or gravity):
             return None, False
         sprite["stretchVelocity"] = stretch
     if fuse_edges is not None:
