@@ -218,11 +218,14 @@ pub struct ShotReplayData {
     /// segment[5..7] 组成的 u16 BE——非三角形索引：res=1 未穿时恒负值（可作未穿
     /// 判定冗余位）、res=0 恒 ~71-83；参照系未解，保留透传
     pub hit_triangle: u16,
-    /// 游戏命中结果枚举（method8 b9 / type=32 segment 低字节同源）：
-    /// 0=无命中结果 1=未击穿 2=间隙层止 3=有伤害（击穿/HE 爆炸）；
-    /// **4 = raw（语义未定）**——观测中既有履带/模块交互（cmpIndex 0/3、0 伤），
-    /// 也有带伤 case；按 `docs/wotbtools-cross-reference.md` §三.2 裁决，禁命名为
-    /// 跳弹或履带，消费方保留 raw、不要把 4 映射成跳弹/击穿/未穿。255 = 未获取。
+    /// 游戏命中结果枚举（method8 b9 / type=32 segment 低字节同源；11.22.0 客户端定名）：
+    /// 0=跳弹（armorRicochet）、1/2=未击穿（armorResisted；2 为间隙/多层装甲止）、
+    /// 3=有伤害（armorHit）、4=模块损伤/瘫痪（moduleDamageHit）、255=未获取。
+    /// 4 的客户端证据：`VehicleGameLogic::showDamageFromShotBase` @0x16B1F00 把元素 b0
+    /// 0/1–2/≥3 分派到 .onAttackerRichochetEmeny / DidNotPierceEnemy / DamagedEnemy，
+    /// 枚举→效果组映射 @0x472704C 为 4→moduleDamageHit；受击者已死亡时 4→2（@0x16B206E）。
+    /// 语料：作者 result=4 事件 20/20 带 0x0100 模块穿位、19/20 组件 state=2（critical）。
+    /// 0 的零伤断言需结合 HP 链（7/1714 例 0 值带结算伤害，未解）。
     pub game_hit_result: u8,
     /// method8 ↔ type=32 同事件共享的 6 字节 = 游戏客户端 DecodeShotSegment 两点编码
     /// （出入点的部件 AABB 量化坐标，权威定义见《回放与射击逆向总集》第三篇 §二）；
