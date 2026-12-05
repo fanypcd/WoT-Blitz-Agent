@@ -687,8 +687,15 @@ def _particle_gravity(layer):
 
 
 def _frequency_winds(layer):
-    """Authored world-space wind with a constant force line and no turbulence."""
-    forces = [force for force in layer.get("forces") or () if force.get("forceIsActive") is not False]
+    """Authored world-space wind: constant line plus optional constant turbulence.
+
+    The runtime evaluates `bias + noise(age, frequency)` for the wind gain and
+    `turbulence × noise(age, turbulenceFrequency)` as a position/velocity term
+    (ParticleForces.cpp ApplyWind, mirrored by the attachment stripe runtime).
+    Curves on `turbulenceLine` still need a per-wind curve slot and stay unsupported.
+    """
+    forces = [force for force in layer.get("forces") or ()
+              if force.get("forceIsActive") is not False and force.get("forceType") == "wind"]
     life, variation = layer.get("life"), layer.get("lifeVariation") or 0
     if (not 1 <= len(forces) <= 4 or not _finite(life) or not _finite(variation)
             or not 0 < life + variation <= 6):
@@ -699,17 +706,27 @@ def _frequency_winds(layer):
         direction = force.get("forceDirection")
         start, end = force.get("startTime"), force.get("endTime")
         frequency, bias = force.get("forceWindFreq"), force.get("forceWindBias", 1)
+        turbulence = force.get("turbulenceLine", 0.0)
+        turbulence_frequency = force.get("windTurbulenceFrequency", 0.0)
+        backward = force.get("backwardTurbulenceProbability", 0)
         if (force.get("forceType") != "wind" or force.get("forceIsActive") is not True
                 or force.get("worldAlign") is not True or force.get("isGlobal") is not False
                 or force.get("dragForceInfinityRange") is not True or force.get("killParticles") is not False
-                or force.get("turbulenceLine") != 0 or force.get("forcePowerLine") is not None
+                or force.get("forcePowerLine") is not None
                 or not isinstance(power, list) or len(power) != 3 or not all(map(_finite, power))
                 or not isinstance(direction, list) or len(direction) != 3 or not all(map(_finite, direction))
                 or not all(map(_finite, (start, end, frequency, bias))) or not 0 <= start < end
-                or frequency <= 0):
+                or not all(map(_finite, (turbulence, turbulence_frequency)))
+                or not 0 <= turbulence <= 100 or turbulence_frequency < 0
+                or type(backward) is not int or not 0 <= backward <= 100
+                or (frequency <= 0 and turbulence <= 0)):
             return None
-        winds.append({"window": [start, end], "direction": direction, "power": power[0],
-                      "frequency": frequency, "bias": bias})
+        row = {"window": [start, end], "direction": direction, "power": power[0],
+               "frequency": frequency, "bias": bias}
+        if turbulence > 0:
+            row.update(turbulence=turbulence, turbulenceFrequency=turbulence_frequency,
+                       backward=backward, velocityTurbulence=force.get("isVelocityTurbulence") is True)
+        winds.append(row)
     return winds
 
 
@@ -789,6 +806,13 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False, r
     rate["pivotPoint3d"] = [0, 0, 0]
     gravity = _particle_gravity(layer)
     frequency_winds = _frequency_winds(layer)
+    if frequency_winds is not None:
+        # Clearing `forces` below only removes wind entries; every other force
+        # must already be represented by the supported constant-force payload.
+        remaining = [force for force in layer.get("forces") or ()
+                     if force.get("forceIsActive") is not False and force.get("forceType") != "wind"]
+        if remaining and not rate.get("_constantForces"):
+            return None, False
     if gravity is not None or frequency_winds is not None:
         rate["forces"] = []
     if alpha_segments is not None:

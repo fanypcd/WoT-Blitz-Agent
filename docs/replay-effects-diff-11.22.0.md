@@ -1,6 +1,6 @@
 # 11.22.0 回放特效差异报告
 
-验收基线是本地 `11.22.0-20261204-map-effects-boat-impacts-local`。本轮候选为 `11.22.0-20261205-map-and-tank-shot-effects-local-r2`。
+验收基线是本地 `11.22.0-20261204-map-effects-boat-impacts-local`。本轮候选为 `11.22.0-20261205-map-and-tank-shot-effects-local-r3`。
 
 | 项目 | 上一份地图候选 | 本轮候选 |
 | --- | --- | --- |
@@ -13,16 +13,16 @@
 
 ## 资产差异
 
-- 新增 `gun-effects/index.json` 和 19 个 GLB，共 49,438,129 字节，原有文件无删除和替换。候选合计 16,992 件、15,517,581,121 字节。
+- 新增 `gun-effects/index.json` 和 19 个 GLB，共 49,438,509 字节，原有文件无删除和替换。候选合计 16,992 件、15,517,581,501 字节。
 - 738 辆有射击索引，覆盖 1,557 个炮塔／炮配置、1,667 个炮口。709 辆共有 1,345 条作者启用的后坐记录，其中两条车辆记录的距离是显式零。其余坦克保留作者未启用或未声明的状态。
-- 19 个 GLB 导出 105 条粒子层（r2 在 Oth50_STT 主炮场景补出 `MuzzleFlash`、`Glow` 两条拉伸四边形和 `sparks_2` 拖曳火星）。真实 GLB 加载器解码全部文件，WotbTools 粒子运行时生成 117 个方向／材质实例。IS-7 的 `gun_01` 后坐距离是 0.336568 米，制退 0.1 秒，复进 0.8 秒，其炮塔／炮 `47:58` 选用 `wpn_shot_large_mb`。
-- manifest SHA-256 `6a23b94a71d64dc48bfdc3f7fdeac6f9ad8a082cb315bc2d7bee27ecaa5302d6`。候选内容摘要 `sha256:6b3f567fe4681325c2bdfb5def3b3e3239cbf53ae6a8ceeb3ff71bae358ed74f`。`stamp` 全量校验 16,992 件通过。
+- 19 个 GLB 导出 105 条粒子层（r2/r3 在 Oth50_STT 主炮场景补出 `MuzzleFlash`、`Glow` 两条拉伸四边形和 `sparks_2` 拖曳+湍流火星）。真实 GLB 加载器解码全部文件，WotbTools 粒子运行时生成 117 个方向／材质实例。IS-7 的 `gun_01` 后坐距离是 0.336568 米，制退 0.1 秒，复进 0.8 秒，其炮塔／炮 `47:58` 选用 `wpn_shot_large_mb`。
+- manifest SHA-256 `9a084ceadb09f49b2ac93ebb2c5375580bdb5b49a87145662703b0f9f7ea7654`。候选内容摘要 `sha256:8870c6511c0e02d0a533c0d2b682fafc1b2e768d618bcdc6e44acdef8e53a9ad`。`stamp` 全量校验 16,992 件通过。
 
 ## 仍有缺口
 
 | 范围 | 缺口与需要的证据 |
 | --- | --- |
-| Oth50 STT | 主开炮场景的 `MuzzleFlash`、`Glow`、`sparks_2` 已接入：`isLong` 用速度×相机基底替代面向位，`particleOrientation: 0` 仍输出一张拉伸四边形；火星保留无限范围拖曳和速度拉伸。火星层另有一条 `turbulenceLine=1`、`forceWindFreq=0`、力量为零的风，当前只导出其拖曳，静态湍流位移尚未接入。小炮 `customDefaultEffect` 已导出，前端仅在 `effect` 缺失时作回退；它与外观状态的绑定仍需事件或客户端选择器证据 |
+| Oth50 STT | 主开炮场景的 `MuzzleFlash`、`Glow`、`sparks_2` 已全部接入：`isLong` 用速度×相机基底替代面向位，`particleOrientation: 0` 仍输出一张拉伸四边形；火星保留无限范围拖曳、速度拉伸和 `turbulenceLine` 常量湍流（风增益为零时只走噪声位移）。小炮 `customDefaultEffect` 已导出，前端仅在 `effect` 缺失时作回退；它与外观状态的绑定仍需事件或客户端选择器证据 |
 | 特殊玩法 | 注册表中的 `3d/FX/sea_of_ducks/gun_effects/shot_medium.sc2` 在本机资源不可用。多炮管逐发切换需要回放能够辨认实际开火的炮管。回放中的通用 `t_fire` 仅辨识射手和弹道 |
 | 炮烟时钟、随机和附着 | 目前使用 DAVA 高性能档的短效时钟与固定 60 Hz 重建，未获得逐局客户端的随机状态或实时性能倍率。粒子用开火时炮口姿态，仍需确认特殊炮口资源在移动、炮管后坐和复进期间逐层继续继承的位置与朝向 |
 | 荷兰飞艇 | 结束动作指向 `Entity`，未找到同名节点。仍缺 `stop_motion` 的实际事件目标，以及直接挂到 `node-Bone001` 的后半程粒子启动、停止与相位证据 |

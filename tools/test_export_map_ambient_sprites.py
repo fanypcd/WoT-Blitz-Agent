@@ -205,6 +205,12 @@ def test_drag_survives_an_adjacent_wind_force_in_a_stretched_rate_layer():
     entry, rate = _battle_one_shot_layer(layer, emitter, 1.)
     assert rate and entry["stretchVelocity"] == [1, 0]
     assert entry["constantForces"] == [{"mode": 1, "power": [1, 1, 1], "window": [0, 15]}]
+    assert entry["frequencyWinds"] == [{
+        "window": [0, 15], "direction": [0, 1, 0], "power": 0, "frequency": 0, "bias": 1,
+        "turbulence": 1, "turbulenceFrequency": 0, "backward": 0, "velocityTurbulence": False,
+    }]
+    unsupported_drag = {**layer, "forces": [{**drag, "killParticles": True}, wind]}
+    assert _battle_one_shot_layer(unsupported_drag, emitter, 1.) == (None, False)
 
 
 def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth():
@@ -296,8 +302,15 @@ def test_battle_spark_preserves_frequency_wind_and_native_color_precedence():
     assert sprite["birthTint"][3] == [[0, 1]]
     with_life_color, _ = _battle_one_shot_layer({**layer, "colorOverLife": 0xFFFFFFFF}, emitter, 1)
     assert "birthTint" not in with_life_color
-    unsupported = {**layer, "forces": [{**force, "turbulenceLine": 1}]}
-    assert _battle_one_shot_layer(unsupported, emitter, 1) == (None, False)
+    turbulent = {**layer, "forces": [{**force, "turbulenceLine": 1,
+                                      "windTurbulenceFrequency": .6,
+                                      "backwardTurbulenceProbability": 25,
+                                      "isVelocityTurbulence": True}]}
+    sprite_t, rate_t = _battle_one_shot_layer(turbulent, emitter, 1)
+    assert rate_t and sprite_t["frequencyWinds"] == [{
+        "direction": [0, 0, .2], "window": [0, 15], "power": 15, "frequency": 5, "bias": 1,
+        "turbulence": 1, "turbulenceFrequency": .6, "backward": 25, "velocityTurbulence": True,
+    }]
 
 def test_finite_nested_parent_keeps_source_forces_and_inheritance():
     from export_map_nested_particles import nested_rate_layers
