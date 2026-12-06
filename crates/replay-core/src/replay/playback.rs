@@ -375,9 +375,16 @@ pub struct PlaybackShot {
     pub shell_speed: f32,
     /// 是否命中车辆（有可解析目标）
     pub hit: bool,
+    /// 命中结果位图（u32 = flags16 | headerHi16<<16；method38 作者专属，他人恒 0）。
+    /// 消费方命中效果分型的权威依据：`is_author && hit_flags != 0` 时按位判定
+    /// （0x0008 跳弹 / 0x0010|0x0040|0x0100|0x1000 击穿族 / 其余未穿）。
+    /// 缺本位图时 `game_hit_result` 仍可兜底：4 = moduleDamageHit（模块损伤/瘫痪，
+    /// 11.22.0 客户端效果组定名）属穿透/伤害族；此前按 raw 处理会让作者命中静默
+    /// 判成"无命中效果"（2026-12-06 Vz.55 发实测）。
+    pub hit_flags: u32,
     /// hit_flags 0x0008 跳弹位
     pub ricochet: bool,
-    /// 游戏命中结果枚举（0=无 1=未击穿 2=间隙止 3=有伤害 4=履带/模块 255=未获取）
+    /// 游戏命中结果枚举（0=跳弹 1/2=未击穿 3=有伤害 4=模块损伤 moduleDamageHit 255=未获取）
     pub game_hit_result: u8,
     pub damage: u32,
     pub is_kill: bool,
@@ -1056,6 +1063,9 @@ fn to_playback_shot(s: &ShotReplayData) -> PlaybackShot {
             + s.launch_velocity[2] * s.launch_velocity[2])
             .sqrt()),
         hit: target_eid.is_some(),
+        // 命中结果位图透传（作者 method38 权威；他人路径恒 0 = 缺省）——消费方
+        // 命中特效分型用它而非 result=4 的 raw 枚举（见 PlaybackShot::hit_flags 注）
+        hit_flags: s.hit_flags,
         ricochet: s.hit_flags & 0x0008 != 0,
         game_hit_result: s.game_hit_result,
         damage: s.damage,
