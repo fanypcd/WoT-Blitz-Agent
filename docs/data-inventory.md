@@ -170,11 +170,11 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-05 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-06 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 断带资产和伤情图标 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261205-shot-effects1` | 742 / 18500 | standard2 + 射击域 `gun-effects/`（20 件，49,438,509 字节）；涂装/挂件目录名回填保留；full verify PASS、公网逐件回读 PASS |
+| `11.22.0`（默认） | `11.22.0-20261206-map-shot-effects1` | 742 / 18500 | standard2 + 射击域 `gun-effects/`（20 件，49,438,509 字节）+ 24 个地图场景 GLB；涂装/挂件目录名回填保留；full verify PASS、公网逐件回读 PASS |
 | `11.22.0_1` | `11.22.0_1-20261204-standard1` | 742 / 18487 | SmartDLC 7418925/7420271：Vickers Light 105 Coldstone（19537，模型随 DLC 基础 sc2 更新重导 + 相位复核）与 ny_2027 节日车库，742 辆断带 |
 | `11.22.0_2` | `11.22.0_2-20261204-standard1` | 742 / 18487 | SmartDLC 7425021/7425023；独立重导后查看器静态资产与 `_1` 逐字节一致，delta 仅 `data/data_version.json` 换版 |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18395 | 同版重导 739 辆，七组界面资产逐件一致；涂装/挂件目录名同批回填（standard2，delta 4 件） |
@@ -185,12 +185,16 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 （`_1` 224 变更件、`_2` 1 变更件），compare 端点两邻边 HTTP 200，默认入口保持 `11.22.0`。
 `standard2` 的名字回填只重写 `camouflage/`、`attachments/` 的 `index.json`/`inventory.json`（各 4 件），
 媒体与模型字节零变化；11.22.0→11.22.0_1 比对的 identity 幻影由 61 条降为 0。
-`shot-effects1` 以 `standard2` 为基座 `cp -al` 克隆，只在 `gun-effects/` 叠加 20 件
-（`index.json` + 19 个 GLB，49,438,509 字节），`delta.json` 为 20 added，原有文件零变更。
-新 release 共 18,500 件 / 15,608,305,291 字节，manifest SHA-256
-`ccb1b9dbf34a988ea783e2c8be9c069e71411e123fb2c57f560f5ad2200c8fda`，内容摘要
-`sha256:d589063155fff84bfd26bc35504bcc3d00bc872d632e9257cb85f5fe81861b5f`；full verify PASS，
-公网 20/20 逐件 SHA-256 与本地一致。地图场景候选未随该 release 发布。
+`shot-effects1` 以 `standard2` 为基座 `cp -al` 克隆，先叠加 `gun-effects/` 20 件
+（`index.json` + 19 个 GLB，49,438,509 字节），`delta.json` 为 20 added；随后
+`map-shot-effects1` 在同一 release 上叠加 24 个 `map/*/scenery.glb`（708,799,260 字节，
+替换旧场景 611,689,608 字节），`delta.json` 为 24 modified。最终 release 共 18,500 件 /
+15,705,414,943 字节，manifest SHA-256
+`8b6620baf422a04571c6cd5b1be97bdcb44d7876cdb51ca059c4ec9366987bac`，内容摘要
+`sha256:0415cc40c0ac8c9f8de33d2a735a8a808f46da4346a026bf8665be62a02e57d3`；full verify PASS，
+公网 24/24 场景 GLB 与 20/20 射击文件逐件 SHA-256 与本地一致。
+地图与射击增量均已进入正式 release；候选包另有 4 个涂装/挂件索引和 2 个 19217/20497 模型
+属于旧基座差异，线上保留 standard2 的较新版本，未覆盖。
 origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
 `/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
 涂装+挂件目录索引由 25.8MB 原始降至 ~1.5MB 压缩传输；二进制（`.webp`/`.glb`/`.apk`）不压缩，
@@ -519,7 +523,7 @@ GLB，共享贴图、网格及相同的动画数据。五个实车样本的 23 �
 
 2026-12-05 射击候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r3` 继承上一份地图候选的 16,972 件，增加 `gun-effects/index.json` 和 19 个独立射击粒子 GLB，新增 49,438,509 字节。合计 16,992 件、15,517,581,501 字节，manifest SHA-256 `9a084ceadb09f49b2ac93ebb2c5375580bdb5b49a87145662703b0f9f7ea7654`，内容摘要 `sha256:8870c6511c0e02d0a533c0d2b682fafc1b2e768d618bcdc6e44acdef8e53a9ad`。738 辆含 1,557 个炮塔／炮配置和 1,667 个炮口，709 辆含 1,345 条后坐记录，19 个 GLB 共 105 条粒子层（r2/r3 为 Oth50_STT 补出两条长火光和一条拖曳+湍流火星）。导出和合包见 [数据契约](game-data-sources.md#回放坦克射击和炮管后坐)，逐项差异见 [差异报告](replay-effects-diff-11.22.0.md)。
 
-该候选的 `gun-effects/` 子集已叠加到线上 `11.22.0`（release `11.22.0-20261205-shot-effects1`，18,500 件 / 15,608,305,291 字节，manifest `ccb1b9db…`，内容摘要 `sha256:d5890631…`，delta 20 added，full verify 与公网 20/20 回读 PASS）；地图场景候选仍只在本地，未进入正式 release。
+该候选的 `gun-effects/` 与 24 个 `map/*/scenery.glb` 已叠加到线上 `11.22.0`（release `11.22.0-20261206-map-shot-effects1`，18,500 件 / 15,705,414,943 字节，manifest `8b6620ba…`，内容摘要 `sha256:0415cc40…`，delta 24 modified，full verify 与公网 24/24 场景 + 20/20 射击回读 PASS）；候选内其余差异为旧基座的 4 个索引和 2 个模型，线上保留 standard2 的较新字节。
 
 `11.22.0-20261204-map-effects-boat-impacts-local` 基于正式 `11.22.0-20261203-appearance1`。包内共 16,972 件、15,468,142,992 字节。24 个 `map/*/scenery.glb` 有作者地图动效差异，其余 16,948 件逐字节复用正式数据。manifest SHA-256 为 `009b3d46616cd76aa44623bae6d3e25ad65aeeaba100b332036f91fd8dd2f67b`，内容摘要为 `sha256:e7c45b708473c65d48415f64e84a7c6e0eda630f600d7e56baa5b4f63a8b12d8`，生成于 2026-12-04T15:37:00Z。
 
