@@ -85,8 +85,13 @@ f3/f4/f5/f6 全缺省的行 = 该基地整条状态广播（零值被 proto3 省
 1. **prop2 整 u16 偏航公式**（`raw*360/65536−180`）——其受控样本炮管贴极限（frac 恒定），
    分不出两模型；我方 coarse10|frac6 有 T110 极限钳位 + 弹道锚回归 0.997 支撑，保留。
    等价边界：frac 恒定时两模型同步。
-2. **method8 result 0..4 任何符号命名**（含我方旧"4=跳弹"，已由 1436 交叉表证伪）——保留
-   raw；行为数据：sub=4 中 231/310 掉血、(2,0) 属穿透族。
+2. **method8 result 0..4 命名**：旧“任何符号命名一律驳回”的结论已由 11.22.0 客户端
+   枚举/效果组证据取代（`VehicleGameLogic::showDamageFromShotBase` @0x16B1F00；
+   静态映射 @0x472704C：0=armorRicochet、1/2=armorResisted、3=armorHit、
+   4=moduleDamageHit；`shot_effects.xml` 组名同源）。4 = 模块损伤/瘫痪
+   （method38 0x0100 + 组件 state=2 互证），不是跳弹/履带专名；消费方可把它归入
+   穿透/伤害族做表现，但不得据此反推装甲穿深判定。0 的客户端名为跳弹，但语料
+   7/1714 例 0 值带结算伤害（未解），消费方不得仅凭 0 断言零伤。
 3. 我方被 B1/B4 证伪的旧条目（segmentStartPoint、0x23 倒计时）——见 §一，不再采信任何一方旧文本。
 4. 一切 WotbTools 自标 UNKNOWN/GUESS/HYPOTHESIS 的：cause=4、method16 codeA 0/1/6/7、
    组件 42、prop7 元素命名（0x04=火 NOT PROVEN）、prop8 元素=method16 codeB 通用解码、
