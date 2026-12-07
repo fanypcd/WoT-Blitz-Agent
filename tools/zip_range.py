@@ -89,7 +89,7 @@ def find_eocd(reader: RangeReader) -> tuple[int, int, int]:
         head = reader.fetch(z64_eocd_offset, z64_eocd_offset + 56)
         if struct.unpack("<I", head[:4])[0] != ZIP64_EOCD_SIG:
             raise RuntimeError("ZIP64 EOCD signature mismatch")
-        cd_size, cd_offset = struct.unpack("<QQ", head[40:56])
+        _total, cd_size, cd_offset = struct.unpack("<QQQ", head[32:56])
     return cd_offset, cd_size, _total
 
 

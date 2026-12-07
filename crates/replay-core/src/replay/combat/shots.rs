@@ -745,12 +745,14 @@ fn hash6_hex(hash6: &[u8; 6]) -> String {
     encode_hex(hash6)
 }
 
-/// 同事件 method8 重发去重（同刻、同 hash6）：排序与去重双向优先保留 `settled` 与更大 `damage`，
-/// 防止未结算占位包排在已结算包前面时吞掉真实结算伤害。
+/// 同事件 method8 重发去重（同刻、同 hash6）：先按 `(hash6, t, !settled, !damage)` 聚合，
+/// 保证 `<1e-6` 窗口内的同 hash6 条目必定相邻（不被同刻其他目标的 hash6 隔开），
+/// 去重双向优先保留 `settled` 与更大 `damage`，去重后再按 `(t, hash6)` 恢复时间序。
 fn dedup_direct_hits(evs: &mut Vec<&DirectHit8>) {
     evs.sort_by(|a, b| {
-        a.t.total_cmp(&b.t)
-            .then_with(|| a.hash6.cmp(&b.hash6))
+        a.hash6
+            .cmp(&b.hash6)
+            .then_with(|| a.t.total_cmp(&b.t))
             .then_with(|| b.settled.cmp(&a.settled))
             .then_with(|| b.damage.cmp(&a.damage))
     });
@@ -764,6 +766,7 @@ fn dedup_direct_hits(evs: &mut Vec<&DirectHit8>) {
             false
         }
     });
+    evs.sort_by(|a, b| a.t.total_cmp(&b.t).then_with(|| a.hash6.cmp(&b.hash6)));
 }
 
 /// method8 主交互排序：已结算优先 → 伤害大者优先 → 时刻早者优先（确定性，无阈值）。
@@ -3559,6 +3562,32 @@ mod notice_window_tests {
             secondary.damage, 320,
             "非主目标去重后必须保留 settled 伤害，不可被 unsettled 覆盖成 0"
         );
+
+        // 交叉用例：当 hash_b < hash_a 且同刻含另一目标时，若先按 t 排序会把两条 hash_b 隔开导致漏去重；
+        // 按 hash6 聚合去重后必须仍合并为 2 条且保留 settled 伤害。
+        let d8_interleaved = vec![
+            m8(0.5, VICTIM_B, hash_a, false, 999),
+            m8(0.5, VICTIM_A, hash_b, true, 500),
+            m8(0.5 + 5e-7, VICTIM_B, hash_a, true, 320),
+        ];
+        let hits_interleaved = collect_shot_hits(
+            SHOOTER,
+            0.2,
+            10.0,
+            Some(VICTIM_A),
+            500,
+            3,
+            &d8_interleaved,
+            &[],
+            &[],
+            &names(),
+        );
+        assert_eq!(hits_interleaved.len(), 2);
+        let sec2 = hits_interleaved
+            .iter()
+            .find(|h| h.target_eid == VICTIM_B)
+            .unwrap();
+        assert_eq!(sec2.damage, 320);
 
         // unattached_hits 同款场景（使用真实 method8 载荷走 collect_unattached_hits）
         let mk_m8 = |shooter: u32, victim: u32, hash: [u8; 6], dmg: u16, trailer: u8| {

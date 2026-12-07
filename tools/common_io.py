@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any, Iterator
 
 GLB_MAGIC = b"glTF"
@@ -24,9 +25,9 @@ def sha256_file(path: Path) -> str:
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """同目录带 PID 临时文件 + os.replace 原子写入（绝不截断硬链接共享 inode）。"""
+    """同目录带 PID/线程号临时文件 + os.replace 原子写入（绝不截断硬链接共享 inode）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
     try:
         tmp.write_bytes(data)
         os.replace(tmp, path)
@@ -61,9 +62,9 @@ def atomic_write_json(
     atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def write_status(out_dir: Path, payload: dict) -> None:
-    """原子更新 `<out_dir>/_export_status.json`。"""
-    target = out_dir if out_dir.name == "_export_status.json" else out_dir / "_export_status.json"
+def write_status(path: Path, payload: dict) -> None:
+    """原子更新状态 JSON：传入 `.json` 文件路径则直接写入，传入目录则写 `<dir>/_export_status.json`。"""
+    target = path if path.suffix == ".json" else path / "_export_status.json"
     atomic_write_json(target, payload, indent=2)
 
 

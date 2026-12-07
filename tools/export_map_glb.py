@@ -3758,10 +3758,9 @@ def _export_map_worker(task: dict) -> dict:
 
 def _write_status(status_path: pathlib.Path, state: dict) -> None:
     """原子更新进度状态文件（外部可随时读取查询导出是否完成）。"""
+    from common_io import atomic_write_json
     state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = status_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(status_path)
+    atomic_write_json(status_path, state, indent=1)
 
 
 def main() -> int:

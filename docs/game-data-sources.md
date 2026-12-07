@@ -825,7 +825,7 @@ App 侧消费（WotbTools `frontend/src/data/map2dOverlay.js`）与"包内兜底
   距离淡出逐字段照抄）。
 - **地图粒子 FX**：36 图粒子实体均挂在带 `ActionComponent` 的祖先下（早期曾误判为纯战斗事件）。现按动作事件精确区分进场启动（`act.event=1` `SCENE_ADDED`）、开战启动（`onBattleStart`）、状态激活（`State Activated`，如船只撞毁尘土）及其余运行时事件，按源图层与发射器结构统一导出已支持子集（详见 [地图动作、事件和动态雾](#地图动作事件和动态雾) 与 §5.6c）；未支持类型与通用战斗期事件 FX 继续 fail-closed 或归属 WotbTools `battleFx`。
 
-消费端（WotbTools）接线项见 [index.md](index.md) 2026-11-17 条目与 [map-render-align-audit.md](map-render-align-audit.md) 各行"成本"列。
+消费端（WotbTools）接线项见 [map-render-align-audit.md](map-render-align-audit.md) 各行"成本"列。
 
 #### 11.22.0 极致水面与天空动画
 

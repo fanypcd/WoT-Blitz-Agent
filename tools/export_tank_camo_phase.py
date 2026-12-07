@@ -46,7 +46,8 @@ def phase_for_tank(game_data: Path, tank_id: int, nation: str, stem: str,
         embedded, _ = track_scene(shipped)
         tex = TexStore(resolved["tex_roots"], 0)
         data, stats, _ = export_vehicle_model(resolved["model_sc2"], tex, "semantic", stem,
-                                               embed_track_damage=embedded)
+                                               embed_track_damage=embedded,
+                                               scg_path=resolved["model_scg"])
     except Exception as error:  # noqa: BLE001
         return {**out, "status": "export_failed", "error": f"{type(error).__name__}: {error}"}
     if hashlib.sha256(data).hexdigest() != hashlib.sha256(shipped.read_bytes()).hexdigest():

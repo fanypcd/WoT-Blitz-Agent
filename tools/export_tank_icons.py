@@ -365,9 +365,11 @@ def build_icon_context(game_data: pathlib.Path, lang: str) -> dict:
             if m2 and cur:
                 ctx["list_keys"].setdefault(cur, {})[m2.group(1)] = m2.group(2)
     string_sources = [game_data / "Strings" / f"{lang}.yaml.dvpl"]
-    loc_dir = pathlib.Path(os.path.expandvars("%LOCALAPPDATA%")) / "wotblitz/DAVAProject/cache/localizations"
-    if loc_dir.is_dir():
-        string_sources += sorted(loc_dir.glob("*.yaml"))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        loc_dir = pathlib.Path(local_app_data) / "wotblitz/DAVAProject/cache/localizations"
+        if loc_dir.is_dir():
+            string_sources += sorted(loc_dir.glob("*.yaml"))
     for p in string_sources:
         if not p.exists():
             continue

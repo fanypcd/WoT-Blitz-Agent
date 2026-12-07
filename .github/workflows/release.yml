@@ -131,6 +131,7 @@ jobs:
         if: steps.version.outputs.should_release == 'true'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo build -p wotb-replay-wasm --release --target wasm32-unknown-unknown
           New-Item -ItemType Directory -Force -Path release/wasm | Out-Null
           wasm-bindgen target\wasm32-unknown-unknown\release\wotb_replay_wasm.wasm `
@@ -140,6 +141,7 @@ jobs:
         if: steps.version.outputs.should_release == 'true'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $tag = '${{ steps.version.outputs.tag }}'
           @{ upstream_commit = $env:GITHUB_SHA
              tag = $tag
@@ -155,6 +157,7 @@ jobs:
         if: steps.version.outputs.should_release == 'true' && steps.version.outputs.tag_exists != 'true'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $tag = '${{ steps.version.outputs.tag }}'
           git tag $tag $env:GITHUB_SHA
           git push origin "refs/tags/$tag"
