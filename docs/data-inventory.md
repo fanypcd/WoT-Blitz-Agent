@@ -8,6 +8,7 @@
 
 线上 `11.21.0_1-20261204-appearance3`（2026-12-04 发布）：以 11.21.0_1 客户端数据根重导逐辆字节校验后的**按版本相位集合**，17,632 件，内容摘要 `sha256:a89f2180935433e93f55123e01bed623c4d551060be337bbde3ddf2fd457e366`，delta 11 处变更（相对 appearance2 的 728 份共享），`dataset.sh link` verify PASS（full=True, tanks=739），公网回读 phase.json 200 且哈希一致。**739/739 全覆盖、无跳过**：729 辆与 11.22.0 已发布行逐字节一致；9 辆跨版本模型不同源的坦克（12417/12929/13889/20513/29217/4385/4481/5137/9489）按各自 11.21.0_1 模型导出版本行；19217 / 20497 的模型跨版本一致且通过校验，此版补齐（11.22.0 侧因测试集模型重导而跳过的两辆保持 404）；19537（GB_Vickers_Light_105）从 11.21.0_1 数据根无法复现发布模型，保留 11.22.0 验证过的行（其发布模型跨版本逐字节一致，行仍有效）。appearance2（728 份共享，无跳过清单）被本版取代。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
 
+
 本地 `20261203-attachment-effects-expanded-r9` 重导全部 56 套挂件、75 个源场景及 159 个 GLB，对应 9,579 个可加载配对。101 个状态仍有 28 个标为部分覆盖。挂件目录 1,136 件 / 468,272,908 字节，`attachments/inventory.json` SHA-256 `ffdf675218d86a1534e76c381713aeac40ca191ec8fc2a327236741693395ccb`。全包 17,715 件 / 15,372,985,039 字节，2026-12-03T10:07:29Z 生成，内容摘要 `sha256:03f357a8cf0efe38657032e52ccd183fd608ba0fb8de35b952f276547990c345`，manifest SHA-256 `82c9b2ef5c8fabdbf6ac507253f95f67f84b018143b0d4c393b5fb9f9c9047bd`。挂件经本地 HTTP 逐文件回读校验通过。与 r7 对比，只有百变魔术箱的九个状态 GLB 和挂件 inventory 的文件哈希发生变化。 [百变魔术箱](game-data-sources.md#百变魔术箱) · [魂引者条带](game-data-sources.md#魂引者条带)
 
 本地 `20261203-attachment-effects-expanded-r7` 重导 56 套挂件和 75 个源场景。159 个 GLB 对应 9,579 个可加载配对，101 个可选状态中有 28 个标为部分覆盖。挂件目录 1,136 件 / 468,244,172 字节，`attachments/inventory.json` SHA-256 `a18f762850b53d932b434e1b4a815679b7444ceaa83724ac88c4391487f208c3`。全包 17,715 件 / 15,372,956,303 字节，2026-12-03T09:48:23Z 生成，内容摘要 `sha256:264e80ba949c0ce1be40b33c6a96e487626207bddc797b9fa5b72b8fe50c9003`，manifest SHA-256 `f2c7202fd5836ccb72b1f3ae5f5a14c8f5dff31de99d986a0ed5eee4c413f767`。本地 HTTP 逐文件回读的挂件哈希全部匹配，挂件以外的 16,579 件与 r5 保持字节一致。 [魂引者条带](game-data-sources.md#魂引者条带)
@@ -171,11 +172,11 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-04 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-06 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 断带资产和伤情图标 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261204-standard2` | 742 / 18480 | 同版重导 742 辆，七组界面资产逐件一致；涂装/挂件目录名按动态本地化载荷回填（standard2，delta 4 件） |
+| `11.22.0`（默认） | `11.22.0-20261206-map-shot-effects1` | 742 / 18500 | standard2 + 射击域 `gun-effects/`（20 件，49,438,509 字节）+ 24 个地图场景 GLB；涂装/挂件目录名回填保留；full verify PASS、公网逐件回读 PASS |
 | `11.22.0_1` | `11.22.0_1-20261204-standard1` | 742 / 18487 | SmartDLC 7418925/7420271：Vickers Light 105 Coldstone（19537，模型随 DLC 基础 sc2 更新重导 + 相位复核）与 ny_2027 节日车库，742 辆断带 |
 | `11.22.0_2` | `11.22.0_2-20261204-standard1` | 742 / 18487 | SmartDLC 7425021/7425023；独立重导后查看器静态资产与 `_1` 逐字节一致，delta 仅 `data/data_version.json` 换版 |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18395 | 同版重导 739 辆，七组界面资产逐件一致；涂装/挂件目录名同批回填（standard2，delta 4 件） |
@@ -186,6 +187,16 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 （`_1` 224 变更件、`_2` 1 变更件），compare 端点两邻边 HTTP 200，默认入口保持 `11.22.0`。
 `standard2` 的名字回填只重写 `camouflage/`、`attachments/` 的 `index.json`/`inventory.json`（各 4 件），
 媒体与模型字节零变化；11.22.0→11.22.0_1 比对的 identity 幻影由 61 条降为 0。
+`shot-effects1` 以 `standard2` 为基座 `cp -al` 克隆，先叠加 `gun-effects/` 20 件
+（`index.json` + 19 个 GLB，49,438,509 字节），`delta.json` 为 20 added；随后
+`map-shot-effects1` 在同一 release 上叠加 24 个 `map/*/scenery.glb`（708,799,260 字节，
+替换旧场景 611,689,608 字节），`delta.json` 为 24 modified。最终 release 共 18,500 件 /
+15,705,414,943 字节，manifest SHA-256
+`8b6620baf422a04571c6cd5b1be97bdcb44d7876cdb51ca059c4ec9366987bac`，内容摘要
+`sha256:0415cc40c0ac8c9f8de33d2a735a8a808f46da4346a026bf8665be62a02e57d3`；full verify PASS，
+公网 24/24 场景 GLB 与 20/20 射击文件逐件 SHA-256 与本地一致。
+地图与射击增量均已进入正式 release；候选包另有 4 个涂装/挂件索引和 2 个 19217/20497 模型
+属于旧基座差异，线上保留 standard2 的较新版本，未覆盖。
 origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
 `/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
 涂装+挂件目录索引由 25.8MB 原始降至 ~1.5MB 压缩传输；二进制（`.webp`/`.glb`/`.apk`）不压缩，
@@ -509,3 +520,13 @@ GLB，共享贴图、网格及相同的动画数据。五个实车样本的 23 �
 解 DAVA 容器）；装甲 / 碰撞 / 底图在 `src/wargaming/`（Rust，CLI 驱动）；
 `scripts/export_asset_pack.py` 收口，按 §2.1 发布到 Alibaba origin 的新 release；
 `tools/upload_asset_pack_cos.py` 仅用于 COS legacy 维护。
+
+## 本地地图候选
+
+2026-12-05 射击候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r3` 继承上一份地图候选的 16,972 件，增加 `gun-effects/index.json` 和 19 个独立射击粒子 GLB，新增 49,438,509 字节。合计 16,992 件、15,517,581,501 字节，manifest SHA-256 `9a084ceadb09f49b2ac93ebb2c5375580bdb5b49a87145662703b0f9f7ea7654`，内容摘要 `sha256:8870c6511c0e02d0a533c0d2b682fafc1b2e768d618bcdc6e44acdef8e53a9ad`。738 辆含 1,557 个炮塔／炮配置和 1,667 个炮口，709 辆含 1,345 条后坐记录，19 个 GLB 共 105 条粒子层（r2/r3 为 Oth50_STT 补出两条长火光和一条拖曳+湍流火星）。导出和合包见 [数据契约](game-data-sources.md#回放坦克射击和炮管后坐)，逐项差异见 [差异报告](replay-effects-diff-11.22.0.md)。
+
+该候选的 `gun-effects/` 与 24 个 `map/*/scenery.glb` 已叠加到线上 `11.22.0`（release `11.22.0-20261206-map-shot-effects1`，18,500 件 / 15,705,414,943 字节，manifest `8b6620ba…`，内容摘要 `sha256:0415cc40…`，delta 24 modified，full verify 与公网 24/24 场景 + 20/20 射击回读 PASS）；候选内其余差异为旧基座的 4 个索引和 2 个模型，线上保留 standard2 的较新字节。
+
+`11.22.0-20261204-map-effects-boat-impacts-local` 基于正式 `11.22.0-20261203-appearance1`。包内共 16,972 件、15,468,142,992 字节。24 个 `map/*/scenery.glb` 有作者地图动效差异，其余 16,948 件逐字节复用正式数据。manifest SHA-256 为 `009b3d46616cd76aa44623bae6d3e25ad65aeeaba100b332036f91fd8dd2f67b`，内容摘要为 `sha256:e7c45b708473c65d48415f64e84a7c6e0eda630f600d7e56baa5b4f63a8b12d8`，生成于 2026-12-04T15:37:00Z。
+
+诺曼底两份 GLB 共用 74 条精灵或速率层、七条骨骼动作及残骸切换。矿山四个地图键共用 20 层开战粒子，其中一层为速度拉伸炮口火焰，另外包含一层场景背景光晕、四条场景进场飞行动作、九对完整船体与残骸骨骼动作及 18 条撞毁尘土层及一条矿塔倒塌动作和两条矿塔可见性记录。荒原保留动态雾曲线及 46 层进场粒子，46 层均按作者开关禁用雾采样。荷兰包含八层软精灵、一层开战发射、一层场景背景光晕、五层网格流图、三个风车骨架、一个飞艇骨架、两对完整船体与残骸骨架、两条撞毁尘土层与四条状态可见性记录。 [来源与兼容范围](game-data-sources.md#地图动作事件和动态雾)
