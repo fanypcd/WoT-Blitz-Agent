@@ -30,8 +30,8 @@ const catalogPath = resolve(datasetsRoot, '..', 'versions.json')
 
 const TYPES = {
   '.json': 'application/json', '.glb': 'model/gltf-binary', '.webp': 'image/webp',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.bin': 'application/octet-stream',
-  '.u16.bin': 'application/octet-stream', '.wotbreplay': 'application/octet-stream',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.ogg': 'audio/ogg',
+  '.bin': 'application/octet-stream', '.wotbreplay': 'application/octet-stream',
 }
 
 function isInside(base, file) {

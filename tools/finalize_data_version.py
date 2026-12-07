@@ -9,14 +9,17 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from glb_buffer_views import track_scene
-
-from camouflage_pack import export_files, inventory_files, read_json, validate_version
-from check_asset_coverage import authored_track_absences, require_coverage
-from export_ui_elements import client_version
-from pack_incremental import overlay_bytes, overlay_file, sha256_file, sync_tree
 
 TOOLS = Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+from glb_buffer_views import track_scene  # noqa: E402
+from camouflage_pack import export_files, inventory_files, read_json, validate_version  # noqa: E402
+from check_asset_coverage import authored_track_absences, require_coverage  # noqa: E402
+from export_ui_elements import client_version  # noqa: E402
+from pack_incremental import overlay_bytes, overlay_file, sha256_file, sync_tree  # noqa: E402
+
 VIEWER = ("camouflage", "attachments", "garage")
 
 

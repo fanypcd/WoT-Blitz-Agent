@@ -212,18 +212,25 @@ def test_top_shell_bonuses() -> None:
     far_pen = {"name": "ATTRIBUTE_NAME_SHELL_PIERCING_POWER_500_SLOT_1", "value": 8}
     dmg2 = {"name": "ATTRIBUTE_NAME_SHELL_DAMAGE_SLOT_2", "value": 40}
     alt_far = {"name": "ATTRIBUTE_NAME_SHELL_PIERCING_POWER_500_SLOT_1", "value": 100}
+    alt_near = {"name": "ATTRIBUTE_NAME_SHELL_PIERCING_POWER_100_SLOT_1", "value": 99}
 
-    # top 选择 = 全部 COMMON + 每组首个 choice；ALTERNATIVE 备选（含 100 远距）不计，
+    # top 选择 = 全部 COMMON + 每组首个 choice；ALTERNATIVE 备选（非首个 choice）不计，
     # distance==500 不进近距加成。
     prog = progression(
         [node(1, "NODETYPE_COMMON", [common_pen, far_pen]),
-         node(2, "NODETYPE_ALTERNATIVE_MECHANIC", [alt_far])],
-        groups=[{"choices": [2, 3]}],
+         node(2, "NODETYPE_ALTERNATIVE_MECHANIC", [alt_far, alt_near]),
+         node(3, "NODETYPE_ALTERNATIVE_MECHANIC", [dmg2])],
+        groups=[{"choices": [3, 2]}],
     )
-    prog["nodes"].append(node(3, "NODETYPE_ALTERNATIVE_MECHANIC", [dmg2]))
     assert E.upgrade_top_shell_bonuses(prog) == [
         {"pen": 10.0, "damage": 0.0}, {"pen": 0.0, "damage": 40.0},
     ], E.upgrade_top_shell_bonuses(prog)
+
+    # 稀疏槽位稠密化：仅有 slotIndex=1 时 slotIndex=0 补 0
+    prog_sparse = progression([node(1, "NODETYPE_COMMON", [dmg2])])
+    assert E.upgrade_top_shell_bonuses(prog_sparse) == [
+        {"pen": 0.0, "damage": 0.0}, {"pen": 0.0, "damage": 40.0},
+    ], E.upgrade_top_shell_bonuses(prog_sparse)
 
     # 无弹槽属性的车 → None（不写旁路表条目）
     prog_plain = {
@@ -469,13 +476,11 @@ def test_ability_gun_references() -> None:
 
 
 def main() -> None:
-    test_ability_gun_references()
-    test_parser_roundtrip()
-    test_layout_fail_closed()
-    test_real_preview_artifact()
-    test_xi_item_catalogs()
-    test_module_durability_params()
-    print("upgrade progression tests: PASS")
+    tests = [fn for name, fn in globals().items()
+             if name.startswith("test_") and callable(fn)]
+    for fn in tests:
+        fn()
+    print(f"upgrade progression tests ({len(tests)}): PASS")
 
 
 if __name__ == "__main__":

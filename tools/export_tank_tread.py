@@ -165,13 +165,15 @@ def export_one(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
         txt = decode_dvpl(p.read_bytes()).decode("utf-8", "replace")
         try:
             tread = parse_tread_parameters(txt)
+            tex_stem = texture_stem(tread["texture_path"]) if tread is not None else None
         except TreadParseError as e:
             tread = None
+            tex_stem = None
             st["note"] = f"parse_error: {e}"
         if tread is not None:
             doc = {"tank_id": tank_id, "nation": nation, "stem": stem, "source": rel,
                    "fallback": False,
-                   "texture": f"tread/textures/{texture_stem(tread['texture_path'])}.webp",
+                   "texture": f"tread/textures/{tex_stem}.webp",
                    **{k: tread[k] for k in TEX_FIELDS}}
             (out_dir / f"{tank_id}.json").write_text(
                 json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")),

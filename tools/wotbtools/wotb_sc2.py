@@ -10,7 +10,6 @@ Only the reader is vendored; no semantic analysis. Stdlib only.
 
 from __future__ import annotations
 
-import pathlib
 import struct
 import zlib
 from dataclasses import dataclass

@@ -29,7 +29,6 @@ release 树只是指向对象的硬链接。Caddy 仍按普通静态文件伺服
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -37,20 +36,18 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import sha256_file  # noqa: E402
+
 OBJECT_SHARD = 2
 METADATA_FILES = ("version.json", "delta.json")
 
 
 class StoreError(RuntimeError):
     pass
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def load_manifest(path: Path) -> dict:
@@ -86,12 +83,6 @@ def load_manifest(path: Path) -> dict:
 
 def object_path(objects: Path, sha: str) -> Path:
     return objects / sha[:OBJECT_SHARD] / sha
-
-
-def ensure_shard(objects: Path, sha: str) -> Path:
-    shard = objects / sha[:OBJECT_SHARD]
-    shard.mkdir(parents=True, exist_ok=True)
-    return shard
 
 
 def link_or_copy(source: Path, target: Path, *, copy: bool) -> None:
@@ -242,20 +233,10 @@ def adopt_release(release: Path, objects: Path, *, dry_run: bool) -> dict:
         adopted += 1
         if dry_run:
             continue
-        tmp = source.with_name(f".{source.name}.adopt-{os.getpid()}")
-        if tmp.exists() or tmp.is_symlink():
-            tmp.unlink()
         try:
-            os.link(obj, tmp)
-            os.replace(tmp, source)
+            link_or_copy(obj, source, copy=False)
         except OSError as exc:
             raise StoreError(f"adopt 硬链接失败: {source}: {exc}") from None
-        finally:
-            if tmp.exists() or tmp.is_symlink():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
     return {"files": len(manifest["files"]), "adopted": adopted, "already_linked": skipped, "dry_run": dry_run}
 
 

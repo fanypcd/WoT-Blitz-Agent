@@ -68,23 +68,21 @@ def parse_destructibles_xml(game_data: pathlib.Path) -> dict[str, dict]:
 
 
 def collision_of(entity: dict) -> dict | None:
-    for c in X.components_of(entity):
-        if isinstance(c, dict) and c.get("comp.typename") == "CollisionTypeComponent":
-            return {
-                "collision_type": c.get("CollisionType"),
-                "health": c.get("Health"),
-                "density": c.get("Density"),
-                "falling_type": c.get("FallingType"),
-                "material_kind": c.get("MaterialKind"),
-            }
-    return None
+    c = X.component_by_type(entity, "CollisionTypeComponent")
+    if c is None:
+        return None
+    return {
+        "collision_type": c.get("CollisionType"),
+        "health": c.get("Health"),
+        "density": c.get("Density"),
+        "falling_type": c.get("FallingType"),
+        "material_kind": c.get("MaterialKind"),
+    }
 
 
 def states_of(entity: dict) -> tuple[str, str] | None:
-    for c in X.components_of(entity):
-        if isinstance(c, dict) and c.get("comp.typename") == "StateSwitcherComponent":
-            return (str(c.get("ssc.state0")), str(c.get("ssc.state1")))
-    return None
+    c = X.component_by_type(entity, "StateSwitcherComponent")
+    return (str(c.get("ssc.state0")), str(c.get("ssc.state1"))) if c is not None else None
 
 
 def is_speedtree(entity: dict) -> bool:
@@ -176,9 +174,9 @@ def parse_lka(entry: X.MapEntry, game_data: pathlib.Path,
     且格子码 100% 一致。旧实现对前缀硬编码 `er*`，导致其余 8 个多变体 space 全部
     回退到这张遗留主表，把树倒事件联到房屋等错误物体（2026-10-22 用户报告）。
     """
-    lka_rel = entry.local_name.replace("/", "\\")
-    lka_dir = (game_data / "3d" / "Maps" / lka_rel).parent / "blitz"
-    stem = pathlib.PurePath(lka_rel).stem
+    lka_rel = pathlib.PurePosixPath(entry.local_name)
+    lka_dir = (game_data / "3d" / "Maps").joinpath(*lka_rel.parts).parent / "blitz"
+    stem = lka_rel.stem
     segs = _segment_tables(lka_dir, stem)
     if segs:
         num, prefix, path = select_variant_table(entry, registry, segs)
@@ -218,25 +216,36 @@ def validate_segmented_lka(lka: dict, scene_pos: dict[int, tuple[float, float]],
             )
 
 
+def _make_instance(eid, name: str, t: list, is_tree: bool, path: str) -> dict:
+    return {
+        "id": eid,
+        "name": name,
+        "pos": [round(t[0], 2), round(t[1], 2), round(t[2], 2)],
+        "kind": "tree" if is_tree else "switcher",
+        # 100m 区域格子（回放系 x/z；.sc2 x/y 水平、z 高度）
+        "cell": [int(t[0] // 100) * 100, int(t[1] // 100) * 100],
+        "scene_path": path,
+    }
+
+
 def export_map(entry: X.MapEntry, game_data: pathlib.Path, types: dict,
                registry: list[X.MapEntry]) -> dict:
-    sc2_rel = entry.local_name.replace("/", "\\")
-    sc2_path = (game_data / "3d" / "Maps" / sc2_rel).with_name(
-        pathlib.PurePath(sc2_rel).name + ".dvpl"
+    sc2_rel = pathlib.PurePosixPath(entry.local_name)
+    sc2_path = (game_data / "3d" / "Maps").joinpath(*sc2_rel.parts).with_name(
+        sc2_rel.name + ".dvpl"
     )
-    scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
+    scene = read_sc2(X.load_payload(sc2_path))
+    all_entities = list(X.iter_entities_recursive(scene))
 
     # 自检基准：所有实体 id → 场景水平位置（与 lka 值的格子码同域）
     scene_pos: dict[int, tuple[float, float]] = {}
-    for _, ent in X.iter_entities_recursive(scene):
-        eid = ent.get("id")
-        if eid is None:
-            continue
-        t = (X.world_transform(ent).get("translation") or [0, 0, 0])
-        scene_pos[int(eid)] = (float(t[0]), float(t[1]))
-
     instances = []
-    for path, ent in X.iter_entities_recursive(scene):
+    for path, ent in all_entities:
+        eid = ent.get("id")
+        t = None
+        if eid is not None:
+            t = X.world_transform(ent).get("translation") or [0, 0, 0]
+            scene_pos[int(eid)] = (float(t[0]), float(t[1]))
         coll = collision_of(ent)
         states = states_of(ent)
         tree = is_speedtree(ent)
@@ -245,18 +254,11 @@ def export_map(entry: X.MapEntry, game_data: pathlib.Path, types: dict,
         name = str(ent.get("name") or "")
         if re.search(r"State [1-9]|_crash|^touch$|^start$", name):
             continue  # 摧毁态子树/触发体不入清单（客户端初始态已在父实体上）
-        t = (X.world_transform(ent).get("translation") or [0, 0, 0])
+        if t is None:
+            t = X.world_transform(ent).get("translation") or [0, 0, 0]
         stem = name_stem(name)
         type_ref = types.get(stem) or types.get(re.sub(r"[\d_]+$", "", stem))
-        inst = {
-            "id": ent.get("id"),
-            "name": name,
-            "pos": [round(t[0], 2), round(t[1], 2), round(t[2], 2)],
-            "kind": "tree" if tree else "switcher",
-            # 100m 区域格子（回放系 x/z；.sc2 x/y 水平、z 高度）
-            "cell": [int(t[0] // 100) * 100, int(t[1] // 100) * 100],
-            "scene_path": path,
-        }
+        inst = _make_instance(eid, name, t, tree, path)
         if coll:
             inst["collision"] = coll
         if type_ref:
@@ -273,25 +275,14 @@ def export_map(entry: X.MapEntry, game_data: pathlib.Path, types: dict,
     # TransformComponent，碰撞/SpeedTree 标记在子实体上——服务器按父 id 寻址，
     # 逆向总集 §5.4 的 (cell, slot) 联表目标必须是父实体）
     have = {i["id"] for i in instances}
-    for path, ent in X.iter_entities_recursive(scene):
+    for path, ent in all_entities:
         eid = ent.get("id")
         if eid is None or eid in have or str(eid) not in lka:
             continue
-        t = (X.world_transform(ent).get("translation") or [0, 0, 0])
+        t = X.world_transform(ent).get("translation") or [0, 0, 0]
         # 类别从子树推断：含 SpeedTreeObject 即树
-        is_tree = False
-        for _, sub in X.iter_entities_recursive(ent):
-            if is_speedtree(sub):
-                is_tree = True
-                break
-        instances.append({
-            "id": eid,
-            "name": str(ent.get("name") or ""),
-            "pos": [round(t[0], 2), round(t[1], 2), round(t[2], 2)],
-            "kind": "tree" if is_tree else "switcher",
-            "cell": [int(t[0] // 100) * 100, int(t[1] // 100) * 100],
-            "scene_path": path,
-        })
+        is_tree = any(is_speedtree(sub) for _, sub in X.iter_entities_recursive(ent))
+        instances.append(_make_instance(eid, str(ent.get("name") or ""), t, is_tree, path))
 
     for i in instances:
         ref = lka.get(str(i["id"]))

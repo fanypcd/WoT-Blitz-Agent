@@ -48,6 +48,18 @@ from PIL import Image
 #   仅 0.0054（erlenberg_old），只是碰巧选中了正确候选。
 ORIENT = "YX"
 VERIFY_MIN_PX = 4096   # 读回校验的最小覆盖像素数（512² 网格），低于则无法判读
+ORIENTS = ("xy", "yx", "xY", "Yx", "Xy", "yX", "XY", "YX")
+_REMAP_TABLE = {
+    "xy": lambda a: a,
+    "YX": lambda a: a[::-1, ::-1],
+    "yx": lambda a: a.transpose(1, 0, 2) if a.ndim == 3 else a.T,
+    "XY": lambda a: a.transpose(1, 0, 2)[::-1, ::-1] if a.ndim == 3 else a.T[::-1, ::-1],
+    "xY": lambda a: a[::-1],
+    "yX": lambda a: a.transpose(1, 0, 2)[::-1] if a.ndim == 3 else a.T[::-1],
+    "Xy": lambda a: a[:, ::-1],
+    "Yx": lambda a: a.transpose(1, 0, 2)[:, ::-1] if a.ndim == 3 else a.T[:, ::-1],
+}
+_SPACE_INDEX_CACHE: dict[tuple[Path, int, int], dict[str, str]] = {}
 
 
 def grad_mag(gray: np.ndarray) -> np.ndarray:
@@ -60,14 +72,7 @@ def grad_mag(gray: np.ndarray) -> np.ndarray:
 
 def remap(img: np.ndarray, orient: str) -> np.ndarray:
     """按朝向重排图像（8 种 = 转置/镜像组合，纯索引重排零插值）。"""
-    table = {
-        "xy": lambda a: a, "YX": lambda a: a[::-1, ::-1],
-        "yx": lambda a: a.transpose(1, 0, 2) if a.ndim == 3 else a.T,
-        "XY": lambda a: a.transpose(1, 0, 2)[::-1, ::-1] if a.ndim == 3 else a.T[::-1, ::-1],
-        "xY": lambda a: a[::-1], "yX": lambda a: a.transpose(1, 0, 2)[::-1] if a.ndim == 3 else a.T[::-1],
-        "Xy": lambda a: a[:, ::-1], "Yx": lambda a: a.transpose(1, 0, 2)[:, ::-1] if a.ndim == 3 else a.T[:, ::-1],
-    }
-    return table[orient](img)
+    return _REMAP_TABLE[orient](img)
 
 
 def audit_orientations(overhead: np.ndarray, ground_small: np.ndarray) -> dict:
@@ -79,7 +84,7 @@ def audit_orientations(overhead: np.ndarray, ground_small: np.ndarray) -> dict:
     g_ground = grad_mag(np.asarray(Image.fromarray(ground_small).convert("L").resize((256, 256)))).ravel()
     g_ground = (g_ground - g_ground.mean()) / (g_ground.std() + 1e-6)
     scores = {}
-    for orient in ("xy", "yx", "xY", "Yx", "Xy", "yX", "XY", "YX"):
+    for orient in ORIENTS:
         small = remap(overhead, orient)
         g_over = grad_mag(np.asarray(Image.fromarray(small).convert("L").resize((256, 256)))).ravel()
         g_over = (g_over - g_over.mean()) / (g_over.std() + 1e-6)
@@ -92,13 +97,21 @@ def audit_orientations(overhead: np.ndarray, ground_small: np.ndarray) -> dict:
 def space_of(key: str, map_index: Path) -> str:
     """key → space（变体图共用 space 的底图）；缺注册表/未命中回退 key 本身。"""
     try:
-        idx = json.loads(map_index.read_text(encoding="utf-8"))
+        resolved = map_index.resolve()
+        st = resolved.stat()
+        cache_key = (resolved, st.st_mtime_ns, st.st_size)
+        mapping = _SPACE_INDEX_CACHE.get(cache_key)
+        if mapping is None:
+            idx = json.loads(resolved.read_text(encoding="utf-8"))
+            mapping = {
+                e["key"]: e.get("space") or e["key"]
+                for e in (idx if isinstance(idx, list) else [])
+                if isinstance(e, dict) and e.get("key")
+            }
+            _SPACE_INDEX_CACHE[cache_key] = mapping
     except Exception:  # noqa: BLE001
         return key
-    for e in idx if isinstance(idx, list) else []:
-        if isinstance(e, dict) and e.get("key") == key:
-            return e.get("space") or key
-    return key
+    return mapping.get(key, key)
 
 
 def _corr(a: np.ndarray, b: np.ndarray, m: np.ndarray) -> float:
@@ -117,7 +130,7 @@ def read_back_orientation(rgba: np.ndarray, base: np.ndarray, ground: np.ndarray
     b = base[::8, ::8].astype(np.float32)
     g = ground[::8, ::8].astype(np.float32)
     scores = {}
-    for o in ("xy", "yx", "xY", "Yx", "Xy", "yX", "XY", "YX"):
+    for o in ORIENTS:
         r = remap(rgba, o)
         rs = r[::8, ::8, :3].astype(np.float32)
         w = (r[::8, ::8, 3:4] / 255.0) * w_scale
@@ -257,7 +270,10 @@ def main():
     args = ap.parse_args()
     pack = Path(args.pack)
     rdir = args.render_dir or (pack / "overhead")
-    keys = ([f.stem[: -len(".meta")] for f in rdir.glob("*.meta.json")] if args.all else [args.map])
+    if not args.all and not args.map:
+        ap.error("请指定 --all 或 --map <key>")
+    keys = ([f.stem[: -len(".meta")] for f in sorted(rdir.glob("*.meta.json"))]
+            if args.all else [args.map])
     for key in keys:
         try:
             if args.verify:

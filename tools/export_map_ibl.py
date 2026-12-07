@@ -37,11 +37,9 @@ sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
 import export_map_glb as E  # noqa: E402
-from wotb_sc2 import decode_dvpl  # noqa: E402
-from wotb_cube import cube_to_equirect, decode_dds_cube  # noqa: E402
+from wotb_cube import DEFAULT_OUT_W, cube_to_equirect, decode_cube  # noqa: E402
 
-OUT_W = 1024          # 等距柱状投影宽度（高度 = W/2）；1024×512 对漫反射/中粗糙度足够
-JPEG_QUALITY = 90     # webp 质量（写成 webp，体积 ~100KB/图）
+WEBP_QUALITY = 90     # webp 质量（写成 webp，体积 ~100KB/图）
 
 
 def resolve_ibl_file(map_dir: pathlib.Path, rel: str) -> pathlib.Path | None:
@@ -60,7 +58,7 @@ def main() -> int:
     ap.add_argument("--game-data", type=pathlib.Path,
                     default=pathlib.Path("D:/SteamLibrary/steamapps/common/World of Tanks Blitz/Data"))
     ap.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("data/cache/maps"))
-    ap.add_argument("--width", type=int, default=OUT_W, help="等距柱状投影宽度（高度取其半）")
+    ap.add_argument("--width", type=int, default=DEFAULT_OUT_W, help="等距柱状投影宽度（高度取其半）")
     args = ap.parse_args()
 
     entries = E.load_registry(args.game_data)
@@ -74,9 +72,16 @@ def main() -> int:
     if not args.map:
         picked = entries
 
+    seen_space: set[str] = set()
+    targets = []
+    for e in picked:
+        if e.space not in seen_space:
+            seen_space.add(e.space)
+            targets.append(e)
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     ok = skip = fail = 0
-    for entry in picked:
+    for entry in targets:
         map_dir = args.game_data / "3d" / "Maps" / entry.space
         lj = args.out_dir / f"{entry.space}.lighting.json"
         ibl = {}
@@ -94,16 +99,16 @@ def main() -> int:
             skip += 1
             continue
         try:
-            raw = decode_dvpl(src.read_bytes()) if src.suffix == ".dvpl" else src.read_bytes()
-            dec = decode_dds_cube(raw)
+            raw = E.load_payload(src)
+            dec = decode_cube(raw)
             if dec is None:
-                print(f"[skip] {entry.space}: {src.name} 非 DDS 立方图")
+                print(f"[skip] {entry.space}: {src.name} 非立方图")
                 skip += 1
                 continue
             w, mips, faces = dec
             img = cube_to_equirect(faces, args.width)
             out = args.out_dir / f"{entry.space}.ibl.webp"
-            img.save(out, "WEBP", quality=JPEG_QUALITY)
+            img.save(out, "WEBP", quality=WEBP_QUALITY)
             print(f"[ok] {entry.space:24s} {src.name} {w}² mips={mips} → {img.size} "
                   f"{out.stat().st_size/1024:.0f}KB")
             ok += 1

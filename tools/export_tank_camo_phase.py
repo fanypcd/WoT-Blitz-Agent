@@ -21,10 +21,12 @@ from pathlib import Path
 import sys
 import time
 
-import numpy as np
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
 
-from export_tank_glb import TexStore, export_vehicle_model, resolve_tank, default_game_data
-from glb_buffer_views import track_scene
+from export_tank_glb import TexStore, export_vehicle_model, resolve_tank, default_game_data  # noqa: E402
+from glb_buffer_views import track_scene  # noqa: E402
 
 PHASE_SCHEMA = 1
 IDENTITY_ROW = [0.0, 1.0, 0.0, 0.0]
@@ -46,7 +48,7 @@ def phase_for_tank(game_data: Path, tank_id: int, nation: str, stem: str,
         data, stats, _ = export_vehicle_model(resolved["model_sc2"], tex, "semantic", stem,
                                                embed_track_damage=embedded)
     except Exception as error:  # noqa: BLE001
-        return {**out, "status": f"export_failed", "error": f"{type(error).__name__}: {error}"}
+        return {**out, "status": "export_failed", "error": f"{type(error).__name__}: {error}"}
     if hashlib.sha256(data).hexdigest() != hashlib.sha256(shipped.read_bytes()).hexdigest():
         return {**out, "status": "mismatch"}
     phase = stats.get("nativeCamoPhase") or {}

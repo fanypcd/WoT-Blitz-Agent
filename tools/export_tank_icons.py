@@ -2,8 +2,7 @@
 """用本机 WoT Blitz 客户端导出坦克封面图/图标（现役封面数据源，替代 BlitzKit）。
 
 产物写到 `data/cache/local_tank_icons/<tank_id>.webp`，再同步进 `data/cache/tank_images/`
-（两目录逐字节一致，`scripts/export_asset_pack.py` 读后者）；BlitzKit `fetch-icons` 仅作
-缺失兜底/对照，可用 `tools/compare_tank_icons.py` 或肉眼核对。
+（两目录逐字节一致，`scripts/export_asset_pack.py` 读后者）；BlitzKit 仅作缺失兜底/历史对照。
 
 客户端来源（实测路径与形态）：
 
@@ -52,7 +51,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import glob
 import json
 import os
 import pathlib
@@ -62,8 +60,11 @@ import time
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
+from common_io import write_status  # noqa: E402
 from wotb_sc2 import decode_dvpl  # noqa: E402
 
 GAME_DIR_CANDIDATES = [
@@ -364,8 +365,9 @@ def build_icon_context(game_data: pathlib.Path, lang: str) -> dict:
             if m2 and cur:
                 ctx["list_keys"].setdefault(cur, {})[m2.group(1)] = m2.group(2)
     string_sources = [game_data / "Strings" / f"{lang}.yaml.dvpl"]
-    string_sources += [pathlib.Path(p) for p in sorted(glob.glob(os.path.expandvars(
-        "%LOCALAPPDATA%/wotblitz/DAVAProject/cache/localizations/*.yaml")))]
+    loc_dir = pathlib.Path(os.path.expandvars("%LOCALAPPDATA%")) / "wotblitz/DAVAProject/cache/localizations"
+    if loc_dir.is_dir():
+        string_sources += sorted(loc_dir.glob("*.yaml"))
     for p in string_sources:
         if not p.exists():
             continue
@@ -532,8 +534,7 @@ def candidate_keys(stem: str) -> list:
 
 
 def _export_one(payload: tuple) -> dict:
-    tid, stem, display, declared, game_data, out_root, use_2x, allow_small, index = payload
-    ent = pick_icon(index, stem, display, use_2x, allow_small, declared)
+    tid, stem, ent, game_data, out_root = payload
     if ent is None:
         return {"tank_id": tid, "stem": stem, "status": "no-icon"}
     src_path = pathlib.Path(game_data) / "Gfx/UI" / ent["sub"] / ent["file"]
@@ -554,11 +555,8 @@ def _export_one(payload: tuple) -> dict:
 
 
 def _write_status(path: pathlib.Path, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)   # 首次写入时输出目录可能尚未创建
     state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    write_status(path, state)
 
 
 def emit_crops(out_dir: pathlib.Path, crops_out: pathlib.Path) -> int:
@@ -682,9 +680,12 @@ def main() -> int:
             print(f"{tid}\t{stem}\t{name}\t{src}")
         return 0
 
-    payloads = [(tid, stem, display_name(stem, ctx), declared_for(stem, nation),
-                 str(game_data), str(args.out), use_2x, args.allow_small, index)
-                for tid, stem, nation in targets]
+    payloads = [
+        (tid, stem, pick_icon(index, stem, display_name(stem, ctx), use_2x, args.allow_small,
+                              declared_for(stem, nation)),
+         str(game_data), str(args.out))
+        for tid, stem, nation in targets
+    ]
     state = {"total": len(targets), "done": 0, "missing": 0, "finished": False, "results": []}
     started = time.time()
     status = args.out / "_export_status.json"

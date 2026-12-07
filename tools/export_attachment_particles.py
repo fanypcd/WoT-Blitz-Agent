@@ -140,94 +140,6 @@ def _color(value):
     return None, None
 
 
-def _single_entry(layer: dict, emitter: dict, position, basis, texture, frames,
-                  duration: float, offset: float, scale: float = 1.0):
-    """A fixed layer as one long-lived analytic particle (one-quad effect)."""
-    if layer.get("layerType") != "particles" or layer.get("isSingle") is not True:
-        return None
-    if emitter.get("type") != 0 or emitter.get("generateOnSurface") or emitter.get("shortEffect"):
-        return None
-    if any(layer.get(key) for key in (
-        "forces", "simplifiedForces", "isLooped", "randomOffsetOnStart",
-        "enableFlow", "enableMask", "enableNoise", "enableAlphaRemap",
-        "enableVertexAnimation", "isDisabled",
-        "waterDeformation", "enableUvScale", "enableUvScroll",
-        "enableMaskUvScale", "enableMaskUvScroll", "enableFlowAnimation",
-        "enableNoiseScroll", "foregroundEffect", "stripeLifetime", "stripeStartSize",
-        "useFresToAlpha", "usePerspectiveMapping", "useThreePointGradient",
-    )):
-        return None
-    if any(layer.get(key) for key in ("spinOverLife", "sizeOverLifeXY")):
-        return None
-    size = layer.get("size3d")
-    life = layer.get("life")
-    number = layer.get("number", 1)
-    start = layer.get("startTime", 0.0)
-    end = layer.get("endTime")
-    orient, blend = layer.get("particleOrientation"), layer.get("blending")
-    alpha_curve = _curve(layer.get("alphaOverLife"), [[0.0, 1.0]])
-    color, color_curves = _color(layer.get("colorOverLife"))
-    if not (isinstance(size, (list, tuple)) and len(size) == 3
-            and all(np.isfinite(v) and v >= 0 for v in size)
-            and np.isfinite(life) and life > 0
-            and number in (1, 1.0, None)
-            and np.isfinite(start) and start >= 0
-            and np.isfinite(end) and end > start
-            and orient == 1 and blend in ATTACHMENT_BLENDING
-            and alpha_curve is not None
-            and color is not None):
-        return None
-    if not (start <= offset < end):
-        return None
-    size_curves = layer.get("sizeOverLife3ds")
-    if size_curves is not None:
-        if not (isinstance(size_curves, (list, tuple)) and len(size_curves) == 4
-                and size_curves[0] == 2):
-            return None
-        x = _curve([2, size_curves[1]], None)
-        y = _curve([2, size_curves[2]], None)
-        if x is None or y is None or x != y:
-            return None
-        size_curve = x
-    else:
-        size_curve = [[0.0, 1.0]]
-    fps = layer.get("frameOverLifeFPS", 0.0) if layer.get("frameOverLifeEnabled") else 0.0
-    if not (np.isfinite(fps) and fps >= 0):
-        return None
-    angle = layer.get("angle3d") or (0.0, 0.0, 0.0)
-    spin = layer.get("spin3d") or (0.0, 0.0, 0.0)
-    if not (len(angle) == 3 and len(spin) == 3
-            and all(np.isfinite(v) for v in (*angle, *spin))
-            and not any(angle[:2]) and not any(spin[:2])):
-        return None
-    entry = {
-        "texture": texture, "shape": "point", "position": [float(v) for v in position],
-        "frames": frames if fps > 0 or layer.get("randomFrameOnStart") is True else frames[:1],
-        "count": 1, "countVariation": 0,
-        "life": float(life), "lifeVariation": 0.0,
-        "radius": 0.0, "innerRadius": 0.0,
-        "angleBase": 0.0, "angleVariation": 0.0, "range": 0.0,
-        "speed": 0.0, "speedVariation": 0.0,
-        "size": [float(size[0]) * scale, float(size[1]) * scale], "sizeVariation": [0.0, 0.0],
-        "rotation": float(np.radians(angle[2])), "rotationVariation": 0.0,
-        "spin": -float(np.radians(spin[2])), "spinVariation": 0.0,
-        "blend": ATTACHMENT_BLENDING[blend],
-        "color": color, "alpha": 1.0,
-        "alphaOverLife": alpha_curve, "sizeOverLife": size_curve,
-        "duration": float(duration), "offset": float(offset),
-    }
-    if color_curves is not None:
-        entry["colorOverLife"] = color_curves
-    if fps > 0 or layer.get("randomFrameOnStart") is True:
-        entry["frameFPS"] = float(fps)
-        entry["loopFrames"] = layer.get("loopSpriteAnimation") is not False
-        entry["blendFrames"] = layer.get("enableFrameBlend") is True
-        entry["randomFrameOnStart"] = layer.get("randomFrameOnStart") is True
-    if basis is not None:
-        entry["basis"] = basis
-    return entry
-
-
 def _soft_depth_slope(layer: dict) -> float | None:
     if layer.get("softParticles") is not True:
         return None
@@ -613,14 +525,11 @@ def _mesh_particle_geometry(geometry, glb, source_id):
             or not np.isfinite(vertices[:, :6]).all() or not np.isfinite(uv).all()
             or not indices or len(indices) % 3 or max(indices) >= len(vertices)):
         return None
-    index = glb.mesh(vertices[:, :3], vertices[:, 3:6], [uv], indices, None)
+    extra_attrs = None
     if colors:
         rgba = vertices.view(np.uint8)[:, 24:28]
-        view = glb._view(rgba.tobytes())
-        glb.meshes[index]["primitives"][0]["attributes"]["COLOR_0"] = len(glb.accessors)
-        glb.accessors.append({"bufferView": view, "componentType": 5121, "normalized": True,
-                              "count": len(vertices), "type": "VEC4"})
-    return index
+        extra_attrs = {"COLOR_0": (rgba.tobytes(), 5121, "VEC4", True)}
+    return glb.mesh(vertices[:, :3], vertices[:, 3:6], [uv], indices, None, extra_attrs=extra_attrs)
 
 
 def _mesh_motion_curve(value, n, default):
@@ -1404,11 +1313,28 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
     geometry_path = source.with_name(source.name.replace(".sc2.dvpl", ".scg.dvpl"))
 
     sprite_seed = 0
-    def stripe_atlas(reference, sampler):
+
+    def load_atlas(reference: str):
         if reference not in atlas_cache:
-            atlas_cache[reference] = _atlas(game_data, reference)
-        data, rects = atlas_cache[reference]
+            try:
+                atlas_cache[reference] = _atlas(game_data, reference)
+            except (OSError, ValueError, UnicodeError):
+                atlas_cache[reference] = None
+        return atlas_cache[reference]
+
+    def stripe_atlas(reference, sampler):
+        result = load_atlas(reference)
+        if result is None:
+            raise ValueError(f"Missing particle atlas: {reference}")
+        data, rects = result
         return glb.image(("attachmentStripe", reference, sampler), data, "image/png"), rects
+
+    def read_atlas(reference):
+        result = load_atlas(reference)
+        if result is None:
+            raise ValueError(f"Missing particle atlas: {reference}")
+        data, rects = result
+        return glb.image(("attachmentParticle", reference), data, "image/png"), rects
 
     for entity, comps, m, anchor, preview_delay, branch in _active_particle_entities(
             scene, initial_transform, preview_starts=preview_starts, branch_nodes=branch_nodes):
@@ -1520,14 +1446,6 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if layer.get("layerType") == "superEmitter":
                     nested_rows, complete = [], False
                     if joint is None and anchor is None and not start_from:
-                        def read_atlas(reference):
-                            if reference not in atlas_cache:
-                                atlas_cache[reference] = _atlas(game_data, reference)
-                            result = atlas_cache[reference]
-                            if result is None:
-                                raise ValueError("Missing particle atlas")
-                            data, rects = result
-                            return glb.image(("attachmentParticle", reference), data, "image/png"), rects
                         delay = preview.delay if preview is not None else preview_delay
                         nested_rows, complete = _nested_point_sprites(
                             layer, emitter, m, position, scale, duration, delay, read_atlas)
@@ -1556,15 +1474,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if not isinstance(path, str):
                     stats["skipped_sprite"] += 1
                     continue
-                if path not in atlas_cache:
-                    try:
-                        atlas_cache[path] = _atlas(game_data, path)
-                    except (OSError, ValueError, UnicodeError):
-                        atlas_cache[path] = None
-                if atlas_cache[path] is None:
+                loaded = load_atlas(path)
+                if loaded is None:
                     stats["missing_atlas"] += 1
                     continue
-                image, frames = atlas_cache[path]
+                image, frames = loaded
                 key = ("attachmentParticle", path)
                 texture = glb.image(key, image, "image/png")
                 try:
@@ -1623,11 +1537,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         if len(frames) != 1 or frames[0][:4] != [0, 0, 1, 1] or not isinstance(flow_path, str):
                             stats["unsupported_mesh_flow_atlas"] += 1
                             continue
-                        try:
-                            flow_image, flow_frames = _atlas(game_data, flow_path)
-                        except (OSError, ValueError, UnicodeError):
+                        loaded_flow = load_atlas(flow_path)
+                        if loaded_flow is None:
                             stats["missing_mesh_flow"] += 1
                             continue
+                        flow_image, flow_frames = loaded_flow
                         if len(flow_frames) != 1:
                             stats["unsupported_mesh_flow_atlas"] += 1
                             continue
@@ -1635,11 +1549,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                              rect=flow_frames[0][:4])
                     mask_record = None
                     if styled is None and layer.get("enableMask") and (mask := layer.get("maskSpritePath")):
-                        try:
-                            mask_image, mask_frames = _atlas(game_data, mask)
-                        except (OSError, ValueError, UnicodeError):
+                        loaded_mask = load_atlas(mask)
+                        if loaded_mask is None:
                             stats["missing_mesh_mask"] += 1
                             continue
+                        mask_image, mask_frames = loaded_mask
                         if len(mask_frames) not in (1, len(frames) if mesh_rows[0].get("fps") else 0):
                             stats["unsupported_mesh_mask"] += 1
                             continue
@@ -1730,12 +1644,14 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                          allow_spin_curve=True, allow_mesh=False,
                                          blend_map=ATTACHMENT_BLENDING, allow_client_shockwave=True,
                                          attachment_curves=True)
+                used_relaxed = False
                 if entry is None and relaxed:
                     rate_layer = {**render_layer, "alphaOverLife": None} if segments is not None else render_layer
                     entry = _particle_sprite(rate_layer, render_emitter, allow_inherit=True,
                                              allow_spin_curve=True, blend_map=ATTACHMENT_BLENDING,
                                              allow_client_shockwave=True, attachment_curves=True)
                     if entry is not None:
+                        used_relaxed = True
                         stats["approximate_sprite_layer"] += 1
                 elif entry is not None:
                     orient = layer.get("particleOrientation")
@@ -1775,7 +1691,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     end = min(layer["endTime"], duration)
                     if 0 < end - start <= entry["life"] + entry["lifeVariation"]:
                         entry["spawnWindow"] = [float(start), float(end)]
-                    if layer.get("forces") and not render_layer.get("forces"):
+                    if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
                 if repeats is not None:
                     entry["repeatCount"] = repeats

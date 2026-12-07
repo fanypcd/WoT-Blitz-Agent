@@ -16,55 +16,12 @@ HOLIDAY_MAGIC = "~res:/3d/Tanks/Customization/set_dreams_ny24.sc2"
 CHANNELS = {0: ("translation", 3, 0), 1: ("rotation", 4, 1), 2: ("scale", 1, 0)}
 
 
-@cache
-def read_rigid_track(path: Path):
-    # DAVA AnimationBinaryFormat.md and Animation{Clip,Track,Channel}::Bind.
-    payload = decode_dvpl(path.read_bytes())
-    header = animation_clip(payload)
-    if header["trackCount"] != 1:
-        raise ValueError(f"Expected one animated joint: {path.name}")
-
-    def read_string(offset: int) -> tuple[str, int]:
-        end = payload.index(0, offset)
-        return payload[offset:end].decode("utf-8"), (end + 4) & ~3
-
-    uid, offset = read_string(24)
-    _, offset = read_string(offset)
-    tag, channels = struct.unpack_from("<4sI", payload, offset)
-    offset += 8
-    if tag != b"DVAT" or not 1 <= channels <= len(CHANNELS):
-        raise ValueError(f"Invalid rigid animation track: {path.name}")
-    values = {}
-    for _ in range(channels):
-        target, tag, dimension, interpolation, compression, count = struct.unpack_from("<B3x4sBBHI", payload, offset)
-        offset += 16
-        name, expected_dimension, expected_interpolation = CHANNELS[target]
-        if (tag != b"DVAC" or name in values or (dimension, interpolation) != (expected_dimension, expected_interpolation)
-                or compression or not count or offset + count * (dimension + 1) * 4 > len(payload)):
-            raise ValueError(f"Unsupported rigid animation channel: {path.name}/{name}")
-        keys = np.frombuffer(payload, dtype="<f4", count=count * (dimension + 1), offset=offset).reshape(count, dimension + 1)
-        offset += keys.nbytes
-        times, samples = keys[:, 0], keys[:, 1:]
-        if (not np.isfinite(keys).all() or times[0] < 0 or times[-1] > header["duration"]
-                or np.any(np.diff(times) <= 0)):
-            raise ValueError(f"Invalid rigid animation keys: {path.name}/{name}")
-        if name == "scale":
-            samples = np.repeat(samples, 3, axis=1)
-        if name == "rotation":
-            lengths = np.linalg.norm(samples, axis=1, keepdims=True)
-            if np.any(lengths == 0):
-                raise ValueError(f"Invalid joint quaternion: {path.name}")
-            samples = samples / lengths
-        values[name] = times, samples
-    if payload[offset:] != b"\0" * 4:
-        raise ValueError(f"Unexpected animation markers: {path.name}")
-    return uid, header["duration"], values
-
-
-def read_attachment_clip(path: Path) -> tuple[float, list[dict]]:
+def _parse_dvaf(path: Path, *, single_rigid: bool = False) -> tuple[float, list[dict]]:
     """Parse a DVAF clip into tracks/channels (dava.engine AnimationBinaryFormat.md)."""
     payload = decode_dvpl(path.read_bytes())
     header = animation_clip(payload)
+    if single_rigid and header["trackCount"] != 1:
+        raise ValueError(f"Expected one animated joint: {path.name}")
     offset = 24
 
     def read_string(pos: int) -> tuple[str, int]:
@@ -77,38 +34,58 @@ def read_attachment_clip(path: Path) -> tuple[float, list[dict]]:
         name, offset = read_string(offset)
         tag, count = struct.unpack_from("<4sI", payload, offset)
         offset += 8
-        if tag != b"DVAT" or not 1 <= count <= 3:
+        if tag != b"DVAT" or not 1 <= count <= len(CHANNELS):
             raise ValueError(f"Invalid animation track: {path.name}/{uid}")
         channels = []
+        seen: set[str] = set()
         for _ in range(count):
-            target = payload[offset]
-            offset += 4
-            ctag, dimension, interpolation, compression, keys = struct.unpack_from("<4sBBHI", payload, offset)
-            offset += 12
-            expected = {0: 3, 1: 4, 2: 1}.get(target)
-            if (ctag != b"DVAC" or expected is None or dimension != expected
-                    or interpolation not in (0, 1) or keys == 0):
+            target, ctag, dimension, interpolation, compression, keys = struct.unpack_from("<B3x4sBBHI", payload, offset)
+            offset += 16
+            spec = CHANNELS.get(target)
+            if spec is None:
                 raise ValueError(f"Unsupported animation channel: {path.name}/{uid}")
-            stride = 4 * (dimension + 1) + (16 if interpolation == 2 else 0)
+            cname, expected_dimension, expected_interpolation = spec
+            bad_interp = (interpolation != expected_interpolation) if single_rigid else (interpolation not in (0, 1))
+            if (ctag != b"DVAC" or dimension != expected_dimension or bad_interp
+                    or compression != 0 or keys == 0 or (single_rigid and cname in seen)):
+                raise ValueError(f"Unsupported animation channel: {path.name}/{uid}/{cname}")
+            seen.add(cname)
+            stride = 4 * (dimension + 1)
             if offset + keys * stride > len(payload):
                 raise ValueError(f"Truncated animation keys: {path.name}/{uid}")
             values = np.frombuffer(payload, dtype="<f4", count=keys * (dimension + 1),
                                    offset=offset).reshape(keys, dimension + 1).copy()
             offset += keys * stride
-            times = values[:, 0]
+            times, samples = values[:, 0], values[:, 1:]
             if (not np.isfinite(values).all() or times[0] < 0
                     or times[-1] > header["duration"] or np.any(np.diff(times) <= 0)):
-                raise ValueError(f"Invalid animation keys: {path.name}/{uid}")
-            samples = values[:, 1:]
+                raise ValueError(f"Invalid animation keys: {path.name}/{uid}/{cname}")
             if target == 1:
                 lengths = np.linalg.norm(samples, axis=1, keepdims=True)
                 if np.any(lengths == 0):
                     raise ValueError(f"Invalid animation quaternion: {path.name}/{uid}")
                 samples = samples / lengths
-            channels.append({"target": {0: "translation", 1: "rotation", 2: "scale"}[target],
-                             "interpolation": interpolation, "times": times, "values": samples})
+            channels.append({"target": cname, "interpolation": interpolation, "times": times, "values": samples})
         tracks.append({"uid": uid, "name": name, "channels": channels})
+    if single_rigid and payload[offset:] != b"\0" * 4:
+        raise ValueError(f"Unexpected animation markers: {path.name}")
     return float(header["duration"]), tracks
+
+
+@cache
+def read_rigid_track(path: Path):
+    duration, tracks = _parse_dvaf(path, single_rigid=True)
+    track = tracks[0]
+    values = {
+        ch["target"]: (ch["times"], np.repeat(ch["values"], 3, axis=1) if ch["target"] == "scale" else ch["values"])
+        for ch in track["channels"]
+    }
+    return track["uid"], duration, values
+
+
+def read_attachment_clip(path: Path) -> tuple[float, list[dict]]:
+    """Parse a DVAF clip into tracks/channels (dava.engine AnimationBinaryFormat.md)."""
+    return _parse_dvaf(path, single_rigid=False)
 
 
 def _motion_visibility(schedule: list[dict], duration: float) -> list[tuple[float, bool]]:

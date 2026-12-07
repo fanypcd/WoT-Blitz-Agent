@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""用本机 WoT Blitz 客户端自行导出坦克 `model.glb` / `collision.glb`（BlitzKit 的可替代来源）。
+"""用本机 WoT Blitz 客户端自行导出坦克 `model.glb` / `collision.glb`（现役模型数据源，替代 BlitzKit）。
 
-**不替换运行期数据源**：产物写到 `data/cache/local_models/<tank_id>/`，与 BlitzKit 缓存
-`data/cache/models/<tank_id>/` 并存；本仓库运行期（Web/查看器）仍读 BlitzKit 那份。
-两者并用 `tools/compare_tank_glb.py` 逐辆对照。
+产物写到 `data/cache/local_models/<tank_id>/`，更新现役资产时再同步进 `data/cache/models/<tank_id>/`
+（两目录逐辆逐字节一致，`scripts/export_asset_pack.py` 读后者）。
 
 管线（与客户端加载方式一致，依据见各函数 docstring）：
 
@@ -94,13 +93,15 @@ import time
 
 import numpy as np
 
-from glb_buffer_views import append_view
-
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
+from common_io import write_status  # noqa: E402
 from dlc_packs import client_path  # noqa: E402
+from glb_buffer_views import append_view  # noqa: E402
 from wotb_sc2 import decode_dvpl, decode_bytes, read_sc2  # noqa: E402
 from wotb_scg import read_scg  # noqa: E402
 
@@ -273,7 +274,8 @@ def decode_dds(d: bytes, max_dim: int = 0, *, level: int = 0):
         arr = np.dstack([arr[..., 0]] * 3 + [np.full_like(arr[..., 0], 255)])
     out = arr.astype(np.uint8)
     if max_dim and max(w, h) > max_dim:
-        img = Image.fromarray(out, "RGBA").resize((max_dim, max_dim), Image.LANCZOS)
+        img = Image.fromarray(out, "RGBA")
+        img.thumbnail((max_dim, max_dim), Image.LANCZOS)
         out = np.asarray(img)
     return out, tag
 
@@ -311,11 +313,6 @@ VERTEX_LAYOUT_BITS = {0: 12, 1: 12, 2: 4, 3: 8, 4: 8, 5: 8, 6: 8, 7: 12, 8: 12,
                       16: 12, 17: 12, 18: 12, 19: 12}
 # UV 集对应的 vertexFormat 位（0/1/2 是位置/法线/一个 4 字节通道，UV 从 bit3 起每集 8 字节）
 UV_BITS = (3, 4, 5)
-# EVF_* bit order is authoritative in dava.engine RenderBase.h:156-177; the
-# interleaved stream order is the GetVertexSize() order at :213-261.
-EVF_HARD_JOINTINDEX = 1 << 9
-EVF_JOINTINDEX = 1 << 14
-EVF_JOINTWEIGHT = 1 << 15
 
 
 def vertex_offsets(vertex_format: int) -> dict[int, int] | None:
@@ -635,10 +632,13 @@ class Glb:
         return len(self.images) - 1
 
     def mesh(self, pos: np.ndarray, nrm, uvs, idx: list[int], material, share_key=None,
-             joints=None, weights=None) -> int:
+             joints=None, weights=None,
+             extra_attrs: dict[str, tuple[bytes, int, str, bool]] | None = None) -> int:
         """`uvs`：UV 集列表（[UV0, UV1, UV2]，元素可为 None），按序写成 TEXCOORD_0/1/2。
 
         `joints/weights` 为逐顶点 4 分量蒙皮数据；写入 JOINTS_0/WEIGHTS_0。
+        `extra_attrs`：`{attr_name: (bytes, componentType, type, normalized)}`；在
+        `add_resource(self.meshes, ...)` 前并入 `attributes`，避免原地污染共享 mesh。
         """
         attrs = dict(self._attr_key[share_key]) if (share_key is not None and share_key in self._attr_key) else {}
         if not attrs:
@@ -659,18 +659,36 @@ class Glb:
             if joints is not None or weights is not None:
                 if joints is None or weights is None:
                     raise ValueError("Skin mesh needs both joints and weights")
-                j = np.asarray(joints, dtype=np.uint8)
+                j_raw = np.asarray(joints)
                 w = np.asarray(weights, dtype="<f4")
-                if j.shape != w.shape or j.ndim != 2 or j.shape[1] != 4 or len(j) != len(pos):
+                if j_raw.shape != w.shape or j_raw.ndim != 2 or j_raw.shape[1] != 4 or len(j_raw) != len(pos):
                     raise ValueError("Invalid skin attribute shape")
+                if not np.issubdtype(j_raw.dtype, np.integer) or (
+                        j_raw.size and (int(j_raw.min()) < 0 or int(j_raw.max()) > 65535)):
+                    raise ValueError("Skin joint index out of range")
+                if j_raw.size and int(j_raw.max()) >= 256:
+                    j = j_raw.astype("<u2")
+                    j_ctype = 5123
+                else:
+                    j = j_raw.astype(np.uint8)
+                    j_ctype = 5121
                 jv = self._view(j.tobytes(), role="vertex")
-                attrs["JOINTS_0"] = self.add_resource(self.accessors, {"bufferView": jv, "componentType": 5121,
+                attrs["JOINTS_0"] = self.add_resource(self.accessors, {"bufferView": jv, "componentType": j_ctype,
                                        "count": len(j), "type": "VEC4"})
                 wv = self._view(w.tobytes(), role="vertex")
                 attrs["WEIGHTS_0"] = self.add_resource(self.accessors, {"bufferView": wv, "componentType": 5126,
                                        "count": len(w), "type": "VEC4"})
             if share_key is not None:
                 self._attr_key[share_key] = dict(attrs)
+        if extra_attrs:
+            vertex_count = len(pos)
+            for attr_name, (raw_bytes, comp_type, acc_type, normalized) in extra_attrs.items():
+                view = self._view(raw_bytes, role="vertex")
+                acc = {"bufferView": view, "componentType": comp_type,
+                       "count": vertex_count, "type": acc_type}
+                if normalized:
+                    acc["normalized"] = True
+                attrs[attr_name] = self.add_resource(self.accessors, acc)
         # 索引按最大索引自适应（BlitzKit/glTF-Transform 产 uint16）
         dtype, ctype = ("<u2", 5123) if (idx and max(idx) < 65536) else ("<u4", 5125)
         iv = self._view(np.asarray(idx, dtype=dtype).tobytes(), role="indices")
@@ -765,7 +783,7 @@ class Glb:
 # 实为 **legacy `normalmap`（旧法线图 DXT1）**、`MR.G` 实为 `baseRMMap` 的 **ch0**、
 # `occlusion` 与我们一样取 `miscMap.R`（全量 1011/1011 一致）；真正对不拢的是 **BK 的 MR.B
 # （金属度位）**——与客户端任一张贴图的任一通道都差 26+。复刻这种指派没有意义；要看 BlitzKit
-# 的实际贴图直接看它的产物（`tools/compare_tank_glb.py` 的并排渲染就是干这个的）。
+# 的实际贴图直接查看其原始产物即可。
 
 
 def _legacy_base(material_name: str | None, stem: str) -> str:
@@ -1179,11 +1197,15 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                   capture_phase: bool = False, skip_missing_base: bool = False,
                   attachment_skin: bool = False,
                   attachment_switches: dict[int, list] | None = None,
-                  track_damage: bool = False) -> tuple[list[int], dict, list[int]]:
+                  track_damage: bool = False,
+                  scg_path: pathlib.Path | None = None,
+                  geo: Geometry | None = None) -> tuple[list[int], dict, list[int]]:
     if scene is None:
         scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
     mats = MaterialLib(scene, preset)
-    geo = Geometry(sc2_path.with_name(sc2_path.name.replace(".sc2.dvpl", ".scg.dvpl")))
+    if geo is None:
+        geo = Geometry(scg_path if scg_path is not None
+                       else sc2_path.with_name(sc2_path.name.replace(".sc2.dvpl", ".scg.dvpl")))
     stats = {"nodes": 0, "meshes": 0, "tris": 0, "materials": 0, "tex_fail": []}
     mat_cache = {}
 
@@ -1214,28 +1236,12 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         if mode != "none":
             for glsl, cands in _slot_candidates(m, stem).items():
                 arr = fname = None
-                wrapped_normal = None  # 法线槽的 wrapped-BC5 垫底候选
                 for cp in cands:
                     if not cp:
                         continue
                     arr, tag, fname = tex.load(cp)
-                    if arr is None:
-                        continue
-                    # DXT5-wrapped-BC5 的 NM 没有 Y 通道：alpha 块=X（与 legacy 法线
-                    # corr +0.999），色块是占位常数（BC1-G 恒 ~28、无结构）——游戏/BK
-                    # 的 Y 来自我们 PC 包里没有的数据。硬件 BC5 读出的 ch1 是索引噪声，
-                    # 渲染出来就是"材质细碎杂乱、轮盘深浅不一"。优先回退 legacy
-                    # `images/<T>_NM`（完整 DXT1 XYZ）；连它都没有时才垫底并拍平 Y。
-                    if glsl == "normalTexture" and tag == "DXT5-wrapped-BC5":
-                        if wrapped_normal is None:
-                            wrapped_normal = (arr, tag, fname)
-                        arr = None
-                        continue
-                    break
-                if arr is None and wrapped_normal is not None:
-                    arr = wrapped_normal[0].copy()
-                    arr[:, :, 1] = 128  # Y 拍平：保留真实 X + 重建 Z，不渲染噪声
-                    fname = wrapped_normal[2]
+                    if arr is not None:
+                        break
                 if arr is None:
                     if any(cands):
                         stats["tex_fail"].append(f"{glsl}:{cands[0]} (missing)")
@@ -1252,8 +1258,9 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                                     mat.setdefault("extras", {})["missingBaseColor"] = True
                     continue
                 slot = _gltf_slot_name(glsl)
+                base_key = (str(sc2_path.parent), fname, glsl, mode)
                 if image_format == "png":
-                    key = (str(sc2_path.parent), fname, glsl, mode, True)
+                    key = (*base_key, True)
                     existing = glb._img_key.get(key)
                     if existing is not None:
                         target = pbr if glsl in ("baseColorTexture", "metallicRoughnessTexture") else mat
@@ -1265,6 +1272,19 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                     out = _prep_texture(arr, slot, packed_pair=packed_pair)
                     keep_alpha = True
                 else:
+                    existing = None
+                    cached_alpha = False
+                    for cand_alpha in (False, True):
+                        hit = glb._img_key.get((*base_key, cand_alpha))
+                        if hit is not None:
+                            existing, cached_alpha = hit, cand_alpha
+                            break
+                    if existing is not None:
+                        target = pbr if glsl in ("baseColorTexture", "metallicRoughnessTexture") else mat
+                        target[glsl] = {"index": existing}
+                        if glsl == "baseColorTexture":
+                            base_alpha_varies = cached_alpha
+                        continue
                     out = _prep_texture(arr, slot)
                     keep_alpha = _has_varying_alpha(out)
                 if glsl == "baseColorTexture":
@@ -1275,7 +1295,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                     payload, mime = buf.getvalue(), "image/png"
                 else:
                     payload, mime = _encode_webp(out, keep_alpha), "image/webp"
-                i = glb.image((str(sc2_path.parent), fname, glsl, mode, keep_alpha), payload, mime)
+                i = glb.image((*base_key, keep_alpha), payload, mime)
                 target = pbr if glsl in ("baseColorTexture", "metallicRoughnessTexture") else mat
                 target[glsl] = {"index": i}
         # 无 MR 贴图 → **必须显式写因子**：glTF 的默认值是 metal 1 / rough 1（全金属），
@@ -1499,17 +1519,14 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                         if int(mapped.max()) >= len(joint_nodes):
                             raise ValueError(f"Skin target outside skeleton: {name}/{bk}")
                         joints = mapped
-                mesh_index = glb.mesh(v[:, 0:3], v[:, 3:6], geo.uv_sets(ds), idx, material_index,
-                                      joints=joints, weights=weights)
+                extra_attrs = None
                 if glb.materials[material_index].get("extras", {}).get("wotbAmbientAttenuationBox"):
                     # The client shades the undeformed input vertex in source
                     # coordinates, before either entity baking or skinning.
                     points = np.ascontiguousarray(source_vertices[:, :3], dtype="<f4")
-                    view = glb._view(points.tobytes())
-                    attributes = glb.meshes[mesh_index]["primitives"][0]["attributes"]
-                    attributes["_WOTB_AMBIENT_LOCAL"] = len(glb.accessors)
-                    glb.accessors.append({"bufferView": view, "componentType": 5126,
-                                          "count": len(points), "type": "VEC3"})
+                    extra_attrs = {"_WOTB_AMBIENT_LOCAL": (points.tobytes(), 5126, "VEC3", False)}
+                mesh_index = glb.mesh(v[:, 0:3], v[:, 3:6], geo.uv_sets(ds), idx, material_index,
+                                      joints=joints, weights=weights, extra_attrs=extra_attrs)
                 batch_node = glb.node(bk, mesh=mesh_index)
                 if skin_index is not None and joints is not None:
                     glb.nodes[batch_node]["skin"] = skin_index
@@ -1677,13 +1694,21 @@ def resolve_tank(game_data: pathlib.Path, nation: str, stem: str) -> dict:
 
 
 def export_vehicle_model(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
-                         *, embed_track_damage: bool = False) -> tuple[bytes, dict, bool]:
+                         *, embed_track_damage: bool = False,
+                         scg_path: pathlib.Path | None = None) -> tuple[bytes, dict, bool]:
     glb = Glb(share_payloads=embed_track_damage)
-    roots, stats, inactive = export_visual(sc2_path, glb, tex, mode, stem, capture_phase=True)
     generator = "wotb-agent local sc2 exporter"
     if not embed_track_damage:
+        roots, stats, inactive = export_visual(
+            sc2_path, glb, tex, mode, stem, capture_phase=True, scg_path=scg_path)
         return glb.finish(roots, generator, inactive), stats, False
-    tracks, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True)
+    scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
+    geo = Geometry(scg_path if scg_path is not None
+                   else sc2_path.with_name(sc2_path.name.replace(".sc2.dvpl", ".scg.dvpl")))
+    roots, stats, inactive = export_visual(
+        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, capture_phase=True)
+    tracks, _, _ = export_visual(
+        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, track_damage=True)
     scenes = [{"nodes": roots, "extras": {"wotbTrackDamageScene": None}}]
     if inactive:
         scenes.append({"name": "wotb_inactive_states", "nodes": inactive,
@@ -1695,9 +1720,9 @@ def export_vehicle_model(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem:
 
 
 def export_track_damage(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
-                        out: pathlib.Path) -> int:
+                        out: pathlib.Path, *, scg_path: pathlib.Path | None = None) -> int:
     glb = Glb()
-    roots, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True)
+    roots, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True, scg_path=scg_path)
     file = out / "track_damage.glb"
     if not roots:
         file.unlink(missing_ok=True)
@@ -1722,10 +1747,12 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
     try:
         tex = TexStore(res["tex_roots"], max_tex)
         if track_damage_only:
-            st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
+            st["track_damage_bytes"] = export_track_damage(
+                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"])
             return st
-        data, s, tracks_embedded = export_vehicle_model(res["model_sc2"], tex, mode, stem,
-                                                   embed_track_damage=embed_track_damage)
+        data, s, tracks_embedded = export_vehicle_model(
+            res["model_sc2"], tex, mode, stem,
+            embed_track_damage=embed_track_damage, scg_path=res["model_scg"])
         (out / "model.glb").write_bytes(data)
         rows = s.get("nativeCamoPhase") or {}
         (out / "phase.json").write_text(
@@ -1745,7 +1772,8 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
             (out / "track_damage.glb").unlink(missing_ok=True)
             st["track_damage_embedded"] = tracks_embedded
         else:
-            st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
+            st["track_damage_bytes"] = export_track_damage(
+                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"])
     except Exception as e:  # noqa: BLE001
         st["error"] = f"track damage: {type(e).__name__}: {e}"
     if res["coll_sc2"].exists() and res["coll_scg"].exists():
@@ -1771,9 +1799,7 @@ def _export_one(payload: tuple) -> dict:
 
 def _write_status(path: pathlib.Path, state: dict) -> None:
     state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    write_status(path, state)
 
 
 def main() -> int:

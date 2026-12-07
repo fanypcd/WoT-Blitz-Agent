@@ -10,11 +10,17 @@ import json
 import math
 from pathlib import Path
 import struct
-import tempfile
+import sys
 
 import numpy as np
 from PIL import Image, ImageChops
 import yaml
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import atomic_output_dir  # noqa: E402
 
 from export_map_glb import (
     GlbBuilder, MaterialLibrary, _prop_floats, component_by_type, components_of,
@@ -552,7 +558,7 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
     target.write_bytes(glb.finish("wotb-agent export_tank_garage", {
         "garageId": garage_id, "anchor": points[0], "wotbGarageLighting": lighting,
     }))
-    return {
+    record = {
         "id": garage_id, "names": GARAGE_NAMES.get(garage_id, {"en": garage_id}), "file": rel,
         "source": scene_path.relative_to(game).as_posix(), "anchor": points[0], "spawnPoints": points,
         "meshCount": len(glb.meshes), "nodeCount": len(glb.nodes), "textureCount": len(glb.textures),
@@ -561,8 +567,10 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
         # The stage reuses the authored light and probe without loading the scene
         # GLB; the glTF texture index is only meaningful inside that GLB.
         "lighting": {key: value for key, value in lighting.items() if key != "environment"},
-        "environmentFile": environment_file.relative_to(out).as_posix(),
     }
+    if environment_file.is_file():
+        record["environmentFile"] = environment_file.relative_to(out).as_posix()
+    return record
 
 
 def main():
@@ -595,10 +603,7 @@ def main():
         sources.append(scene)
     if DEFAULT_GARAGE not in {path.parent.name for path in sources}:
         raise ValueError(f"{DEFAULT_GARAGE}: default garage missing")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f".{args.out.name}-", dir=args.out.parent) as tmp:
-        staging = Path(tmp) / "export"
-        staging.mkdir()
+    with atomic_output_dir(args.out, subdir="export") as staging:
         scenes = []
         for path in sources:
             scene = export_garage(game, path, staging)
@@ -620,7 +625,6 @@ def main():
             "default": DEFAULT_GARAGE, "scenes": scenes,
         })
         write_inventory(staging)
-        staging.rename(args.out)
     print(json.dumps({"scenes": len(scenes), "out": str(args.out)}))
 
 

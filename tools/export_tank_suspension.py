@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import json
 import pathlib
 import re
@@ -135,31 +136,27 @@ def decode_blob(text: str) -> bytes:
     """
     core = text.strip().replace("\\f", "\x0c").strip()
     core = core.rstrip(BLOB_TERMINATOR).strip()
-    return base64.b64decode(core + "=" * (-len(core) % 4))
+    try:
+        return base64.b64decode(core + "=" * (-len(core) % 4))
+    except (ValueError, binascii.Error) as e:
+        raise SuspensionParseError(f"base64 解码失败: {e}") from e
+
+
+def _parse_blob_records(text: str, fmt: str, label: str, mapper) -> list[list]:
+    raw = decode_blob(text)
+    if len(raw) % 12:
+        raise SuspensionParseError(f"{label}长度不是 12 的倍数: {len(raw)}")
+    return [mapper(*struct.unpack_from(fmt, raw, i * 12)) for i in range(len(raw) // 12)]
 
 
 def parse_wheels(text: str) -> list[list]:
     """`wheels` 块 = 每侧逐轮数组，12 B/条 `{u32 flag, f32 a, f32 b}`。"""
-    raw = decode_blob(text)
-    if len(raw) % 12:
-        raise SuspensionParseError(f"wheels 块长度不是 12 的倍数: {len(raw)}")
-    out = []
-    for i in range(len(raw) // 12):
-        flag, a, b = struct.unpack_from("<Iff", raw, i * 12)
-        out.append([int(flag), _f(a), _f(b)])
-    return out
+    return _parse_blob_records(text, "<Iff", "wheels 块", lambda flag, a, b: [int(flag), _f(a), _f(b)])
 
 
 def parse_chain(text: str) -> list[list]:
     """链折线 = 每点 12 B `{f32 x, f32 y, u32 flag}`。"""
-    raw = decode_blob(text)
-    if len(raw) % 12:
-        raise SuspensionParseError(f"链折线长度不是 12 的倍数: {len(raw)}")
-    out = []
-    for i in range(len(raw) // 12):
-        x, y, flag = struct.unpack_from("<ffI", raw, i * 12)
-        out.append([_f(x), _f(y), int(flag)])
-    return out
+    return _parse_blob_records(text, "<ffI", "链折线", lambda x, y, flag: [_f(x), _f(y), int(flag)])
 
 
 _PHYS_WHEEL_RE = re.compile(r"\{([^}]*)\}")
@@ -190,7 +187,7 @@ def parse_physical_wheels(raw: str) -> list[list]:
             raise SuspensionParseError("physicalWheels.outside 非零：语义未取证")
         if _f(fields["trackIndex"]) != 0 or _f(fields["trackOffset"]) != 0:
             raise SuspensionParseError("physicalWheels.trackIndex/trackOffset 非零：语义未取证")
-        flag = 1 if fields["movable"].lower() == "true" else 0
+        flag = int(_b(fields["movable"]))
         out.append([flag, _f(fields["up"]), _f(fields["down"])])
     return out
 
@@ -227,30 +224,39 @@ def parse_suspension(txt: str) -> dict | None:
                     keys.append(k)
         out["chain_keys"] = keys
     else:
+        if "leftTrackChain" not in sus or "rightTrackChain" not in sus:
+            raise SuspensionParseError("empty_suspension: 缺 leftTrackChain/rightTrackChain")
         chains = {"left": [parse_chain(str(sus["leftTrackChain"]))],
                   "right": [parse_chain(str(sus["rightTrackChain"]))]}
         out["chain_keys"] = ["0"]
-    if not (chains["left"] or chains["right"]):
+    if not (any(chains["left"]) or any(chains["right"])):
         raise SuspensionParseError("empty_suspension: 履带链为空")
     out["chains"] = chains
-    bend = sus["trackBendingInfo"]
-    out["track_bending"] = {
-        "front_drive_wheel": _b(bend["frontDriveWheel"]),
-        "upper_min": _f(bend["upperMin"]),
-        "upper_factor": _f(bend["upperFactor"]),
-        "front_factor": _f(bend["frontFactor"]),
-        "back_factor": _f(bend["backFactor"]),
-        "length_power": _f(bend["lengthPower"]),
-        "speed": _f(bend["speed"]),
-    }
-    lay = sus["trackLayingInfo"]
-    out["track_laying"] = {
-        "bending_factor": _f(lay["bendingFactor"]),
-        "length_power": _f(lay["lengthPower"]),
-        "point_count_power": _f(lay["pointCountPower"]),
-        "pressure_power": _f(lay["pressurePower"]),
-        "primary_power": _f(lay["primaryPower"]),
-    }
+    try:
+        bend = sus["trackBendingInfo"]
+        if not isinstance(bend, dict):
+            raise SuspensionParseError("trackBendingInfo 必须是对象")
+        out["track_bending"] = {
+            "front_drive_wheel": _b(bend["frontDriveWheel"]),
+            "upper_min": _f(bend["upperMin"]),
+            "upper_factor": _f(bend["upperFactor"]),
+            "front_factor": _f(bend["frontFactor"]),
+            "back_factor": _f(bend["backFactor"]),
+            "length_power": _f(bend["lengthPower"]),
+            "speed": _f(bend["speed"]),
+        }
+        lay = sus["trackLayingInfo"]
+        if not isinstance(lay, dict):
+            raise SuspensionParseError("trackLayingInfo 必须是对象")
+        out["track_laying"] = {
+            "bending_factor": _f(lay["bendingFactor"]),
+            "length_power": _f(lay["lengthPower"]),
+            "point_count_power": _f(lay["pointCountPower"]),
+            "pressure_power": _f(lay["pressurePower"]),
+            "primary_power": _f(lay["primaryPower"]),
+        }
+    except KeyError as e:
+        raise SuspensionParseError(f"缺必要字段: {e}") from e
     chas = _section(lines, "chassis") or {}
     if "textureScale" in chas:
         out["texture_scale"] = _f(chas["textureScale"])

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import shutil
 import subprocess
@@ -22,7 +21,7 @@ sys.path.insert(0, str(TOOLS))
 
 import pack_incremental as P
 from export_tank_glb import read_tank_table
-from plan_data_version import CORE_PLANES, NON_DATA_PLANES
+from plan_data_version import CORE_PLANES
 ASSET_PLANES = {"vehicle-xml", "vehicle-params", "vehicle-model", "vehicle-textures",
                 "tank-icons", "vehicle-roster"}
 RESEARCH_PLANES = {"vehicle-xml", "vehicle-roster", "shared-xml", "techtree", "strings",
@@ -341,7 +340,6 @@ class CoreHandler:
                 report[action] = report.get(action, 0) + 1
         # gun mask 必须与 models.pb 同批；判定以 models.pb 是否变化为准（out 的克隆
         # 与 base 恒等，"比 base vs out" 恒真会吞掉 --gun-mask-slices——2026-11-13 重排）。
-        gm = ctx.base / "data/gunMaskSlices.json"
         models_changed = (P.sha256_file(data / "models.pb")
                           != P.sha256_file(ctx.base / "data/models.pb"))
         if not models_changed:
@@ -455,7 +453,6 @@ def _materialize_map(out: pathlib.Path, key: str, space: str, cache: pathlib.Pat
 
     返回是否写入了 ground（只有写入时才需要 composite，且写前已断链）。
     """
-    mdir = out / "map" / key
     # ground 必须断链，composite 会原地写。
     ground = _copy_first(out, f"map/{key}/ground.webp",
                          [ROOT / "data/maps" / f"{key}.webp",
@@ -468,6 +465,12 @@ def _materialize_map(out: pathlib.Path, key: str, space: str, cache: pathlib.Pat
     _copy_first(out, f"map/{key}/destructibles.json",
                 [cache / key / "destructibles.json"], report)
     _copy_first(out, f"map/{key}/lighting.json", [cache / f"{space}.lighting.json"], report)
+    _copy_first(out, f"map/{key}/decals.json", [cache / f"{space}.decals.json"], report)
+    for dpath in sorted(cache.glob(f"{space}.decal_*.webp")):
+        _copy_first(out, f"map/{key}/{dpath.name[len(space) + 1:]}", [dpath], report)
+    if _copy_first(out, f"map/{key}/grass.json", [cache / f"{space}.grass.json"], report):
+        _copy_first(out, f"map/{key}/grass.bin", [cache / f"{space}.grass.bin"], report)
+        _copy_first(out, f"map/{key}/grass.glb", [cache / f"{space}.grass.glb"], report)
     _copy_first(out, f"map/{key}/ibl.webp", [cache / f"{space}.ibl.webp"], report)
     _copy_first(out, f"map/{key}/ground.layers.json",
                 [cache / f"{space}.ground.layers.json"], report)

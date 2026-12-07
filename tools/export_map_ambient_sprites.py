@@ -137,32 +137,22 @@ def _curve(line):
     """Client particle curves are PropertyLineKeyframes: linear between [t, value]
     keys, clamped outside the key range (Particles/ParticlePropertyLine.h).
     Over-life curves are normalized to 0..1; velocity curves run in layer seconds."""
-    if not (isinstance(line, (list, tuple)) and len(line) == 2 and line[0] == 2
-            and isinstance(line[1], (list, tuple)) and line[1]):
+    if not (isinstance(line, (list, tuple)) and len(line) == 2 and line[0] == 2):
         return None
-    keys = []
-    for key in line[1]:
-        if not (isinstance(key, (list, tuple)) and len(key) in (3, 5)
-                and key[0] in (1, 2) and _finite(key[1]) and _finite(key[2])):
-            return None
-        keys.append([float(key[2]), float(key[1])])
-    keys.sort()
-    if keys[0][0] < 0.0 or any(next[0] <= prev[0] for prev, next in zip(keys, keys[1:])):
-        return None
-    return keys
+    return _curve_keys(line[1])
 
 
 def _velocity_at(line, t=0.0):
     keys = _curve(line)
     if keys is None:
         return None
-    value = keys[0][1]
+    if t <= keys[0][0]:
+        return keys[0][1]
     for (key_t, key_v), (next_t, next_v) in zip(keys, keys[1:]):
         if t <= next_t:
             share = 0.0 if next_t == key_t else (t - key_t) / (next_t - key_t)
             return key_v + (next_v - key_v) * share
-        value = next_v
-    return value
+    return keys[-1][1]
 
 
 def _value_at(value, t=0.0):
@@ -528,27 +518,20 @@ def _particle_sprite(layer, emitter, *, allow_inherit=False, allow_spin_curve=Fa
     return result
 
 
-def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
-                  blend_map=None, orientation_camera=False, allow_soft=False):
-    types = ("particles", "mesh") if allow_mesh else ("particles",)
-    if layer.get("layerType") not in types or layer.get("isSingle") is not True:
+def _fixed_sprite(layer, emitter):
+    if layer.get("layerType") != "particles" or layer.get("isSingle") is not True:
         return None
     if emitter.get("type") != 0 or emitter.get("generateOnSurface") or emitter.get("shortEffect"):
         return None
     if any(layer.get(key) for key in (
         "forces", "simplifiedForces", "isLooped", "inheritPosition", "applyGlobalForces",
+        "inheritChangesScale", "inheritChangesRotation", "softParticles",
         "randomFrameOnStart", "randomOffsetOnStart",
         "velocity", "velocityVariation", "angle", "angleVariation", "spin", "spinVariation",
         "lifeVariation", "sizeVariation3d", "sizeOverLife3d", "sizeOverLifeXY",
         "animSpeedOverLife", "enableFlow", "enableMask", "enableNoise",
         "enableAlphaRemap", "enableVertexAnimation", "isLong", "isDisabled",
     )):
-        return None
-    if not allow_inherit and any(layer.get(key) for key in (
-        "inheritChangesScale", "inheritChangesRotation",
-    )):
-        return None
-    if layer.get("softParticles") and not allow_soft:
         return None
     for key in ("spin3d", "spinVariation3d"):
         if any(layer.get(key, ())):
@@ -558,16 +541,11 @@ def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
     life, start, end = (layer.get(name) for name in ("life", "startTime", "endTime"))
     fps = layer.get("frameOverLifeFPS") if layer.get("frameOverLifeEnabled") else 0
     orient, blend = (layer.get(name) for name in ("particleOrientation", "blending"))
-    blend_table = dict(BLENDING)
-    if blend_map:
-        blend_table.update(blend_map)
-    if orientation_camera and orient not in ORIENTATION:
-        orient = 0
     active = layer.get("activeLODS")
     alpha = layer.get("alphaOverLife", 1)
     packed = layer.get("colorOverLife", 0xFFFFFFFF)
     if not (len(size) == len(pivot) == 3 and all(_finite(v) for v in (*size, *pivot))
-            and min(size[:2]) > 0 and orient in ORIENTATION and blend in blend_table
+            and min(size[:2]) > 0 and orient in ORIENTATION and blend in BLENDING
             and all(_finite(v) for v in (life, start, end, fps, alpha))
             and life > 0 and 0 <= start < end and fps >= 0 and 0 <= alpha <= 1
             and isinstance(packed, int) and 0 <= packed <= 0xFFFFFFFF
@@ -575,7 +553,7 @@ def _fixed_sprite(layer, emitter, *, allow_inherit=False, allow_mesh=False,
         return None
     return {
         "size": size[:2], "pivot": pivot[:2], "axes": ORIENTATION[orient],
-        "blend": blend_table[blend], "life": life, "start": start, "end": end, "fps": fps,
+        "blend": BLENDING[blend], "life": life, "start": start, "end": end, "fps": fps,
         "loopFrames": bool(layer.get("loopSpriteAnimation")),
         "blendFrames": bool(layer.get("enableFrameBlend")),
         "color": [((packed >> shift) & 255) / 255 for shift in (24, 16, 8)],

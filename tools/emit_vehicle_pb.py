@@ -232,7 +232,7 @@ def tank_payload(t: dict, sup: dict) -> bytes:
         em += f_i32(6, e.get("power") or 0)
         out += f_bytes(21, em)
     top_track = ((t.get("tracks") or [{}])[-1].get("module_id")) or 1
-    for i, tr in enumerate(t.get("tracks") or []):
+    for tr in t.get("tracks") or []:
         tname = sup["track_name"].get(str(tr["module_id"])) or tr.get("name") or ""
         tm = f_varint(1, int(tr.get("module_id") or top_track))
         if tname:
@@ -316,7 +316,7 @@ def model_payload(m: dict, sup: dict) -> bytes:
     return out
 
 
-def encode_models(models: list[dict], tanks: list[dict], sup: dict) -> bytes:
+def encode_models(models: list[dict], sup: dict) -> bytes:
     out = b""
     for m in sorted(models, key=lambda x: x["tank_id"]):
         entry = f_varint(1, int(m["tank_id"])) + f_bytes(2, model_payload(m, sup))
@@ -473,7 +473,7 @@ def main() -> int:
         (args.out_dir / "tanks.pb").write_bytes(blob)
         print(f"tanks.pb  ← 客户端解包编码：{len(tanks)} 辆 / {len(blob)} 字节")
     if not args.tanks_only:
-        blob = encode_models(models, tanks, sup)
+        blob = encode_models(models, sup)
         (args.out_dir / "models.pb").write_bytes(blob)
         print(f"models.pb ← 客户端解包编码：{len(models)} 辆 / {len(blob)} 字节")
         emit_mask_slices(models, args.mask_slices_out)

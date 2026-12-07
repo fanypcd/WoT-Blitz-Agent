@@ -106,22 +106,19 @@ def _crop_alpha(data: bytes) -> tuple[bytes, tuple[int, int], tuple[int, int]]:
 
 class ZipSource:
     def __init__(self, url: str) -> None:
-        from fetch_t11_techtree import RangeReader, find_eocd, parse_central_directory
+        from zip_range import RangeReader, find_eocd, parse_central_directory
         self.reader = RangeReader(url)
         off, size, _ = find_eocd(self.reader)
         self.entries = parse_central_directory(self.reader, off, size)
 
     def get(self, relbase: str) -> bytes | None:
         """按 `Gfx/...` 相对路径取解码后的 webp；@2x 优先（消费方 CSS 会缩放）。"""
+        from zip_range import read_member
         for variant in (f"{relbase}@2x.packed.webp.dvpl", f"{relbase}.packed.webp.dvpl"):
             member = f"app/Data/{variant}"
             if member in self.entries:
-                from fetch_t11_techtree import read_member
                 raw = read_member(self.reader, {member: self.entries[member]}, member)
                 return decode_dvpl(raw)
-        return None
-
-    def close(self) -> None:
         return None
 
 

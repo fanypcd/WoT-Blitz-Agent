@@ -10,18 +10,23 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import posixpath
-import tempfile
+import sys
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import yaml
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import atomic_output_dir  # noqa: E402
 from export_attachment_effects import AttachmentEffectExport, declared_attachment_parts
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
-from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
-                                        preview_events)
+from attachment_preview_actions import (apply_attachment_preview, attachment_actions,
+                                        preview_events, preview_states)
 from export_tank_camouflage import (
     appearance_for, appearance_locales, appearance_text, declared_path, decoded, eligible,
     load_catalog, order_picker_items, scene_at, visit, write_json,
@@ -165,11 +170,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
     switch, states = holiday_magic_states(scene) if holiday else (None, tuple(TESLA_PREVIEW_EVENTS) if path == TESLA else (None,))
     direct = not holiday and path != TESLA
     if direct:
-        actions, _ = attachment_actions(scene)
-        events = {action.event for action in actions}
-        if any(events.intersection(group) for group in PREVIEW_EVENTS.values()):
-            states = tuple(key for key, group in PREVIEW_EVENTS.items()
-                           if key in ("garage", "battle") or events.intersection(group))
+        states = preview_states(scene) or (None,)
     base_scene = scene
     variants = []
     scenes = []
@@ -400,13 +401,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.out.exists():
         parser.error(f"Output already exists: {args.out}")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     bridge = json.loads(args.bridge.read_bytes())
-    with tempfile.TemporaryDirectory(prefix=f".{args.out.name}-", dir=args.out.parent) as work:
-        staging = Path(work) / "output"
-        staging.mkdir()
+    with atomic_output_dir(args.out) as staging:
         counts = export_all(args.game_data.resolve(), bridge, staging, args.localizations)
-        staging.rename(args.out)
     print(json.dumps(counts))
 
 

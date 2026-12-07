@@ -334,7 +334,7 @@ def load_mechanic_texts(game_data: pathlib.Path, localizations_dir: pathlib.Path
                 raise ExportError(
                     f"[{lang}] 缺少机制文案 {missing}（枚举 {enum_name}）。"
                     " 基础 Strings 不含时需提供运行时本地化覆盖层："
-                    "https://stufficons.wgcdn.co/localizations/{lang}.yaml"
+                    f"https://stufficons.wgcdn.co/localizations/{lang}.yaml"
                 )
             row = texts.setdefault(enum_name, {
                 "titleKey": title_key,

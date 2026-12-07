@@ -31,11 +31,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import atomic_write_json, sha256_file  # noqa: E402
 
 MANIFEST_SCHEMA = 1
 CATALOG_SCHEMA = 1
@@ -63,14 +68,6 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -79,9 +76,7 @@ def write_json(path: Path, value: object) -> None:
     # 原子替换（temp + os.replace）：release 树常用 cp -al 硬链接克隆，原地 write_text
     # 会截断共享 inode，把上一 release 的同名元文件（version.json/delta.json）一并改坏
     # （2026-11-07 r8 发布时 r7 元数据污染事故）。os.replace 换 inode，旧链接不受影响。
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_json(path, value, indent=1, trailing_newline=True)
 
 
 def load_json(path: Path) -> dict:
@@ -219,11 +214,13 @@ def build_version(
     min_client: str | None,
     notes: str | None,
     status: str,
+    manifest: dict | None = None,
 ) -> dict:
     validate_dataset_id(dataset_id)
     if status not in STATUSES:
         raise ReleaseError(f"status 非法: {status!r}（可选 {sorted(STATUSES)}）")
-    manifest = load_manifest(pack)
+    if manifest is None:
+        manifest = load_manifest(pack)
     validate_pack_content(pack, manifest, full=True)
 
     dv = manifest.get("data_version") if isinstance(manifest.get("data_version"), dict) else {}
@@ -367,6 +364,7 @@ def collect_datasets(root: Path, *, full: bool) -> list[dict]:
 
 def command_stamp(args: argparse.Namespace) -> int:
     pack = Path(args.pack).resolve()
+    manifest = load_manifest(pack)
     version = build_version(
         pack,
         dataset_id=args.dataset_id,
@@ -377,6 +375,7 @@ def command_stamp(args: argparse.Namespace) -> int:
         min_client=args.min_client,
         notes=args.notes,
         status=args.status,
+        manifest=manifest,
     )
     if args.dry_run:
         print(json.dumps(version, ensure_ascii=False, indent=1))
@@ -385,7 +384,7 @@ def command_stamp(args: argparse.Namespace) -> int:
     print(
         f"version.json 已写入: {pack / 'version.json'}\n"
         f"  dataset={version['dataset_id']} release={version['release']} "
-        f"digest={version['content_digest']} files={len(load_manifest(pack)['files'])}"
+        f"digest={version['content_digest']} files={len(manifest['files'])}"
     )
     return 0
 
@@ -407,8 +406,6 @@ def command_catalog(args: argparse.Namespace) -> int:
     default = args.default or existing_default
     if default is None or default not in ids:
         default = ids[0]
-    if default not in ids:
-        raise ReleaseError(f"default 不在 dataset 列表: {default}")
 
     catalog = {
         "schema": CATALOG_SCHEMA,
@@ -419,10 +416,7 @@ def command_catalog(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps(catalog, ensure_ascii=False, indent=1))
         return 0
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    write_json(tmp, catalog)
-    os.replace(tmp, out)
+    write_json(out, catalog)
     print(f"versions.json 已写入: {out}（{len(datasets)} 个 dataset，default={default}）")
     return 0
 

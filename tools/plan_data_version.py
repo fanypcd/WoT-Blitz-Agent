@@ -148,7 +148,7 @@ def digest_dir(root: pathlib.Path) -> dict[str, dict]:
 
 def digest_zip(path_or_url: str) -> dict[str, dict]:
     if path_or_url.startswith(("http://", "https://")):
-        from fetch_t11_techtree import RangeReader, find_eocd, parse_central_directory
+        from zip_range import RangeReader, find_eocd, parse_central_directory
         reader = RangeReader(path_or_url)
         cd_off, cd_size, _total = find_eocd(reader)
         entries = parse_central_directory(reader, cd_off, cd_size, with_meta=True)

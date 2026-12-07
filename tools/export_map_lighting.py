@@ -7,7 +7,7 @@
 | 组件 | 用途 | 消费者 |
 |---|---|---|
 | `DirectionalLightComponent` | 太阳色/强度/环境色 + `transformNode.quaternion`（朝向） | 3D 回放场景的方向光与半球环境光 |
-| `SceneRenderConfigComponent` | 距离雾 + 半空间雾 + 大气天/日色散射 | 待接（雾对齐，见 map-lighting-plan 期 2c） |
+| `SceneRenderConfigComponent` | 距离雾 + 半空间雾 + 大气天/日色散射 | 待接（雾对齐，见 docs/map-render-align-audit.md） |
 | `IBLComponent` | 逐图 diffuse/specular 立方图引用与倍率 | 待接（坦克 IBL，期 2d） |
 
 **太阳方向约定（2026-10-09 本机全树实测，36 张可玩图自洽）**：把 `quaternion` 按 DAVA
@@ -235,9 +235,16 @@ def main() -> int:
     else:
         picked = entries
 
+    seen_space: set[str] = set()
+    targets = []
+    for e in picked:
+        if e.space not in seen_space:
+            seen_space.add(e.space)
+            targets.append(e)
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     ok = fail = 0
-    for entry in picked:
+    for entry in targets:
         sc2 = E.find_member(args.game_data / "3d" / "Maps" / entry.space, entry.space, ".sc2.dvpl") \
             or E.find_member(args.game_data / "3d" / "Maps" / entry.space, entry.space, ".sc2")
         if sc2 is None:
