@@ -1,8 +1,8 @@
 # 录像者初始世界位姿能力（`parseAuthorInitialPosition`）
 
-> 状态：v0.4.15 additive 能力。属于 Agent 公开 WASM 面，但与
-> `parseResult` / `parsePlayback` / `parseShotReplays` / `parseAiReview`
-> 相互独立。契约实现：`crates/replay-core/src/replay/author.rs`；
+> 状态：v0.4.15 additive 能力。属于 Agent 公开 6 个 WASM 入口之一，与
+> `parseResult` / `parsePlayback` / `parseShotReplays` / `parseAiReview` /
+> `parseRecorderCamera` 相互独立。契约实现：`crates/replay-core/src/replay/author.rs`；
 > WASM 入口：`crates/replay-wasm/src/lib.rs`。
 
 ## 1. 能力定义
@@ -147,6 +147,6 @@ if (eligibleForCollector(result)) {
 
 v0.4.15 起随 `wotb-replay-wasm-v<version>.zip` 发布。纯 additive：
 
-- 既有 `parseResult` / `parsePlayback` / `parseShotReplays` / `parseAiReview` 不变；
+- 既有 `parseResult` / `parsePlayback` / `parseShotReplays` / `parseAiReview` / `parseRecorderCamera` 不变；
 - 回滚只需消费方 pin 回上一版 Agent release；
 - 无存储数据/协议迁移。

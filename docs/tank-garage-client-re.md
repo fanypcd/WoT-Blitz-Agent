@@ -2,7 +2,7 @@
 
 装甲查看器默认使用无车库展台，用户可以切换到车库预览。车库 GLB、预览图和清单随同版资产包提供。
 
-本次读取 Steam Windows 正式客户端 `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7` 的基础 `Data/`。`3d/Maps/hangar*` 下有五个自带 SC2/SCG 对的车库。旧大厅的 `UI/Screens3/Lobby/Common/HangarScene.yaml.dvpl` 直接指定 `3d/Maps/hangar/hv1.sc2`。联动车库 `hangar_wd_collab` 只在这份客户端中提供预设 YAML。
+本次读取 Steam Windows 正式客户端 `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7` 的基础 `Data/`。`3d/Maps/hangar*` 下有五个自带 SC2/SCG 对的车库（旧大厅 `UI/Screens3/Lobby/Common/HangarScene.yaml.dvpl` 直接指定 `3d/Maps/hangar/hv1.sc2`；联动车库 `hangar_wd_collab` 只在该客户端中提供预设 YAML）。**第 6 座及后续季节性车库契约**：导出器额外扫描 `3d/Configs/Presets/hangars/<garage>/presets.yaml.dvpl`，若 `3d/Maps/hangars/<garage>/` 存在则加载其根场景 `3d/Maps/hangars/<garage>/hangar_<garage>.sc2.dvpl`（例如 `ny_2027` 节日车库；目录存在但缺少根场景时 fail-closed 报错）。
 
 | 场景键 | 客户端场景 | 网格节点 | 嵌入贴图 | GLB 字节 |
 | --- | --- | ---: | ---: | ---: |
@@ -42,8 +42,6 @@ PBR 网格的 `baseRMMap` 依 `pbr-fp.sl` 148、306、312 行保存粗糙度、�
 
 `index.json` 的每个场景另带 `lighting`（不含 glTF 纹理索引）与 `environmentFile`（如 `hangar_main_2022/environment.webp`，无损 WebP）。装甲查看器默认选择无车库，用户可按「车库」按钮切换。展台从主车库加载 `environment.webp`、太阳、阴影范围和归一曝光（`garageExposure(7)=3/7≈0.428`），按同一车位变换旋转环境图，全景图不参与背景绘制。独立的 2048×1024 WebP 与主车库 GLB 内嵌 PNG 的 RGB 像素完全一致，已包含地面方向衰减。索引或图片缺失时，使用有地面方向衰减的中性探针和可用的方向光记录。选中真实车库时加载该场景的网格、环境探针、倍率和旋转。
 
-中性探针的地面衰减在同一 IS-4、相同视角与阴影画质下使车底线性亮度从 18.688 降到 7.685，背光侧从 23.103 降到 16.265。当前展台优先用独立全景图，浏览器已校验主车库、经典车库和回到展台时绑定的环境图及倍率。
-
 ## 分层地表
 
 联动和组队车库的地形实例通过 `StandardLandscapeAllQualities.material` 的 ULTRA 模板启用 `tilemask` shader 的 `LANDSCAPE_PBR` 分支。原有 GLB 仅使用覆盖整个高度图范围的 `colorTexture`。在联动车库，2048×2048 底图覆盖 400×400 米。客户端另外采样四层 1024×1024 的细节纹理，`textureTiling=(30,30)`，再乘各层自己的 `tileScale`。`tilemask-vp.sl` 167–171 行给出基础与平铺 UV，`tilemask-fp.sl` 179–259 行给出底色、法线、粗糙度与环境遮蔽的高度混合。
@@ -53,14 +51,9 @@ GLB 材质的 `extras.wotbGarageTerrain` 版本 1 保存显式的纹理索引和
 ## 生成和校验
 
 ```powershell
-python tools/export_tank_garage.py --out release/garage-11220-ibl-response-v2 `
-  --preview-dir release/garage-11220-exterior-thumbnails
-PYTHONPATH=tools python -X utf8 tools/test_export_tank_garage.py
-PYTHONPATH=tools python -X utf8 tools/test_export_ibl.py
+python tools/export_tank_garage.py --out <garage-out-dir> [--preview-dir <preview-dir>]
+node tools/render_garage_previews.mjs <WotbTools/frontend> <dataset-url> <preview-dir>
+PYTHONPATH=tools python -X utf8 tools/test_export_tank_garage.py; PYTHONPATH=tools python -X utf8 tools/test_export_ibl.py
 ```
 
-`index.json` 指定默认主车库、各场景 GLB 路径、车位、源组件、`lighting` 和 `environmentFile`。环境 WebP 与 GLB 内嵌 PNG 来自同一张烘过 gamma 与遮罩的全景图。独立 WebP 可用于按场景引用环境图。渲染缩略图前通过本地资产服务将无缩略图的导出置于 `garage/`。选择窗口的 480×270 WebP 从各场景 GLB 在固定机位渲染，使用查看器相同的车位对齐、分层地表、方向光和环境反射。选项的 `preview` 和 `file` 路径均相对车库目录，`inventory.json` 列出逐文件大小和 SHA-256。打包使用 `--garage-dir release/garage-11220-ibl-response-v2`、`--attachments-dir release/attachments-11220-motion-v2`（含 UV0 滚动/加色光晕 extras）和 `--camouflage-dir release/camouflage-11220-rigged`，涂装相位文件由 `tools/export_tank_camo_phase.py` 另写 `glb/*/phase.json`。向已有同版候选包追加时配合 `--refresh-manifest`，完成后再做 dataset stamp。
-
-含预览图的本地导出共 17 个文件、404,025,275 字节：5 张预览 WebP 共 121,032 字节，5 张无损环境 WebP 共 1,820,648 字节。五个 GLB 共包含 563 项纹理，原有的 403 项逐项保留，新增 155 项表面贴图和 5 张环境反射贴图。未确认通道的可选表面贴图为 1。`index.json` SHA-256 为 `0c0e988ae061e5de5fa95e3da4f53b62f55b1f8248efacaeac5356802c6b6c98`，`inventory.json` SHA-256 为 `a741342f4ef42e3bcd3b95e5d2cb9decddd5fed00623276167fc6da3b2572ec7`。本次环境 PNG 因 gamma/遮罩后的像素变化而重新压缩，GLB 总大小随编码结果略增。
-
-网格材质的导出校验逐张比较嵌入纹理的像素行序和通道，并逐点比较 872 次光照绑定的 GLB UV1 与客户端材质图集坐标。组队车库背景板的嵌入 alpha 也与原始底色 alpha 和 A8 通道的乘积逐点一致。两座分层车库另逐张核对了四层底色与表面纹理、地形遮罩、全局调制、烘焙光照和材质平铺比例。已 stamp 的 `11.22.0-full` 仍保留旧车库；新车库随后随线上 `11.22.0_1` 发布（本地测试集已于 2026-12-04 清理），其余路径逐字节复用 `11.22.0-full`。
+`index.json` 指定默认主车库（`hangar_main_2022`）、各场景 GLB 路径、车位、源组件、`lighting` 和 `environmentFile`，`inventory.json` 列出逐文件大小与 SHA-256；环境 WebP 与 GLB 内嵌 PNG 同源（均已烘过 gamma 与地面遮罩）。`tools/render_garage_previews.mjs` 从本地资产服务读 `/garage/index.json`，复用 WotbTools `three` 与 `garageLighting.ts` 经 CDP headless Chrome 在固定机位渲染 480×270 WebP 缩略图，再经 `--preview-dir` 合入导出目录。打包通过 `scripts/export_asset_pack.py --garage-dir <导出目录>` 接入（追加至同版未 stamp 候选包时配合 `--refresh-manifest`，随后做 dataset stamp）。导出校验锁定：嵌入纹理行序与通道、光照绑定 GLB UV1 与客户端图集坐标、组队背景板 alpha（底色 alpha × A8）及两座分层车库四层纹理/遮罩/调制/平铺逐张一致。

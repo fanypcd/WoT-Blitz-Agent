@@ -16,10 +16,10 @@
    `SuspensionWheelsSystem`（负重轮）、`SuspensionTrackSystem`（履带 chunk 渲染），
    每车另有 `SuspensionComponent` / `SuspensionWheelsComponent` /
    `SuspensionTrackComponent` 三件。**车体不在其中**——车体吃回放记录位姿。
-2. **逐车悬挂数据是现成的**（旧结论「悬挂参数三处全查空」不成立，复核见 §四）：
-   `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `suspension:` 块，本机 730/764 辆有；
-   含逐轮数组（`wheels`；**11.22 起 7 辆改 `physicalWheels`**，见 §3.2）、履带折线
-   （`left/rightTrackChain(s)`）、弯曲/铺放系数。
+2. **逐车悬挂数据是现成的**（早年“XML/sc2/Parameters 三处全查空”旧结论不成立：XML/sc2
+   确无参数，但 `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `suspension:` 块完整，
+   含逐轮数组 `wheels`——**11.22 起 7 辆改 `physicalWheels`**，见 §3.2——履带折线
+   `left/rightTrackChain(s)`、弯曲/铺放系数；仅逐轮半径/连杆/枢轴等几何由模型节点现算）。
 3. **逐轮几何（半径/连杆/枢轴）不 authored**：由 `SuspensionGenerator`（`GenerateSuspensionSegments`
    / `GenerateWheelsClosestUpperPoints` / `GenerateUpperPointsSupportWheels`）与
    `SuspensionUtils::GetSuspensionWheelsInfo` 从模型节点现算；履带形变是"chunk"（`TrackChunkGenerator`）。
@@ -29,8 +29,9 @@
    履带 = **运行时切 chunk + GPU 实例化**，每帧由「静止折线 + 逐轮偏移 + 悬空段垂弧/包轮 +
    铺地」得到 2D 链路，花纹按 `chassis.textureScale / chunkLength` 每米滚动。
    仍缺的（§五）：半径的构造口径、k 的构造、`chunkOffset` 写入者、`trackLayingInfo` 五项落位。
-5. 本数据**已在分发面内**（2026-10-10 落地：`tools/export_tank_suspension.py` →
-   包内 `suspension/<tank_id>.json`，728 文件，前端求解器消费中——§七/§数据面）。
+5. 本数据**已在分发面内**：`tools/export_tank_suspension.py` → 包内 `suspension/<tank_id>.json`
+   （**11.22 现役 732/742 辆**；11.21 基线 728/738 辆，10 辆无块/禁用 fail-closed 不产出），
+   前端求解器消费中（见 §七）。
 
 ---
 
@@ -129,8 +130,9 @@ RTTI 类型名（`.?AV…@@`，均为字符串位置）：
 
 ## 三、逐车数据面：`suspension:` 块
 
-位置：`Data/3d/Tanks/Parameters/<nation>/<stem>.yaml`（DVPL）。**读取须经 DLC 覆盖层**
-（`client_path()` / `resolve_client_path()`），因为 `packs/` 可能覆盖。
+> 口径说明：车辆 XML 与模型 `.sc2` 确无悬挂参数，完整逐车参数（车轮数组、履带折线、弯曲/铺放系数）位于
+> `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml`（DVPL）的 `suspension:` 块；几何（半径/连杆/枢轴）由模型节点现算。
+> **读取须经 DLC 覆盖层**（`client_path()` / `resolve_client_path()`），因为 `packs/` 可能覆盖。
 
 ### 3.1 标量字段
 
@@ -187,26 +189,10 @@ Tiger II 一处 `0.07 → 0` 属客户端数值修正）：`flag = movable ? 1 :
 - 这份折线就是履带的**静止形状**：`Suspension::GetTrackChain`（0x324241c）取用，
   悬空段（`Suspension::HangingSegment`）再按 `trackBendingInfo/trackLayingInfo` 弯曲/铺放。
 
-### 3.3 覆盖（本机 764 辆 Parameters 普查）
+## 四、数据覆盖与导出边界
 
-| 项 | 数 |
-|---|---|
-| yaml 总数 | 764 |
-| 有 `suspension:` 块 | **730**（无块 34） |
-| `enabled: false` | 1 |
-| 单数键 `leftTrackChain` | 85 |
-| 复数键 `leftTrackChains` | 645 |
-| 缺履带链 / 空 `wheels` | 0 / 1（WarDuck 空块） |
-
-## 四、数据源复核：旧结论「悬挂参数数据源三处全查空」不成立
-
-此前的会话结论把「车辆 XML / 模型 sc2 / Parameters yaml」三处判为都没有悬挂参数。
-**复核结论**：Parameters yaml 里 `suspension:` 块是完整的（730/764，含逐轮数组与履带折线）；
-XML 与 sc2 侧确实没有（XML 是物理/经济参数，sc2 只有节点）。旧结论可能只查了逐轮
-**几何**（半径/连杆/枢轴）——那部分确实不在数据里，由 `SuspensionGenerator` /
-`SuspensionUtils::GetSuspensionWheelsInfo` 从模型现算。**实现上按新口径**：
-「用现成数据（车轮数组 + 履带折线 + 弯曲/铺放系数）驱动逐轮贴地/履带形变，
-几何由模型节点现算」。
+本机 764 份 Parameters YAML 普查：有 `suspension:` 块 **730**（无块 34；`enabled: false` 1；单数键 `leftTrackChain` 85 / 复数键 `leftTrackChains` 645；缺履带链 0 / 空 `wheels` 1 即 WarDuck）。
+现役资产包导出口径（`tools/export_tank_suspension.py`）：**11.22 现役 732/742 文件**（11.21 基线 728/738 辆），10 辆无悬挂块或禁用（含 WarDuck 空块）按 fail-closed 不产文件，消费端回落"整台刚体"；`physicalWheels` 的 `outside/trackIndex/trackOffset` 非零亦 fail-closed。
 
 ## 五、未定项（第二轮后）
 
@@ -220,7 +206,7 @@ XML 与 sc2 侧确实没有（XML 是物理/经济参数，sc2 只有节点）�
    影响：我们自己从模型算半径的口径；也是自转系数 `k` 的候选来源。
    入口：`SuspensionUtils::AddSuspension` 邻域（VA 0x7028b0 → 0x703220 → 0x709a50 /
    0x704800 / 0x708260 / 0x7053b0 / 0x7080d0）。
-2. **自转系数 `k` 的构造**（第 7.2 节的记录 `+0x08`）：候选 `k = 1/r_i`（逐轮半径不同
+2. **自转系数 `k` 的构造**（§6.3 的记录 `+0x08`）：候选 `k = 1/r_i`（逐轮半径不同
    ⇒ 逐轮 k 不同，物理上必须如此才能让花纹与地面同速）。入口：写该 16 B 记录的代码
    （从 0x780ed0 的读侧反查）。
 3. **`chunkOffset` 的写入者**（履带花纹逐帧滚动的驱动量）。已知每米 V 变化 =
@@ -239,9 +225,7 @@ XML 与 sc2 侧确实没有（XML 是物理/经济参数，sc2 只有节点）�
    等字符串职责（候选：模块名、状态实体、旧命名）。
 
 **方法备注**：`.?AVSuspension*` 的 TypeDescriptor→COL→vtable 走链在本 build 不成立
-（§一 旧记录）；有效路径是 **`类::方法` 断言串 xref**（`pe.find_abs_ptr`：搜 `.text` 里内嵌的
-绝对 VA = 0x400000+RVA）＋沿调用边展开；分析用局部工具留在
-`tmp_analysis/re/`（`pe.py` / `annot.py` / `tinfo.py` / `imports.py`，会话本地产物）。
+（§一）；有效路径是 **`类::方法` 断言串 xref**（搜 `.text` 里内嵌的绝对 VA = `0x400000+RVA`）＋沿调用边展开。
 
 ---
 
@@ -262,198 +246,59 @@ XML 与 sc2 侧确实没有（XML 是物理/经济参数，sc2 只有节点）�
 
 ### 6.2 负重轮：行程夹紧 + 限速的竖直平移
 
-- 数据：`SSuspensionParameter` 布局 `+0x4 enabled` / `+0x8 wheelsReactionSpeed` /
-  `+0xc chunkPrototypeExtending` / `+0x10 vector<12B>`；`RetrieveBinaryProperty`
-  （0x3242ae4）是**纯 memcpy**：base64 → 断言末字节 0x0C → 断言长度 %12 == 0 → 拷贝，
-  **不解释字段** ⇒ 语义全在消费侧。
-- **`{u32 flag, f32 a, f32 b}` 定案**（`GetSuspensionWheelsInfo` VA 0x709d60 的输出记录，
-  44 B/条）：
-  - `a` = 上行（压缩）行程、`b` = 下行（下垂）行程 ⇒ 夹紧区间 `[pz − b, pz + a]`
-    （`out+0x10 = pz − b`、`out+0x14 = pz + a`）；
-  - `flag` = 1 负重轮 / 0 非负重轮（不参与贴地解算）。SPHT 11 轮/侧样本：
-    `0 1 0 1 1 0 1 1 0 1 0` 与模型几何逐一对上（三处 0 = r≈0.15 m 托带轮，
-    首 = r 0.24 诱导轮、末 = r_x 0.315 主动轮）；
-  - 逐轮记录：`+0x00..0x08` 挂点（骨架骨骼 `+0x10`）、`+0x0c` 半径
-    （`1.0f / wheelInfos[+8]`）、`+0x10/+0x14` 下/上极限、`+0x18` 目标 z（逐帧覆写）、
-    `+0x1c` 原始 pz、`+0x24` 骨骼索引、`+0x28` flag、`+0x29/+0x2a` 标志（语义见 §五.6）。
-- 逐帧（本体 0x8344a0，解算 0x837c90，回写 0x836060）：
-  1. 逐轮**点-视锥剔除**（世界挂点 + 半径 + 0.01）；全不可见 ⇒ 整实体跳过（省算力）；
-  2. **竖直射线 3 条**（轮底 + 两侧 ±45°，z 跨 `[(pz−b) − r − base, pz + a]`，两侧样本抬
-     `(1−cos45°)·r`）→ 由实体世界变换映射、命中点再映回局部 → 取 **max**：
-     `target = Tz + min(pz + a − Tz, maxHit)`（`Tz` = 挂点经「轮组→车体」相对变换后的 z）；
-  3. 回写：`newZ = clamp(boneZ + copysign(min(|Δ|, wheelsReactionSpeed·dt), Δ), pz−b, pz+a)`，
-     死区 0.001 m，**首次可见直接吸附**；
-  4. **纯竖直平移**：只写骨骼 `+0x18`，四元数原样回写 —— 没有绕枢轴摆动、没有弹簧/阻尼项。
-- 几何不 authored：挂点 = 骨架骨骼位置，半径 = `1/wheelInfos[+8]`（构造处见 §五.1）。
-- `BuildWheelsRelativeTransform`（0x3239230）算的是**轮组实体→车体的静态相对变换**
-  （每车一份，逐帧不变），逐轮挂点经它进局部系。
+- 数据：`SSuspensionParameter` 布局 `+0x4 enabled` / `+0x8 wheelsReactionSpeed` / `+0xc chunkPrototypeExtending` / `+0x10 vector<12B>`；`RetrieveBinaryProperty`（`0x3242ae4`）是纯 memcpy（base64 → 断言末字节 `0x0C` → 断言长度 `%12 == 0` → 拷贝），语义全在消费侧。
+- **`{u32 flag, f32 a, f32 b}` 定案**（`GetSuspensionWheelsInfo` VA `0x709d60` 输出 44 B/条）：`a` = 上行（压缩）、`b` = 下行（下垂），夹紧区间 `[pz − b, pz + a]`（`out+0x10`/`+0x14`）；`flag` = 1 负重轮 / 0 非负重轮（SPHT 11 轮/侧 `0 1 0 1 1 0 1 1 0 1 0` 逐一匹配 3 个 r≈0.15 m 托带轮、首 r=0.24 诱导轮、末 r_x=0.315 主动轮）。逐轮记录：`+0x00..0x08` 挂点（骨骼 `+0x10`）、`+0x0c` 半径（`1.0f / wheelInfos[+8]`）、`+0x10/+0x14` 下/上极限、`+0x18` 目标 z、`+0x1c` 原始 pz、`+0x24` 骨骼索引、`+0x28` flag、`+0x29/+0x2a` 标志（见 §五.6）。
+- 逐帧（本体 `0x8344a0`，解算 `0x837c90`，回写 `0x836060`）：① 逐轮点-视锥剔除（挂点 + 半径 + 0.01）；② 竖直射线 3 条（轮底 + 两侧 ±45° 抬 `(1−cos45°)·r`，z 跨 `[(pz−b)−r−base, pz+a]`）映回局部取 max：`target = Tz + min(pz+a−Tz, maxHit)`（`Tz` 经 `BuildWheelsRelativeTransform` `0x3239230` 静态轮组→车体变换）；③ 回写 `newZ = clamp(boneZ + copysign(min(|Δ|, wheelsReactionSpeed·dt), Δ), pz−b, pz+a)`（死区 0.001 m，首次可见直接吸附）；④ **纯竖直平移**：只写骨骼 `+0x18`，四元数原样回写（无摆臂、无弹簧/阻尼项）。
 
 ### 6.3 轮自转（另一系统）
 
-- 载体 0x780ed0：逐轮 16 B 记录 `{+0x04 骨骼索引; +0x08 系数 k; +0x0c 累计角 θ}`；
-  `θ = wrap(θ + s·k + c)`（wrap 到 ±2π），随后把 `(cos(−θ/2), 0, 0, sin(−θ/2))` 写进骨骼
-  旋转块 ⇒ **绕骨骼局部 X 轴（车宽方向）自转**。
-- `s` 逐侧：`s = (侧标志==0) ? sA : sB`，`sA/sB` = 车辆移动滤波器向量的两个分量
-  （`fashion[+0xe4]`/`[+0xe8]`，左右纵向位移增量）⇒ 转向时内外侧差速、直行时相同。
-- `c = −fashion[+0x10c]·0.008`（含义未定）。
-- `k` 未钉死；物理约束指向 `k = 1/r_i`（逐轮半径不同 ⇒ 逐轮 k 不同）。
-- 与 §7.1 的关系：悬挂只写 z、视觉只写旋转，两者独立叠加。
+- 载体 `0x780ed0`：逐轮 16 B 记录 `{+0x04 骨骼索引; +0x08 系数 k; +0x0c 累计角 θ}`，`θ = wrap(θ + s·k + c)`（wrap 到 ±2π），把 `(cos(−θ/2), 0, 0, sin(−θ/2))` 写进骨骼旋转块 ⇒ 绕局部 X 轴自转；`s = (侧==0) ? sA : sB`（`fashion[+0xe4]`/`[+0xe8]` 左右纵向位移增量），`c = −fashion[+0x10c]·0.008`（未定），`k` 物理约束指向 `1/r_i`。与 §6.1/§6.2 独立叠加（悬挂写 z、视觉写旋转）。
 
 ### 6.4 履带：运行时切块 + GPU 实例化 + 链路折线
 
-- **表示**：`TrackChunkGenerator::GenerateChunk`（0x708260）从 authored 整圈履带批次切出
-  **一份 chunk 原型**（长 = `chunkLength`，两端各外扩 `chunkPrototypeExtending`=0.1 掩缝），
-  正常行驶时切到 chunk 批次（`SetupChunkRenderBatch` 0x82db10 设 `INSTANCED_CHAIN` +
-  5 个 material 属性；`SetupOriginalRenderBatch` 0x835a00 是反操作）。每帧以 **instanced
-  draw** 画 ≤64 个实例，顶点位置在**顶点着色器**里由链路折线摆（`instanced-chain.slh` +
-  `materials-vertex-processing.slh` 的 `INSTANCED_CHAIN` 段；两份着色器本机已解出）。
-- **每帧链路**：一串 **2D (x=车长, y=高)** 链点（8 B/点）+ `vector<Suspension::HangingSegment>`
-  （16 B `{kind; i0; i1; aux}`）；流水线：逐轮接触/行程 → 按「点→轮」映射给链点加偏移
-  （`chain[i] += wheelInfo.(+4,+8)`）→ 悬空段铺开（0x8366e0）→ **Bending**（相位 + 垂弧/
-  包轮，0x833e60）→ **Laying**（接触树铺地，0x834090）→ 复位标志。
-- 已读出的主干：
-  - 相位：`phase += ±|v|·dt·(speed×100)`，clamp[0,1]，符号由 `frontDriveWheel == (v>0)` 定；
-  - 垂弧（kind==4）：`p[i] += (t − t²)·k·n`（抛物线，t = 段内归一化、n = 段法线）；
-  - 包轮（其它 kind）：`y = max(y, cy + √(r² − dx²) + param)`（只抬高，贴轮圆弧）；
-  - 段系数：`f = (A + v)·dist^P`（`dist` = 段长、`P = lengthPower` **已确定**；
-    `A`/`v` 的字段归属为高置信候选 upperMin/upperFactor/frontFactor/backFactor；
-    `speed`、`frontDriveWheel` 两项**已确定**）；
-  - 花纹 V：`V[i] = V[i−1] + (Δs/chunkLength)·scale`（`scale` = 逐车 `chassis.textureScale`，
-    负值另加折返补偿项）⇒ 每米 V 变化 = `scale/chunkLength`；逐帧滚动 = `chunkOffset`
-    （写入者见 §五.3）。
-    **⚠️ 实测口径**：这条 `scale/chunkLength` 常数活在**客户端自己 shader
-    重建的 V 空间**（`instanced-chain`：一个 chunk 一份原型，V = 弧长/chunkLength），**不能**
-    直接套到导出网格的 UV 上——导出网格是**图集式 per-link V**（IS-7 实测：段内 V 沿弧长线性
-    推进、图集行末换行，每 V ≈ 1.56 m）。实测两者比值 **3.4~19×（30 辆抽样、中位 4.5×）**：
-    照搬会让花纹速度明显偏快（WotbTools"履带速度与前进速度不匹配"的根因）。消费侧正确口径 =
-    **逐带实测沿带 dV/ds**（按弧长分桶取中位 + 剔除换行）× **底段走向**定符号（材料在接地段
-    向后流；实测 30/30 辆底段点序为车尾→车头）。
-    **实现注意（2026-10-10 实测坑）**：导出履带的 **V 量程跨多个 wrap**（KRV 底段一根四边形
-    V 1.55→4.39 = 2.85 个 wrap），写 UV 偏移时**不能逐顶点取模**（会破坏 GPU 的线性插值、
-    把长直段拉成"没有纹理"）——取模只能作用于**整带同一相位**（REPEAT 下整数平移观感等价）。
-  - **导出履带网格的分辨率**（消费侧注意）：authored 履带是**长直段**低模（实测 KRV 底段
-    一根 4.2 m 四边形、全带仅 24 个横截面；Maus 最长直段 7.6 m），而客户端履带是**逐 chunk
-    （≈ 逐 link）** 的实例化条带。（按弧长细分导出网格的方案已弃用——长直段对"逐顶点形变随地形起伏"的限制是消费端的已知近似。）
-    另：authored UV 是**图集式 per-link V**且绕带一周的缝是**整周期**（IS-7/KRV 实测缝两侧
-    V 差 9.000 = 整数 ⇒ 相位连续，花纹在缝处不撕裂）。
-  - 履带静止形状 = yaml 折线本身：IS-7 63 点、总长 15.14 m（与 authored 履带周长
-    2×(6.70+1.07) ≈ 15.5 m 对得上）、平均段长 0.244 m ≈ `chunkLength`；SPHT 62 点/14.24 m/
-    0.233 m。⇒ **`chunkLength` 可由折线与模型推出，不必额外 authored**。
-- **接触来源**：履带**不采样地形**；负重轮着地判定用**碰撞平面集合测试**
-  （`dot(n, wheelPos) + d > r`，VA 0xe5d7d0）；`Landscape::GetHeightAtPoint` 的调用者只有
-  物理侧 8 角足迹探测（VA 0x6e5280 一带）⇒ 前端**不必**逐链点采样高度图，只需逐轮接触结果。
+- **表示**：`TrackChunkGenerator::GenerateChunk`（`0x708260`）切出一份 chunk 原型（长 = `chunkLength`，两端外扩 `chunkPrototypeExtending`=0.1），行驶时 `SetupChunkRenderBatch`（`0x82db10`）设 `INSTANCED_CHAIN` + 5 material 属性（`SetupOriginalRenderBatch` `0x835a00` 反操作），每帧 instanced draw ≤64 实例，顶点由着色器按链路折线摆（`instanced-chain.slh` + `materials-vertex-processing.slh`）。
+- **每帧链路**：2D `(x=车长, y=高)` 链点（8 B/点）+ `vector<Suspension::HangingSegment>`（16 B `{kind; i0; i1; aux}`）；流程：轮行程偏移（`chain[i] += wheelInfo.(+4,+8)`）→ 悬空段铺开（`0x8366e0`）→ **Bending**（`0x833e60`）→ **Laying**（`0x834090`）→ 复位标志。主干公式：
+  - 相位：`phase += ±|v|·dt·(speed×100)`，clamp `[0,1]`，符号由 `frontDriveWheel == (v>0)` 定；
+  - 垂弧（`kind==4`）：`p[i] += (t − t²)·k·n`；包轮（其它 kind）：`y = max(y, cy + √(r² − dx²) + param)`；
+  - 段系数：`f = (A + v)·dist^P`（`P = lengthPower`、`speed`、`frontDriveWheel` 已定，`A`/`v` 对应 upperMin/upperFactor/frontFactor/backFactor 高置信候选）；
+  - 花纹 V：`V[i] = V[i−1] + (Δs/chunkLength)·scale`（`scale` = `chassis.textureScale`，滚动 = `chunkOffset` 见 §五.3）。**实测口径**：`scale/chunkLength` 属客户端 `instanced-chain` V 空间，与导出网格的图集式 per-link V（每 V ≈ 1.56 m）相差 3.4~19×（中位 4.5×）；消费侧正确口径为**逐带实测沿带 dV/ds** × **底段走向**（30/30 底段车尾→车头）。因导出履带 V 跨多 wrap（如 KRV 1.55→4.39），UV 偏移须作用于**整带同一相位**（禁逐顶点取模），且绕带缝差为整数周期（如 9.000）无撕裂。authored 网格为长直段低模（KRV 24 横截面、Maus 最长直段 7.6 m），不细分导出属消费端已知近似；`chunkLength` 可由折线平均段长推出（IS-7 63 点 15.14 m / 0.244 m，SPHT 62 点 14.24 m / 0.233 m）。
+- **接触来源**：履带不采样地形；负重轮着地判定走碰撞平面集合测试（`dot(n, wheelPos) + d > r`，VA `0xe5d7d0`）；`Landscape::GetHeightAtPoint` 仅由物理 8 角足迹探测（VA `0x6e5280`）调用 ⇒ 前端只需逐轮接触结果。
 
 ### 6.5 呈现层的其它事实
 
-- `treadParameters`（forceManualWidth/manualWidth/manualSpace/texturePath）不是车体履带，
-  而是 **TreadSystem 的地面履带印**（`DECAL_TREAD` 材质、Left/Right spawner、
-  调试开关 `Draw Treads`）——此前"可能是车体履带贴图参数"的猜测排除。
-- 断带形态 = `chassis_track_crash_L/R`；多段履带模型（4 辆）对应 yaml `leftTrackChains`
-  的 map 多 key。
-- 我们包内模型已带履带材质与贴图（如 `A178_SPHT_track_mtr`）⇒ 前端可直接在既有履带网格上
-  做形变与 UV 滚动，**不必**复刻客户端的实例化架构（180 顶点/侧，逐帧 CPU 更新代价可忽略）。
+- `treadParameters`（forceManualWidth/manualWidth/manualSpace/texturePath）为 **TreadSystem 地面履带印**（`DECAL_TREAD`、`Draw Treads`），非车体履带贴图参数；断带形态为 `chassis_track_crash_L/R`，多段履带（4 辆）对应 `leftTrackChains` 多 key；包内模型自带履带材质/贴图（~180 顶点/侧），前端直接形变与滚动 UV 即可。
 
 ---
 
 ## 七、实现含义（分级路径）
 
-**本仓（数据面）——已落地（2026-10-10）**：`tools/export_tank_suspension.py` → 包内
-`suspension/<tank_id>.json`（728/738 辆；回归 `tools/test_export_tank_suspension.py` 7 项）。
-细节留档：
-- 必须导：`wheels`（flag/a/b，≤22×12 B）、`left/rightTrackChains`（逐侧 59–63 点 ×8 B，
-  两种键式都要处理，见 §三 3.2）、`trackBendingInfo`、`trackLayingInfo`、
-  `chunkPrototypeExtending`、`chassis.textureScale`（754/764 辆有，含正值 ⇒ 两分支都要实现）。
-- 可不导（前端从模型 GLB 现算）：逐轮半径/挂点、`chunkLength`（= 折线平均段长）、
-  履带周长、履带网格。
-- 规模：≈1.5–2 KB/辆 ⇒ 全量 ≈1.2–1.5 MB；读取走 `client_path()`（DLC 覆盖层）。
-- fail-closed：无块（**9 辆** + 空 `wheels` 1 辆 WarDuck，11.21 语料 738 辆口径；
-  旧 764 文件语料的 34 辆数字已作废，见 data-inventory §6.1）/ 旧式单数键 → 回落"整台刚体"。
+**本仓（数据面）——已落地**：`tools/export_tank_suspension.py` → 包内
+`suspension/<tank_id>.json`（**11.22 现役 732/742 文件 / ~2.2 MB**；11.21 基线 728/738 文件；
+回归 `tools/test_export_tank_suspension.py`、`tools/test_parse_physical_wheels.py`）：
+- **必须导出**：`wheels`（`flag/a/b`，含 11.22 `physicalWheels` 映射）、`left/rightTrackChains`
+  （单/复数两种键式，见 §3.2）、`trackBendingInfo`、`trackLayingInfo`、`chunkPrototypeExtending`、
+  `chassis.textureScale`（读取经 DLC 覆盖层 `client_path()`）；
+- **前端从 GLB 现算**：逐轮半径/挂点、`chunkLength`（折线平均段长）、履带周长与履带网格；
+- **fail-closed**：无块或空 `wheels`（10 辆）→ 不产文件，消费端回落"整台刚体"。
 
-**WotbTools（前端）——T1/T2/T3 已接线（2026-10-10）**：求解器 `scene/suspension.js`（纯函数
-+ 19 项单测）、接线与守卫见 WotbTools `docs/features/battle-playback.md`；T4 的各近似项
-（铺地权重、`upperMin/front*` 落位、物理射线 vs 高度场、`chunkOffset`）仍是已知缺口。
-分级（原始评估，留档）：
+**WotbTools（前端）——T1/T2/T3 已接线**：求解器 `scene/suspension.js`；**T4 已知缺口**为铺地权重表、
+`upperMin/front*` 系数落位、物理射线 vs 高度场、`chunkOffset` 写入者与 `k/c` 构造（§五 1–6）。
 
-| 级 | 内容 | 依赖 | 风险 | 量级 |
-|---|---|---|---|---|
-| **T1 动作层** | ①逐轮自转 `θ += Δs_side/r`（绕轮节点局部 X）；②履带花纹 UV 滚动 `ΔV = Δs_side·textureScale/chunkLength` | 导出 `wheels`(a/b/flag)+`textureScale`；半径前端现算 | 低（不动几何） | 0.5–1 人日 |
-| **T2 贴地层** | 逐轮竖直平移：`clamp` 到 `[pz−b, pz+a]`、`wheelsReactionSpeed` 限速、首帧吸附；地形用高度场逐轮采样（客户端是物理射线，桥/残骸处有差异） | T1 + `wheelsReactionSpeed` | 中（近结构物处近似） | 0.5–1 人日 |
-| **T3 履带形状** | 折线形变：链点 = 静止折线 + 逐轮偏移 + 悬空段垂弧/包轮 + 铺地近似；变形既有履带网格（或按段实例化） | 导出 chains + bending/laying 字段 | 中高（`trackLayingInfo` 未落位 ⇒ 先用近似系数） | 2–4 人日 |
-| **T4 客户端级** | 接触树/权重表全式、`chunkOffset` 驱动、`k` 构造与 `c` 项、静态物件碰撞 | 需再一轮 RE（§五 1–5） | 高（收敛不确定） | 3–5 人日 + RE |
+| 级 | 内容 | 状态 |
+|---|---|---|
+| **T1 动作层** | 逐轮自转 `θ += Δs_side/r`（局部 X）+ 履带花纹 UV 滚动（逐带实测 dV/ds，整带同相位取模） | ✅ 已落地 |
+| **T2 贴地层** | 逐轮竖直平移 `clamp([pz−b, pz+a])` + `wheelsReactionSpeed` 限速 + 首帧吸附 + 高度场采样 | ✅ 已落地 |
+| **T3 履带形状** | 静止折线 + 逐轮偏移 + 悬空段垂弧/包轮 + 铺地近似变形既有履带网格 | ✅ 已落地 |
+| **T4 客户端级** | 接触树/权重表全式、`chunkOffset` 驱动、`k`/`c` 项与静态物件（桥/残骸）射线碰撞 | 未实现（待 §五 RE） |
 
-**验收口径**：T1/T2 用纯函数单测锁（符号域、夹紧、限速、V 映射）+ 源码接线守卫；
-T3 用"链点解算纯函数"单测 + 场景观感由用户判（按仓库规矩不自行截图验收）。
-T1/T2 落地后，核对点（1:21 处）：**轮**最多只能贴 5.6/8.4 cm（SPHT 的 a/b），
-剩余 ~0.7 m 的缝要靠 T3 的履带形变（客户端那边同样如此——那个姿态下轮也够不到地面，
-是"履带塌成折线 + 悬空段下垂"让它读起来不浮）。
+**姿态、摆放与地形核对结论（5 条工程结论 + 二进制锚点）**：
 
-**姿态链一致性核对（2026-10-10，配合"悬浮是否姿态滤波所致"的排查）**：
-- **原始 vs 滤波**（探针：`wotb-agent combat <replay> --streams-json out.json`，逐实体
-  type=10 原始流 `[clock,x,y,z,yaw,pitch,roll]`，未滤波）——SPHT @Port Bay：
-  存活窗口 `滤波 pitch − 原始 pitch` 中位 **+0.02°**、p95 |Δ| **2.15°**、max 4.34°
-  ⇒ 滤波只是对 ≈10 Hz 输入流的滞后/摆动，无系统偏差；关键时刻（t≈92.4）滤波 14.4° vs
-  原始 11.0°（滞后 ≈0.2 s 追着 t≈92.0 的尖峰）。
-- **把姿态换成原始值重算履带四角 gap**：t≈92.4 → **0.78 m**（滤波 0.93）；t≈92.2 →
-  1.02（滤波 0.83）；存活窗口 max|gap| 中位 0.13 / p95 0.91 / max 1.31（滤波
-  0.13 / 0.87 / 1.34）⇒ **0.9 m 与滤波无关**（滤波只给瞬时值 ±0.2 m 的摆动）。
-- **我们渲染的就是客户端的渲染链**：yaw/pitch = 客户端自己的渲染滤波
-  （`filter.rs` = WGVehicleFilter2/AvatarFilterHelper 移植）60 Hz 输出 → facet `pose_kf`
-  折线（线性插值，上游口径 ≤2 cm/0.4°）；**roll = 原始 type=10 最近邻**（客户端滤波层
-  不输出 roll），与原始流逐点核对一致（max |Δ| 0.03°）；**复合次序 ZYX 内旋**
-  （Ry(−yaw)·Rx(pitch)·Rz(−roll)，即先偏航后俯仰再横滚）——由数据验证：整局"记录 pitch
-  vs 地形 pitch"中位 0.07° 只有在 ZYX 下成立（换 XYZ/ZXY 会在 yaw≈−80° 时把俯仰轴转进
-  世界系，拟合立刻崩）；同族次序（YZX）对 gap 的影响 ≤0.03 m，异族次序可达 1 m。
-- 记录两点：① **roll 是唯一未滤波通道**，原始流本身有 10 Hz 尖刺（t=92.0 处 0.2 s 内
-  16.2°→2.8°），我们是"网格最近邻 + 线性插值"，客户端回放侧对远程车 roll 的插值口径
-  未逐行核对 ⇒ 快瞬态上可能有 ≤半采样步的小差异；② 解析器对**所有车**（含作者车）统一走
-  同一滤波（与"回放播放"语义一致；实机自车视角是本地物理、不滤波，两者在快瞬态上差
-  ≈0.2 s——这一条不影响本仓切面口径，仅备忘）。
+1. **滤波不是大间隙来源**：`filter.rs`（WGVehicleFilter2 移植）仅引入约 0.2 s 滞后，无系统俯仰偏差；大幅翘角来自车体姿态与坡肩/地形局部失配，仅靠轮行程（厘米级）无法吃掉，必须由 T3 履带折线形变承担。
+2. **姿态链与旋转次序**：yaw/pitch 来自渲染滤波 60 Hz 输出 → `pose_kf`；客户端网络滤波层 `roll ≡ 0`（实机侧倾由本地物理层给），回放侧采用 packet 原始 roll（10 Hz 最近邻，快瞬态可有半采样步差异）；旋转复合次序为 **ZYX 内旋** `Ry(−yaw)·Rx(pitch)·Rz(−roll)`（实测验证，换序立即失配）。
+3. **绕模型原点摆放（无偏置枢轴）**：平地水平采样下模型 `z=0` 平面与履带接地面重合，姿态幅度增大无单调抬升。客户端锚点：`VehicleTransformSystem`（`…/Systems/VehicleTransformSystem.cpp` RVA `0x324a5dc`；`::AddEntity` RVA `0x324a5f8` / VA `0x83c283`；`::RemoveEntity` VA `0x8405c5`；RTTI RVA `0x3eb8854`）经逐轴四元数构造器族（VA `0x8406a0` / `0x840c4e` / `0x842152` / `0x866138`，常数 `0.5` RVA `0x32356e4`、`2π` RVA `0x32356f0`、`FLT_EPSILON` RVA `0x3232a40`）将 `(x,y,z,w)` 写入 36 B 骨骼旋转块并置脏位 `0x2000000` / 标志 `0x2`，与轮自转写骨骼同机制。
+4. **地形高度图同源且步长已对齐（D3）**：`Landscape::GetHeightAtPoint`（VA `0xe553b0`）与 `src/wargaming/map_assets.rs::parse_heightmap` 同源读取 `*heightmap*.dvpl`（8B 头 + 512² u16），均做边界裁剪 + 双线性插值；此前 `sampleHeight` 步长 `size−1` 与客户端 `size` 的 0.2% 偏差已按 [map-render-align-audit.md](map-render-align-audit.md) D3 对齐；36 图 `worldBounds` 全居中正方。
+5. **两类真实差异（已知近似）**：① 桥面/码头/残骸等静态物件不在高度图内（客户端轮射线击中物件面，前端仅采地形）；② 512² 高度图 ~1.17 m 分辨率在陡坎处的局部穿插由 T3 逐轮/逐带解算吸收。
 
-**模型摆放（姿态 → 模型）一致性核对（2026-10-10）**：
-- **枢轴/偏移 = 与我们同口径**（数据验证，Port Bay/SPHT）：车体水平且地形平坦的 61 个采样点，
-  四角 gap 均值 **−0.005 m**（模型 z=0 平面 ≈ 履带接地面，无常数抬升/下沉）；按姿态幅度分箱
-  的"平均 gap"无单调趋势（0–6° 段 −0.02 m 量级、6–12° 段随"姿态 vs 地形失配"两向摆动）
-  ⇒ **没有绕某个偏置枢轴旋转**（否则 gap 会随 (1−cosθ) 单调）——客户端把模型按
-  记录位姿绕**模型原点**摆，和我们一致。
-- **客户端侧的代码锚点**（供下一轮继续）：`VehicleTransformSystem`（源
-  `…/Systems/VehicleTransformSystem.cpp`，字符串 RVA 0x324a5dc；`::AddEntity` 断言 RVA
-  0x324a5f8 / VA 0x83c283，`::RemoveEntity` VA 0x8405c5；RTTI 名 RVA 0x3eb8854）。
-  姿态 → 旋转的实现形态已定位：**逐轴四元数构造器**（wrap 到 ±2π、FLT_EPSILON 死区、
-  半角 sincos；VA 0x8406a0 / 0x840c4e / 0x842152 / 0x866138 一族），把 `(x,y,z,w)` 写进
-  **36 字节骨架节点的旋转块**并置脏位 `0x2000000`、节点标志 `0x2`——与轮自转写骨骼的形态
-  完全相同（同一套"逐轴四元数 → 骨骼旋转块"机制）。常数：0.5（半角，RVA 0x32356e4）、
-  2π（RVA 0x32356f0）、死区 FLT_EPSILON（RVA 0x3232a40）。
-- **复合次序**：不靠代码判读下结论——用整局数据验证（记录姿态 vs 地形姿态中位 0.07°/0.33°
-  只在 ZYX 内旋下成立，见上一条），即**结果层面**与客户端一致；代码层面逐轴构造器的
-  调用次序（哪个轴先乘）未逐一钉死，标注为可选深化项。
-- **唯一记录在案的姿态来源差异**：客户端**网络滤波层 roll ≡ 0**（`filter.rs` 注释：
-  「视觉侧倾来自物理层」），即实机里远程车的可见侧倾由本地物理层给；回放器没有物理，
-  我们取 **packet roll（发送端物理层的 roll）**——同源、整局与地形吻合 0.33° 中位，
-  差异只可能在快瞬态（packet roll 有 10 Hz 尖刺）。
-
-**地面口径一致性核对（2026-10-10，配合"悬浮是否地形不准"的排查）**：
-- **数据同源**：客户端地形查询 `Landscape::GetHeightAtPoint`（VA 0xe553b0，反汇编）读的就是
-  `3d/Maps/<space>/landscape/*heightmap*.dvpl`（8 字节头 + 512² u16）——与我们
-  `src/wargaming/map_assets.rs::parse_heightmap` 解的是同一份文件；两边都是"从高度图程序化
-  生成地形网格"（包里没有 landscape 网格，只有静态布景 GLB）。
-- **插值同式**：客户端 = 边界裁剪 + `fx=(x−xMin)/(xMax−xMin)·size` + **双线性**（4 角取值两次
-  lerp）；我们 `sampleHeight` 也是双线性，但网格步长口径差 0.2%（`size` vs `size−1`）⇒
-  水平最多差半格 ≈0.6 m，缓坡折算 5–6 cm、陡岸最多 ~0.3 m；实测本图本点两种口径的 y−h
-  中位只差 5 mm。**建议顺手对齐**（几行改动），但不是任何米级现象的来源。
-- **数量级证据**（Port Bay / SPHT）：车体水平（|pitch|,|roll|<1°，89 样本）时
-  记录 y − 我们的 h = 中位 **+7 mm**、p95 +29 mm、max +39 mm；关键时刻四角 gap
-  `[−0.06, +0.48, −0.35, +0.93]` —— **最近地的角 ≈ 0（始终在接触）**，最远的角 +0.93 m
-  ⇒ 地形整体高度误差会让四角同向平移，"一角贴地一角翘 0.9 m"只能来自**姿态失配**。
-  换采样口径（双线性/两种三角/最近邻）0.93→0.94→1.04 m，结论不动。
-- **两类真实差异**（T2/T3 的已知近似，非本处核对点）：① 静态物件（桥面/码头/墙/残骸）不在
-  高度图里——客户端轮子射线打到物件面，我们只采地形；全图 y−h 的 +0.4 m 尾部大概率混着
-  此类场合，若要做到"履带贴桥面"需加一层布景三角面查询。② 512 网格 1.17 m 分辨率在陡坎处
-  （t=110.9 实测：车体水平而坡肩落在一角下方 → 该角"埋"1 m）——几何/摆法问题，T3 的
-  逐轮/逐带解算天然吃掉。
-- 36 图 `worldBounds` 全居中且正方（普查）⇒ 前端"只取 span、按居中"的采样假设在本包成立。
-
-**不做/超范围**：~~地面履带印（TreadSystem）~~（**2026-10-11 翻案**：其作者数据——逐车
-`treadParameters` 块与 `3d/Tanks/Common/images/*_tread.dx11.dds.dvpl` 贴图——**在可得
-数据面**，数据面已导出为包内 `tread/`（见 [data-inventory.md](data-inventory.md) 履带印行）、
-前端由 WotbTools 几何贴花消费）、断带物理、悬挂的弹簧/阻尼
-（客户端本来就没有——§六.2 第 4 条：没有弹簧阻尼项，只有行程夹紧 + 限速）。
+**相关已落地与超范围边界**：
+- **地面履带印（已落地）**：`treadParameters` 与 `3d/Tanks/Common/images/*_tread.dx11.dds.dvpl` 已导出至资产包 `tread/`（见 [data-inventory.md](data-inventory.md)），由 WotbTools 几何贴花消费；
+- **不实现 / 客户端无此机制**：断带物理不实现；悬挂无弹簧/阻尼项（客户端本身只有行程夹紧 + 限速，见 §6.2）。

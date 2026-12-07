@@ -1,21 +1,24 @@
-# 回放聊天域取证（chat_channels / chat_messages / notifications）
+# 回放聊天域取证（chat_channels / chat_events / markers / notifications）
 
-> 状态：v0.5.0 已实现（`crates/replay-core/src/replay/combat/chat.rs`）。
-> 本文是该 facet 的完整证据链、形状定义、fail-closed 边界与已知未解项。
+> 状态：v0.5.0–v0.5.4 已实现（`crates/replay-core/src/replay/combat/{chat.rs,markers.rs}`）。
+> 本文是聊天域与战场快捷标记的完整证据链、形状定义、fail-closed 边界与已知未解项。
+> 原暂记于本文的模块损伤/自动维修协议已归入 [回放与射击逆向总集.md](回放与射击逆向总集.md) 第一篇 §3.10 / §5.3，
+> 切面契约已归入 [replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md) §12。
 
 ## 一、协议位置
 
 type=8 实体方法流，信封 `[eid u32][method u32][argsLen u32][args]`（总集 §三信封定案）。
-聊天族落在 **Avatar 实体方法空间 ≥0x2b**：
+聊天与标记族落在 **Avatar 实体方法空间 ≥0x2b**（另含 0x12 单发通知）：
 
 | mid | 语义 | 参数形态 | 语料覆盖 |
 |---|---|---|---|
-| **0x2f (47)** | **onChatAction（聊天域动作，主数据源）** | `[ff×8][code u16][f64][f64][channel u32][session u32][0 u32][nameLen u8][sender][00][pickleLen u8][pickle]` | **305 条动作事件 / 15 场**（见 §2.1） |
-| 0x2f (47) | 聊天频道表（同方法大包） | 44B 前缀 + pickle 列表（>300B） | 15/15 场，每场恰 1 条 |
-| 0x2b (43) | 另域文本（**非战斗聊天**） | `[tag u8][u64 频道句柄][len u8][UTF-8×len]` | 1 条（中文客户端样本） |
-| 0x12 (18) | 单发通知（语义未定） | `[subject u32][code u16][00×6]` | 54 条，形状全部一致 |
+| **0x2f (47)** | **onChatAction（聊天域动作，主数据源 → `chat_events`）** | `[ff×8][code u16][f64][f64][channel u32][session u32][0 u32][nameLen u8][sender][00][pickleLen u8][pickle]` | **305 条动作事件 / 15 场**（见 §1.1） |
+| 0x2f (47) | 聊天频道表（同方法大包 → `chat_channels`） | 44B 前缀 + pickle 列表（>300B） | 15/15 场，每场恰 1 条 |
+| **0x2e (46)** | **战场快捷标记（主数据源 → `markers`）** | `[entity_id u32][account_id u32][0 u32][len u8][protobuf]` | 15/15 场一致（见 §1.3） |
+| 0x2b (43) | 另域文本（**非战斗聊天**，历史保留 → `chat_messages`） | `[tag u8][u64 频道句柄][len u8][UTF-8×len]` | 1 条（中文客户端样本） |
+| 0x12 (18) | 单发通知（语义未定 → `notifications`） | `[subject u32][code u16][00×6]` | 54 条，形状全部一致 |
 
-### 2.1 0x2f 动作事件（v0.5.1 全类型）
+### 1.1 0x2f 动作事件（v0.5.1 全类型）
 
 `code` = args[8..10] u16；`channel` = args[26..30] u32（与频道表 `id` 同域）；`sender` =
 args[39..39+nameLen]（UTF-8 原文）；pickle（protocol 2）给出类别载荷：
@@ -23,7 +26,7 @@ args[39..39+nameLen]（UTF-8 原文）；pickle（protocol 2）给出类别载�
 | code | kind | pickle 载荷 | 语义证据 |
 |---|---|---|---|
 | **1** | `message` | 顶层 = 文本串 | **真实聊天正文**："how do get that tank?" / "?" / "zetzu" / 泰文句子，发送者 = 前缀名 |
-| **20 (0x14)** | `command` | 元组 `(cmdId, payload, 0, '', '')` | 快捷指令/战场标记。**cmdId→语义表已从客户端可执行文件闭合**（见 §2.3）；`payload` 按 id 解释：`attack_enemy`→目标 accountId、`attention_to_cell`→扇区号、其余多为 0 |
+| **20 (0x14)** | `command` | 元组 `(cmdId, target, 0, '', '')` | 快捷指令/战场标记。**cmdId→语义表已从客户端可执行文件闭合**（见 §1.2）；`target` 按 id 解释：`attack_enemy`→目标 accountId、`attention_to_cell`→扇区号、其余多为 0 |
 | 0 | `join` | 名字串 | 频道成员进入（t 4.4–124.6s，开局段） |
 | 2 | `leave` | `None` | 频道成员离开（t 56.5–314.8s） |
 | 7 | `channel_created` | 元组 `(ownerName, greeting)` | 开局频道建立/问候（全部 t < 20s） |
@@ -31,9 +34,9 @@ args[39..39+nameLen]（UTF-8 原文）；pickle（protocol 2）给出类别载�
 
 **v0.5.0 的归类修正**：此前 `chat_messages`（0x2b）被当作聊天正文；实测其 `u64` 字段是
 **频道句柄**、文本是另一域（改名/公告族，单样本），并非战斗聊天。战斗聊天正文只在
-0x2f code 1（43 条 / 全语料）。两字段均保留（additive），消费方应以 `chat_events` 为准。
+0x2f code 1（43 条 / 全语料）。两字段均保留（additive），消费方应以 `chat_events` 与 `markers` 为准。
 
-### 2.3 快捷指令类型表（客户端权威）
+### 1.2 快捷指令类型表（客户端权威）
 
 来源 = `wotblitz.exe`（11.21.0 build，映像基址 0x400000）注册块
 `0x1308613..0x130947d`：每项 `push <id>; push <chatCommand/* 本地化键>; call 0x130f7e0`。
@@ -65,7 +68,7 @@ id 28 的字段是扇区号→"Attention to sector %(cell)"）：
 未列出的 id（20/21/30/40–51 等：动态构造字符串或未观测）→ `command_name` 省略，
 保留 raw id（fail-closed）。
 
-### 2.4 战场快捷标记（Avatar method 0x2e，`markers`）
+### 1.3 战场快捷标记（Avatar method 0x2e，`markers`）
 
 0x2e 与 0x2f 的 chat command 是**两条包路径**：`moving_here` / `attack` /
 `ally_retreat` 这类地图标记走 0x2e，聊天文本与 `attention_to_cell` / `attack_enemy` /
@@ -95,28 +98,9 @@ protobuf 顶层恰一个字段，字段号 = 标记类型，wire type = 2：
 `marker_type`，`at` / `target_eid` 缺省，消费方不得命名。已知类型若嵌套坐标/目标
 缺失或坏包长度 → 整包跳过。
 
-**扇区标签**：`attention_to_cell` 的 payload 是 1..9 的扇区号；客户端/BlitzInfo 的
+**扇区标签**：`attention_to_cell` 的 `target` 是 1..9 的扇区号；客户端/BlitzInfo 的
 同一映射为 `letter = 65 + floor((n-1)/3)`、`number = (n-1)%3 + 1`（6 → B3，与
-BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `cell`）。
-
-### 模块自动维修完成与进度
-
-`module_repair_events` 保留已确认的模块失效及自动恢复到受损的时刻。
-履带的 Type32 失效由同实体、同钟、同侧 `a4`／`9c` 标记，后续同侧 `a0` 与属性 7、9 的空数组同钟时确认恢复。
-观察装置的 `a4` 失效和后续 `a0`／属性 9 清空在两个独立样本与 method16 状态 5、18 分别同钟。
-`a0` 也能表示新受损，匹配前置失效和同钟状态清空才输出。其他部件从明确的 method16 和消耗品读取恢复事件。
-记录包括 `vehicle_eid`、`component_code`、`broken_at`、完成 `clock` 和恢复 `state`。
-
-`module_repair_progress` 保留 Avatar method19 状态码 7 的同部件剩余维修秒数和百分比，接受已确认的机械模块编号 31–38。
-录制端无对应通知时，这两个字段都缺省。旧的履带专用字段可继续读取。
-
-### 2.2 method38 组件 token → 逐模块损伤（`module_damage_events`）
-
-`method38`（作者射击）尾部组件表 `count × (componentToken u8 + rawState u8)` 逐项展开：
-`victim_eid` + `component`（31 引擎 / 32 弹药架 / 33 油箱 / 34 左履带 / 35 右履带 / 36 火炮 /
-37 炮塔旋转机 / 38 观察装置 / 39 车长 / 40 驾驶员 / 41 炮手 / 43 装填手 / 42 UNKNOWN 禁猜）
-+ `rawState`（**0=命中但无新持久负面 / 1=受损或乘员受伤 / 2=critical 禁用族**）。
-他人路径无此包；`module_crew_states`（method16）继续覆盖全车状态事件。
+BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `target`）。
 
 **blitzinfo 交叉验证**（第二独立来源）：其 `replay-core.wasm` 数据段含 `chat`/`text`、
 `command`/`args`/`response`、`marker`/`markerType`、`channelName`/`channel` 事件族字段名；
@@ -170,9 +154,9 @@ args(34) = 01 | 3d 4b 75 ba 00 00 00 00 | 18 | e788b1 e78ea9 e6b8b8 e6888f e79a8
 ## 五、fail-closed 边界
 
 - pickle 栈机只实现**观测操作码子集**（PROTO/MARK/EMPTY_LIST/EMPTY_DICT/BININT1/2/4/
-  INT 文本/SHORT_BINSTRING/BINUNICODE/NEWTRUE/NEWFALSE/BINPUT/LONG_BINPUT/BINGET/
-  SETITEMS('u')/APPENDS/STOP）；未知操作码、悬空 MARK、容器种类错配、缺
-  channelName/id 必备键 → 整包跳过。注：单对 SETITEM（'s'，0x73）未观测，不支持。
+  INT 文本/SHORT_BINSTRING/BINUNICODE/NEWTRUE/NEWFALSE/NONE/TUPLE/TUPLE1/TUPLE2/
+  TUPLE3/BINPUT/LONG_BINPUT/BINGET/SETITEMS('u')/APPENDS/STOP）；未知操作码、悬空 MARK、
+  容器种类错配、缺 channelName/id 必备键 → 整包跳过。注：单对 SETITEM（'s'，0x73）未观测，不支持。
 - 0x2b：长度门禁不过 / 非 UTF-8 → 跳过。
 - 0x12：argsLen≠12 或尾 6 字节非零 → 跳过。
 - 全部收集器只做形状校验，无内容推断；未过门禁的包在 `packet_histogram` 中仍按原
@@ -180,7 +164,7 @@ args(34) = 01 | 3d 4b 75 ba 00 00 00 00 | 18 | e788b1 e78ea9 e6b8b8 e6888f e79a8
 
 ## 六、已知未解（后续任务候选）
 
-1. **战场 marker 未观测类型**：0x2e 包级定位已闭合（v0.5.4，type 1/4/5，见 §2.4）；
+1. **战场 marker 未观测类型**：0x2e 包级定位已闭合（v0.5.4，type 1/4/5，见 §1.3）；
    仍缺 type 6/9/10/15/18/26 等（blitzinfo 白名单，WAT 0x1048642 位掩码）的样本与
    嵌套消息形状。当前只保留 `marker_type`，不命名语义。
 2. 0x2f 的 44B 前缀结构（双 f64 时间戳已识别为时间量纲，字段布局未闭合）。
@@ -191,9 +175,10 @@ args(34) = 01 | 3d 4b 75 ba 00 00 00 00 | 18 | e788b1 e78ea9 e6b8b8 e6888f e79a8
 
 ## 七、消费方契约（WotbTools）
 
-- `chat_channels`：频道表为**开局状态**（非时序事件）；事件流不展示。
-- `chat_messages[].t`：事件流条目（聊天过滤片），文案 = `text` 原文；`tag`/`seq` 不上 UI。
-- `notifications[].t`：事件流「其他」过滤片，显示为 `通知 #<code>`（不猜测含义）；
-  `subject` 不上 UI（语义未定）。
+- **`chat_events[]`**（0x2f 动作事件，**主消费契约**）：聊天正文（`kind=message`、`text`）与快捷指令（`kind=command`、`command` / `command_name` / `target`）以及频道进出/建立均以此为准；未知指令码保留 raw `command`，不猜名。
+- **`markers[]`**（0x2e 战场快捷标记，**主消费契约**）：`moving_here`（坐标 `at`）、`attack` / `ally_retreat`（`target_eid`）；未观测类型只保留 `marker_type`，不命名。
+- **`chat_channels`**（0x2f 频道表）：**开局状态**（非时序事件）；事件流不展示。
+- **`chat_messages[]`**（0x2b 另域文本，**历史保留字段**）：非战斗聊天正文（见 §1.1 归类修正），仅 additive 保留兼容；`tag`/`seq` 不上 UI。
+- **`notifications[]`**（0x12 单发通知）：事件流「其他」过滤片，显示为 `通知 #<code>`（不猜测含义）；`subject` 不上 UI（语义未定）。
 - additive 契约：旧消费方忽略未知键零扰动；pin bump 后重生成 AI 投影 golden
-  （预期仅 provenance 变化——聊天三键不进 AI 切面）。
+  （预期仅 provenance 变化——聊天与标记字段不进 AI 切面）。

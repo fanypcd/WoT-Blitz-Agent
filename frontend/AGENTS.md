@@ -1,7 +1,7 @@
 # AGENTS.md — `frontend/` is frozen
 
 **Do not develop the UI here.** This directory is kept only for local debugging
-(`cargo run --release -- web`); it is not deployed and not maintained.
+(`cargo run --release --features web-debug -- web`); it is not deployed and not maintained.
 
 All frontend work — Web UI, 3D replay scene, playback controls, overlays, effects, labels,
 styling, and their tests — belongs to the WotbTools repository:
@@ -26,4 +26,5 @@ repository's automated browser gates), then say what the user should look at and
 check over. See root [`AGENTS.md`](../AGENTS.md) §Visual verification belongs to the user.
 
 Background: root [`AGENTS.md`](../AGENTS.md) §Frontend ownership,
-[README §分发形态](../README.md), [`docs/index.md`](../docs/index.md) §数据面.
+[README §与 WotbTools 的关系](../README.md#与-wotbtools-的关系),
+[`docs/data-inventory.md`](../docs/data-inventory.md).
