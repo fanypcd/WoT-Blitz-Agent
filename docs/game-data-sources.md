@@ -823,7 +823,7 @@ App 侧消费（WotbTools `frontend/src/data/map2dOverlay.js`）与"包内兜底
   但几何在 scg（三角形带竖带，顶点对高差 = `mbc.visualHeight`）+ 组件带全部视觉字段 ⇒
   合并进主 GLB 的 `MapBorder` 网格 + `extras.mapBorder`（颜色/可见 z 区间/边缘淡出/z 偏移/
   距离淡出逐字段照抄）。
-- **粒子 FX 边界**：36 图粒子实体均挂在带 `ActionComponent` 的祖先下。早期曾误判为“100% 战斗事件、无常驻粒子”；**2026-11-30 已修订**——`act.event=1` 为进场（`SCENE_ADDED`）启动的常驻氛围粒子，现由 §5.6c 统一导出，仅战斗期事件 FX（触树/击毁/爆炸）仍属 WotbTools `battleFx` 运行时系统。
+- **地图粒子 FX**：36 图粒子实体均挂在带 `ActionComponent` 的祖先下（早期曾误判为纯战斗事件）。现按动作事件精确区分进场启动（`act.event=1` `SCENE_ADDED`）、开战启动（`onBattleStart`）、状态激活（`State Activated`，如船只撞毁尘土）及其余运行时事件，按源图层与发射器结构统一导出已支持子集（详见 [地图动作、事件和动态雾](#地图动作事件和动态雾) 与 §5.6c）；未支持类型与通用战斗期事件 FX 继续 fail-closed 或归属 WotbTools `battleFx`。
 
 消费端（WotbTools）接线项见 [index.md](index.md) 2026-11-17 条目与 [map-render-align-audit.md](map-render-align-audit.md) 各行"成本"列。
 
@@ -850,6 +850,21 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
 已支持的滚动效果层。滚动速度和偏移分别来自 `TEXTURE0_ANIMATION_SHIFT` 与
 `TEXTURE0_SHIFT_ENABLED`，`TextureLightmap.material` 的滚动只作用于 UV0。
 动画使用回放时钟，独立地图预览取初始帧。11.22.0 覆盖 `idle`/`plant`/`lumber` 的 4 个地表 FlowMap 材质与 3 个带光照图滚动材质。
+
+#### 地图动作、事件和动态雾
+
+数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`，由 `tools/export_map_motion.py`、`tools/export_map_battle_motion.py`、`tools/export_map_dynamic_fog.py`、`tools/export_map_nested_particles.py` 与 `tools/export_map_mesh_particles.py` 随 `tools/export_map_glb.py` 写入 24 个 `map/*/scenery.glb`（已随 2026-12-07 三个 `11.22.0{,_1,_2}-20261207-native-flow1` release 上线）。
+
+- **进场骨骼动作（`export_map_motion.py`）**：诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位（重复数 0 表示循环）。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态；地图预览用打开场景时刻模拟开战，回放开战事件以实际记录的 period 3 为准。
+- **开战动作与静态/残骸切换（`export_map_battle_motion.py`）**：诺曼底坠机的有限动作由 `onBattleStart` 启动。Steam 客户端在 `0xb907c7` 将 `act.event=3` 注册为 Motion Fragment Finish；动作类型 8 和 9 共用 `0xb7bcbe` 分支，经 `0xdc8cb0` 检查并排队切换；反序列化在 `0xb78dc1` 把 `act.stateActivated` 存入描述记录 +0x0c，在 `0xb78dd9` 把 `act.switchIndex` 存到 +0x28（执行记录类型与索引分别在 +0x04/+0x0c，对应描述记录 +0x20/+0x28），输出目标状态读取 `act.switchIndex`。源动画约 9.700 s、0.8 倍速，约开战 12.125 s 切到作者声明的 4 件残骸网格（保留贴图/光照图/UV）；`mapVisibility` 通过 `{node, at, before, after}` 记录开战相对时间与两侧状态。地面扬尘和碎屑 6 层在 11.6 s 启动；含火星的空爆 4 层在两个目标上的动作片段结束和 12.25 s 各触发一次，导出 16 条时间轴记录（DAVA 启动动作先 `Stop(true)` 再 `Start()`，更早一组由 `stopAt` 切断）；2 层地面火光在 13 s 启动。以上记录均含 `startEvent: "battleStart"`，起始状态可从时间轴重算（重开或缺少开战记录的回放无可靠触发时基）。同一 SC2 动作结构也用于诺曼底两架额外飞机（各 0.25 倍速单次播放 ~9.7 s DVAF 后回首帧）、矿山矿塔（3 s 切 2 个残骸批次，邻接倒塌网格 3.2 s 以 5 倍速单次播放 ~15.042 s 轨道）与荷兰风车（3.6 s 切 2 个破损批次）；静态和骨架分支均核对全部作者批次，缺失或无法绑定时保留初始状态。
+- **荒原线性动态雾（`export_map_dynamic_fog.py`）**：荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 与 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 `delay` 线性推进。导出 `dynamicFog` 累加绝对键时间；消费端核对 `VERTEX_FOG`/`FOG_LINEAR` 与逐图颜色/限制，按 `vp-fog-math.slh` 的视空间欧氏距离与雾上限更新（开战前沿用静态雾参数，支持地形、常规布景、光照图、树和草）。粒子图层 `enableFog` 关闭时屏蔽全局顶点雾，导出为 `mapFog`（荒原 46 层进场粒子均关闭此开关）；荒原无水体材质，半空间与大气雾分支暂不接入。
+- **软深度发光与发射器偏移顺序**：荷兰 8 层固定发光的线性透明度与颜色键保留在 glTF，主相机用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。`ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移再应用保长变换，同类发射器统一按该顺序处理（修正梅德韦德科沃 10 层与荷兰发光位置）。
+- **一次性速率粒子、炮口火焰与双风力火星**：诺曼底与矿山已覆盖一次性速率粒子保留 `birthWindow`（停止发射后已出生粒子走完各自寿命），有限窗按可重放 60 Hz 发射步取样；地面扬尘保留原生枢轴与无外力速度拉伸，碎屑重力读 `ovr_prt` 归一化寿命键。矿山导出 20 个开战速率/固定精灵层：第 2.19 s 炮口火焰来自 `StartShoot` 动作，保留常量透明度 ~0.45、双朝向位、速度拉伸与原生 Fresnel（DAVA 在每个朝向位内用速度×相机替换朝向基底，两发射项覆盖同四边形叠加加色；Fresnel 使用拉伸后未归一化平面叉积，[DAVA 粒子顶点生成与朝向循环](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.cpp#L235-L374) · [Fresnel 公式](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.h)）。诺曼底火星保留双风力、出生着色、独立尺寸曲线及随当前速度拉伸；DAVA `ApplyWind` 用粒子寿命百分比采样两倍频 59×59 噪声表推进速度（回放缺内存地址与全局种子，用确定性出生索引；寿命色覆盖出生色、独立透明度曲线覆盖出生透明度）。
+- **嵌套子发射器（`export_map_nested_particles.py`）**：诺曼底空爆子发射器记录在 `ambientParticles[].nestedSource`。`Fire_treil` 父层含阶段速度曲线、各向拖曳、频率风力与寿命简化力；DAVA 在父粒子出生时建子组、后续有效帧更新父源位置与尺寸（达寿命上限即跳过，保留上次有效源）；烟脱离父源，火与 Glow 随动，三类出生均乘父源尺寸；子发射朝向异于实体朝向时按后者推进行进方向。两次触发 × 两目标 × 三子层共增 12 条记录，60 Hz 与确定性出生种子复算。
+- **网格流图粒子（`export_map_mesh_particles.py`）**：荷兰 5 个已覆盖网格流图层使用 `ambientMeshParticles`，保留 SCG 网格、原图集矩形、流速、带符号流图偏移和原 Clamp 采样器；按发射窗口、最大寿命与发射率确定网格槽，独立算出生与透明度（线上发布见 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)）。
+- **船只循环骨骼动作、破坏切换与撞毁尘土**：矿山 9 艘船与荷兰 2 艘船的 `State0` 由 SC2 Added 动作自进场起循环播放 5 s DVAF，`destructibleId` 为父状态切换器 SC2 实体 ID；客户端 `0xb90826` 注册事件 11 为 State Activated，地图 LKA 将同一父 ID 连至各变体格/槽位，回放按破坏事件在完整船体与残骸间切换。`State1` 残骸同样自 Added 循环 5 s 读 `node-Bone002` 轨道（Steam `0xb011a0–0xb0128d` 切换分支可见性并发布 State Activated，`0xafee10–0xafee55` 推进关节），故残骸自进场采样、破坏后可见、倒带复原。撞毁尘土由父实体 State Activated 启动（矿山 18 层、荷兰 2 层），采用点发射与不受外部旋转影响的独立常量速度向量，`singleParticle` 在首可发射帧出生一次并按原曲线演化（均匀正缩放且不继承比例时保向量长）。金属碎片仍需运行期 `destroyDirection` 与 `destroySpeed`（Steam `0x162222d` / `0x16223a4` 写入），现有回放解析暂缺可靠映射。[DAVA 场景动作注册](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ActionUpdateSystem.cpp)
+- **循环背景光晕 `BG_Glow`**：矿山与荷兰 `BG_Glow` 用 Added 动作（0–5 s 随机延时）；首段由 `startTime/endTime` 决定，后续按 `deltaTime/deltaVariation` 停顿与 `endTime - startTime + loopVariation×rand` 发射，至 `loopEndTime` 停出生并待效果时长结束清理重启。导出 `layerLoop` 与 `birthWindow`（仅接受独立进场启动、会清理重启、无需局部循环外力的速率层；以 SC2 实体 ID 选共用启动延迟，60 Hz 重放）。[DAVA 生命周期](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L523-L550) · [DAVA 启动动作](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp)
+- **剩余缺口与荷兰飞艇/风车边界**：荷兰飞艇开战 3 s 切十关节蒙皮、3.5 s 以 0.04 倍速单次播放，3 个风车共用关节绑定与按 UID 匹配 DVAF 轨道（SCG `targetsData` 映射顶点至骨架）。飞艇动作结束向 `Entity` 转发 `stop_motion`，但 Steam `0xb7bd0e–0xb7bd44` 寻不到目标即跳过（`0xb7fc20` 查当前/直接父级/路径），打包 `16_holland_hl.sc2` 全树无字面名 `Entity`（父级为 `env_hl_airship.sc2`），缺运行期改名/重定向或原始战斗状态记录故暂未给状态 2 残骸设触发。飞艇挂在 `pe.attachementToJoint=node-Bone001` 的 `MassiveSmoke`/`Noise`/`Glow`/`BigFire`/`Mesh`/后段爆炸层（需逐出生采挂点与 `inheritPosition`、网格流图与时变发射率）、7 组带作者延时变化的 `TankExplosionNew*`（40 s 停止）、其余带曲线湍流/外力/混合材质/条带的开战粒子、诺曼底防空炮随机迭代，以及大气雾与半空间雾仍待接入（详表见 [差异报告](replay-effects-diff-11.22.0.md) 与 [data-inventory.md](data-inventory.md)）。
 
 ### 5.6c 场景常驻粒子 / 挂件动效 / 涂装相位数据（2026-11-30）
 
@@ -889,21 +904,22 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
   `spin3d`/`spinVariation3d` 取 z 分量、`randomSpinDirection` 逐粒子随机符号。
 - 风力：`wind`/`winds` = 最多 4 条 `{direction, power, scale=100, window, step=1/60}`。
   `ApplyWind` 每步 `v += dir × dt × power(1) × dt × 100`（dt 双重），固定 60Hz 下
-  位移 `dir×(100/60)×windAge²/2`；多条风叠加。只支持 `turbulenceLine=0`、
-  `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风（湍流/噪声风仍 fail-closed）。
+  位移 `dir×(100/60)×windAge²/2`；多条风叠加。基础风场只支持 `turbulenceLine=0`、
+  `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风；常量 `turbulenceLine` 与
+  `windTurbulenceFrequency` 已在开战/射击粒子中经 `frequencyWinds`（59×59 噪声表）接入，
+  曲线型湍流仍 fail-closed（见 [地图动作、事件和动态雾](#地图动作事件和动态雾) 与
+  [回放坦克射击和炮管后坐](#回放坦克射击和炮管后坐)）。
 - **与客户端的已知差异**（交付记录）：客户端用实时帧步与全局 RNG；运行时改为按粒子索引
   的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动按 1s 发射
   窗口的稳定哈希确定性折算（每窗口 `round(number + variation×hash(window))`，稳态池跨
   `ceil(life+lifeVariation)` 个窗口，variation=0 保持原解析池 `ceil(number×maxLife)`），
   不再整体忽略；Y 轴尺寸在缺省 `sizeOverLifeY`（导出器保证此时 X/Y 曲线相同）下跟随 X
   曲线并带独立 `sizeVariation` 采样，不再重复乘基础宽度；
-  `isLong`/`scaleVelocityFactor` 的拉伸四边形按摄像机朝向 billboard 渲染；
-  `softParticles` 的深度柔化未实现（alpha 混合边界可能比客户端硬）。
+  有明确速度拉伸参数时，有限发射层按客户端速度与相机方向生成四边形。软粒子在主相机场景中使用作者深度坡度。
 - **时钟接线**：回放/查看器用回放时钟写 `uTime`；地图预览没有回放时钟，`renderLoop.ts`
   的 mapMode 分支把**全部时间驱动材质**（水面、天空、地表流动、火焰与烟雾）统一按累积
-  挂钟推进，预览动画与回放一致；渲染内核不再做空闲跳帧（始终逐帧渲染、FPS 读数连续），水面滚动
-  与火焰烟雾不会冻结；地图预览页同时不再要求登录。
-- 当前 Normandy 命中 **28 层 `ambientParticles` + 10 个固定 `ambientSprites`**：三座
+  挂钟推进，有动画的地图预览持续渲染，空闲的暂停回放按需重画。地图预览保留匿名访问。
+- Normandy 的进场层为 **28 层 `ambientParticles` + 10 个固定 `ambientSprites`**：三座
   FireHouse 的 `smoke1`、烟囱 `smoke`（colorOverLife 渐变 + 30FPS 帧动画）、掩体的
   长寿命 smoke / fire / glow、燃烧坦克的 fire / smoke / sparks（双风场 +
   velocityOverLife）。导出写 `scenes[0].extras.ambientParticles`，固定火焰继续写
@@ -1031,6 +1047,18 @@ Steam 11.22.0 `0xb0ebc0` 读父发射器变换，`0xb10320` 按 `stripeVertexSpa
 #### 涂装相位（phase.json）
 
 `glb/<tank_id>/phase.json`（`tools/export_tank_camo_phase.py`）：`{schema:1, batches:{<部件节点名>:[a,b,c,d]}}`——把导出批次顶点 Y 还原到客户端波函数读取的变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True` 重导并与包内 `model.glb` **逐字节比对**，一致才写；批次节点在 GLB 内均名 `0000`，故按父部件节点名索引（同部件共享烘焙矩阵、逐车唯一）。线上 `11.22.0` 覆盖 740/742（`19217`/`20497` 保持无文件，前端 fail-closed 禁用脉冲），`11.21.0_1` 全覆盖 739/739（其中 19537 复用 11.22.0 验证过的同字节模型行）。
+
+#### 涂装原生动画流与定时可见性
+
+`tools/export_attachment_flow.py`、`tools/export_attachment_particles.py` 与 `tools/attachment_preview_actions.py` 补齐涂装/挂件状态预览的客户端原生流图与状态切换语义：Steam 11.22.0.1379 动作跳表（`0xb7b604`）将类型 8 与 9 同派发至 `0xb7bcbe`→`0xdc8cb0`（`StateSwitcherComponent`）；原生动画流（`0xb0e309`）按 albedo 帧计数推进独立 flowmap/遮罩矩形表并烘焙为 `ambientMeshParticles[].nativeAtlas`（9 通道逐帧键、`step=1/60`、`flowOffset`）；定时 `StateSwitcher` 切换输出 `wotbAttachmentVisibility` 轨道，固定精灵支持循环窗口、多轴拆分、长曲线与 flow/noise/mask，诊断 `model.json` 的 `sourceEntity` 改记序号以消除跨进程字节漂移。完整导出与发布统计见 [tank-camouflage-client-re.md#涂装预设的状态动画](tank-camouflage-client-re.md#涂装预设的状态动画) 与 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)。
+
+#### 回放坦克射击和炮管后坐
+
+- `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `gunRecoil.<gun_NN>` 提供 `enabled`、`distance`（米）、`durationBackward` 与 `durationForward`（秒）。客户端 `GunRecoilSystem::OnShoot` 清零计时器（Steam 11.22.0 `wotblitz.exe` RVA `0x421cee`），`0x422d3f–0x422de9` 对相同炮管的两阶段相位取正弦。每发按照回放 `t_fire` 和场上实体号重启。原样保存作者显式写入的零距离。
+- 逐车 XML 和共享炮定义按内联优先解析 `<effects>`。`XML/gun_effects.yaml` 的 `effect` 指向客户端 SC2。查表使用车辆 ID 与炮塔、炮模块的局部 ID，`_mb` 独立方案保留，`customDefaultEffect` 保留资源链接。模型里 `HP_gunFire_NN` 的渲染包围盒中心用于同名 `gun_NN` 的炮口定位，和原生 `0x3444d8–0x3445a0` 查找、变换及中心计算相同。
+- `tools/export_replay_gun_effects.py` 写 `data/replay_gun_effects/`，`scripts/export_asset_pack.py` 登记到 `gun-effects/`。`index.json` schema 1 的 `vehicles` 表存 `guns[炮塔局部ID:炮局部ID]`、`recoil[gun_NN]` 三元组和 `muzzles[gun_NN]` 坐标。`effects` 表按客户端标签引用独立 GLB。GLB 场景 extras 中的 `ambientParticles` 复用场景粒子契约，`gunEffectEnd` 控制有效期，`gunEffectComplete` 决定通用炮口效果是否回退。透明烟层复用场景粒子软深度。短特效以 DAVA 高性能档的时间倍率 1，有限粒子按已有 60 Hz 回放策略重建。
+- 后坐的运行时范围只取精确 `gun_NN`（火炮本体）；`gun_NN_mask` 是炮盾，只跟炮塔和俯仰，不随制退/复进平移；`gun_NN_nc`、`gun_NN_obves`、`gun_NN_mask_cap*` 等节点是两者的子级，按场景层级自然跟随。`ParticleRenderObject.cpp` 的 `isLong` 分支用`速度 × 相机方向`重建四边形基底，面向位掩码不参与选择，因此作者写 `particleOrientation: 0` 的长粒子仍是一张拉伸四边形（Oth50_STT 的 `MuzzleFlash`/`Glow`）。带拖曳的拉伸火星同时导出 `constantForces`（drag）和 `stretchVelocity`，着色器按积分后的速度决定拉伸方向。风力的常量 `turbulenceLine` 与 `windTurbulenceFrequency` 进入 `frequencyWinds`，运行时用同一 59×59 噪声表的三轴值做位移或速度方向扰动；曲线型湍流仍未支持。
+- **线上发布与收录口径**：索引收录 738 辆的 1,557 个炮塔／炮配置与 1,667 个炮口，709 辆的 1,345 条后坐记录，以及 19 个 GLB 的 105 条粒子层（`gun-effects/` 20 件共 49,438,509 字节）。此前先后以 `11.22.0-20261205-shot-effects1`（`standard2` + 20 件 `gun-effects/`）与 `11.22.0-20261206-map-shot-effects1`（叠加 24 个 `map/*/scenery.glb` 708,799,260 字节，18,500 件 / 15,705,414,943 字节，digest `sha256:0415cc40…`）发布，并已于 2026-12-07 随三个 `11.22.0{,_1,_2}-20261207-native-flow1` release 覆盖全部 11.22 通道（full verify 与公网回读 PASS，详表见 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)）。完整本地候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r3`（16,992 件）中的旧基座索引与模型差异未覆盖线上；相关路径、残余缺口和验收用例见 [差异报告](replay-effects-diff-11.22.0.md)。
 
 ### 5.7 客户端小地图（`map/<key>/mini.webp`）——**已退出地面链路**（2026-10-16 裁定：以 ±300 为准）
 

@@ -17,7 +17,7 @@ from typing import Iterator
 
 import numpy as np
 
-from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite
+from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite, _soft_depth_slope
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
     state_keep_children,
@@ -133,20 +133,11 @@ def _color(value):
         curves = []
         for raw in value[1:4]:
             curve = _curve([2, raw], None)
-            if curve is None or len(curve) > 8:
+            if curve is None or len(curve) > 24:
                 return None, None
             curves.append(curve)
         return [1.0, 1.0, 1.0], curves
     return None, None
-
-
-def _soft_depth_slope(layer: dict) -> float | None:
-    if layer.get("softParticles") is not True:
-        return None
-    slope = layer.get("depthDifferenceSlope", 2.0)
-    if not (type(slope) in (int, float) and np.isfinite(slope) and slope > 0):
-        raise ValueError("Invalid soft-particle depthDifferenceSlope")
-    return float(slope)
 
 
 def _fuse_blend_edges(layer: dict) -> list[float] | None:
@@ -168,10 +159,10 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
     if emitter.get("type") != 0 or emitter.get("generateOnSurface") or emitter.get("shortEffect"):
         return None
     if any(layer.get(key) for key in (
-        "forces", "simplifiedForces", "isLooped",
-        "enableFlow", "enableMask", "enableNoise", "enableAlphaRemap",
+        "forces", "simplifiedForces",
+        "enableAlphaRemap",
         "enableVertexAnimation", "isDisabled",
-        "waterDeformation", "enableUvScale", "enableUvScroll",
+        "waterDeformation",
         "foregroundEffect", "useThreePointGradient",
     )):
         return None
@@ -189,7 +180,7 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
                 and isinstance(power, (int, float)) and np.isfinite(power) and power > 0):
             return None
         fresnel = [float(bias), float(power)]
-    axes = {1: "camera", 2: "x", 4: "y", 8: "z"}.get(layer.get("particleOrientation"))
+    axes = {0: "camera", 1: "camera", 2: "x", 4: "y", 8: "z"}.get(layer.get("particleOrientation"))
     size = layer.get("size3d")
     life = layer.get("life")
     start = layer.get("startTime", 0.0)
@@ -213,6 +204,52 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
             and np.isfinite(start) and start >= 0 and np.isfinite(end) and end > start
             and blend in ATTACHMENT_BLENDING and alpha is not None and color is not None):
         return None
+    if layer.get("enableFlow") is True:
+        if (not isinstance(layer.get("flowmapPath"), str)
+                or not isinstance(layer.get("flowSpeed"), (int, float))
+                or not np.isfinite(layer.get("flowSpeed"))
+                or not isinstance(layer.get("flowOffset"), (int, float))
+                or not np.isfinite(layer.get("flowOffset"))
+                or any(layer.get(k) for k in (
+                    "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation",
+                    "flowSpeedOverLife", "flowOffsetOverLife"))):
+            return None
+    if any(layer.get(k) for k in ("enableUvScale", "enableUvScroll")):
+        if not layer.get("enableFlow"):
+            return None
+        for key in ("uvScale", "uvScrollSpeed"):
+            value = layer.get(key)
+            if value is not None and not (
+                    isinstance(value, list) and len(value) == 2
+                    and all(isinstance(v, (int, float)) and np.isfinite(v) for v in value)):
+                return None
+    if layer.get("enableMask") is True:
+        if (not isinstance(layer.get("maskSpritePath"), str)
+                or any(layer.get(k) for k in (
+                    "enableMaskUvScale", "enableMaskUvScroll",
+                    "maskUvScaleVariation", "maskUvScrollSpeedVariation",
+                    "maskUvScaleOverLife", "maskUvScrollSpeedOverLife"))):
+            return None
+    if layer.get("enableNoise") is True:
+        if (not isinstance(layer.get("noisePath"), str)
+                or not isinstance(layer.get("noiseScale"), (int, float))
+                or not np.isfinite(layer.get("noiseScale"))
+                or any(layer.get(k) is not None and not isinstance(layer.get(k), (int, float))
+                       for k in ("noiseScaleVariation", "noiseUScrollSpeedVariation",
+                                 "noiseVScrollSpeedVariation"))
+                or any(layer.get(k) for k in (
+                    "noiseScaleOverLife", "noiseUScrollSpeedOverLife",
+                    "noiseVScrollSpeedOverLife"))):
+            return None
+    effect_duration = float(duration)
+    if layer.get("isLooped") is True:
+        loop_end = layer.get("loopEndTime")
+        if (not isinstance(loop_end, (int, float)) or not np.isfinite(loop_end) or loop_end <= start
+                or any(layer.get(k) for k in
+                       ("deltaTime", "deltaVariation", "loopVariation"))):
+            return None
+        end = loop_end
+        effect_duration = float(loop_end)
     pivot = layer.get("pivotPoint3d") or (0.0, 0.0, 0.0)
     if not (len(pivot) == 3 and all(np.isfinite(v) for v in pivot)):
         return None
@@ -225,7 +262,7 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
         "position": [float(v) for v in position],
         "size": [float(size[0]) * scale, float(size[1]) * scale],
         "axes": axes, "blend": ATTACHMENT_BLENDING[blend],
-        "duration": float(duration), "life": float(life),
+        "duration": effect_duration, "life": float(life),
         "start": float(start), "end": float(end), "fps": float(fps),
         "loopFrames": layer.get("loopSpriteAnimation") is not False,
         "blendFrames": layer.get("enableFrameBlend") is True,
@@ -335,7 +372,7 @@ def _sprite_alpha_ramp(value):
 def _sprite_size_curve(value):
     if not (isinstance(value, list) and len(value) == 4 and value[0] == 2):
         return None
-    ramps = [_native_curve(axis) for axis in value[1:3]]
+    ramps = [_native_curve(axis, max_keys=64) for axis in value[1:3]]
     return [ramp[0] for ramp in ramps] if all(ramp is not None for ramp in ramps) else None
 
 
@@ -370,7 +407,7 @@ def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, o
     if alpha is None:
         ramp, steps = [[0., tint[3][0][0][1], 0., 0.]], 0
     elif (isinstance(alpha, list) and len(alpha) == 2 and alpha[0] == 2
-          and (curve := _native_curve(alpha[1], allow_steps=True)) is not None):
+          and (curve := _native_curve(alpha[1], allow_steps=True, max_keys=64)) is not None):
         ramp, steps = curve
     else:
         return None
@@ -400,7 +437,7 @@ def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, o
             "rate": rate, "life": life, "start": start, "end": end, "duration": duration, "offset": offset}
 
 
-def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration, offset):
+def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration, offset, *, allow_overlap=False):
     """Stationary, Z-facing meshes with a single particle or nonoverlapping births."""
     if (emitter.get("type") != 0 or emitter.get("shortEffect") or emitter.get("generateOnSurface")
             or layer.get("particleOrientation") != 8 or layer.get("cullMode") != 2
@@ -420,14 +457,14 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
             and 0 <= start < end and life > 0):
         return None
     if layer.get("isLooped"):
-        if start != 0 or any(layer.get(k) for k in ("deltaTime", "deltaVariation", "loopVariation")):
+        if any(layer.get(k) for k in ("deltaTime", "deltaVariation", "loopVariation")):
             return None
         end = layer.get("loopEndTime")
         if not isinstance(end, (int, float)) or not np.isfinite(end) or end <= start:
             return None
     rate = 1.0 if single else layer.get("number")
     if not (isinstance(rate, (int, float)) and np.isfinite(rate) and rate > 0
-            and (single or (not layer.get("numberVariation") and rate * life <= 1))):
+            and (single or (not layer.get("numberVariation") and (allow_overlap or rate * life <= 1)))):
         return None
     packed = layer.get("colorOverLife", layer.get("colorRandom"))
     color, channels = _color(packed)
@@ -439,19 +476,27 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
     if alpha is None:
         alpha = (packed & 255) / 255 if isinstance(packed, int) else 1.0
         if channels:
-            native = _native_curve(packed[4])
+            native = _native_curve(packed[4], max_keys=64)
             if not native or len(native[0]) != 1:
                 return None
             alpha = native[0][0][1]
     if isinstance(alpha, (int, float)) and np.isfinite(alpha):
         ramp, steps = [[0., alpha, 0., 0.]], 0
     elif (isinstance(alpha, list) and len(alpha) == 2 and alpha[0] == 2
-          and (curve := _native_curve(alpha[1], allow_steps=True)) is not None):
+          and (curve := _native_curve(alpha[1], allow_steps=True, max_keys=64)) is not None):
         ramp, steps = curve
     else:
         return None
     size = layer.get("size3d", [1, 1, 1])
-    multiplier = layer.get("sizeOverLife3ds", [1, 1, 1])
+    raw_multiplier = layer.get("sizeOverLife3ds", [1, 1, 1])
+    size_curve = None
+    multiplier = raw_multiplier
+    if isinstance(raw_multiplier, list) and len(raw_multiplier) == 4 and raw_multiplier[0] == 2:
+        try:
+            size_curve = _mesh_motion_curve(raw_multiplier, 3, [1, 1, 1])
+        except (TypeError, ValueError):
+            return None
+        multiplier = [1, 1, 1]
     if (not all(isinstance(v, list) and len(v) == 3 and all(
             isinstance(x, (int, float)) and np.isfinite(x) and x > 0 for x in v)
                 for v in (size, multiplier))
@@ -470,13 +515,27 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
         return None
     particle = np.eye(4)
     # GetBasis with the mesh flag enabled uses (X,Y,Z) for Z orientation.
-    particle[:3, :3] = transform[:3, :3] / scale @ np.diag(np.asarray(size) * multiplier)
+    basis = transform[:3, :3] / scale
+    particle[:3, :3] = basis @ np.diag(np.asarray(size) * multiplier)
     particle[:3, 3] = position
-    return {"matrix": particle.T.ravel().tolist(), "sortOrigin": position.tolist(), "blend": "additive",
-            "color": color, "alphaRamp": ramp, "alphaSteps": steps, "single": single,
-            "rate": rate, "life": life, "start": start, "end": end, "duration": duration, "offset": offset,
-            "fps": fps, "loopFrames": layer.get("loopSpriteAnimation") is not False,
-            "blendFrames": layer.get("enableFrameBlend") is True}
+    row = {"matrix": particle.T.ravel().tolist(), "sortOrigin": position.tolist(), "blend": "additive",
+           "color": color, "alphaRamp": ramp, "alphaSteps": steps, "single": single,
+           "rate": rate, "life": life, "start": start, "end": end, "duration": duration, "offset": offset,
+           "fps": fps, "loopFrames": layer.get("loopSpriteAnimation") is not False,
+           "blendFrames": layer.get("enableFrameBlend") is True}
+    if size_curve is not None:
+        step = 1 / 60
+        keys = []
+        for index in range(math.ceil(life / step) + 1):
+            phase = min(index * step / life, 1.0)
+            keys.append([0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                         *[round(float(v), 7) for v in np.asarray(size) * size_curve(phase)]])
+        # The motion scale carries the authored size; the static matrix keeps
+        # only the scene basis so the two scales are not applied twice.
+        particle[:3, :3] = basis
+        row["matrix"] = particle.T.ravel().tolist()
+        row["motion"] = {"step": step, "keys": keys, "facing": basis.T.ravel().tolist()}
+    return row
 
 
 def _flow_mesh_entry(layer, emitter, transform, position, scale, duration, offset):
@@ -532,7 +591,7 @@ def _mesh_particle_geometry(geometry, glb, source_id):
     return glb.mesh(vertices[:, :3], vertices[:, 3:6], [uv], indices, None, extra_attrs=extra_attrs)
 
 
-def _mesh_motion_curve(value, n, default):
+def _mesh_motion_curve(value, n, default, *, max_keys=8):
     """Read constant or authored Hermite/step properties without flattening the ramp."""
     if value is None:
         value = default
@@ -544,7 +603,7 @@ def _mesh_motion_curve(value, n, default):
         return lambda _: constants
     if not (isinstance(value, list) and len(value) == n + 1 and value[0] == 2):
         raise ValueError("Unsupported mesh motion property")
-    axes = [_native_curve(keys, allow_steps=True) for keys in value[1:]]
+    axes = [_native_curve(keys, allow_steps=True, max_keys=max_keys) for keys in value[1:]]
     if any(axis is None for axis in axes):
         raise ValueError("Unsupported mesh motion curve")
 
@@ -673,7 +732,7 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
         if any(len(axis) != 1 for axis in channels):
             return None
         color = [axis[0][1] for axis in channels]
-        alpha_curve = _native_curve(rgba[4])
+        alpha_curve = _native_curve(rgba[4], max_keys=64)
         if alpha_curve is None or len(alpha_curve[0]) != 1:
             return None
         alpha = alpha_curve[0][0][1]
@@ -822,8 +881,12 @@ def _constant_particle_forces(layer, life):
         if force.get("forceIsActive") is False:
             continue
         kind, power = force.get("forceType"), force.get("dragForceLine")
+        if kind not in ("drag", "grav"):
+            # Wind forces are handled by the separate wind stack. An unsupported
+            # wind must not hide a supported drag/gravity entry in the same layer.
+            continue
         start, end = force.get("startTime"), force.get("endTime")
-        if (kind not in ("drag", "grav") or force.get("isGlobal") or not force.get("worldAlign")
+        if (force.get("isGlobal") or not force.get("worldAlign")
                 or not force.get("dragForceInfinityRange") or force.get("killParticles")
                 or not isinstance(power, list) or len(power) != 3
                 or not all(isinstance(v, (int, float)) and np.isfinite(v) for v in (*power, start, end))
@@ -1156,7 +1219,7 @@ def _moving_mesh_entries(layer, emitter, transform, position, scale, duration, o
         if any(len(axis) != 1 for axis in channels):
             return None
         color = [axis[0][1] for axis in channels]
-        native_alpha = _native_curve(rgba[4])
+        native_alpha = _native_curve(rgba[4], max_keys=64)
         if native_alpha is None or len(native_alpha[0]) != 1:
             return None
         alpha = native_alpha[0][0][1]
@@ -1164,7 +1227,7 @@ def _moving_mesh_entries(layer, emitter, transform, position, scale, duration, o
     if isinstance(raw_alpha, (int, float)):
         ramp, steps = [[0, raw_alpha, 0, 0]], 0
     elif isinstance(raw_alpha, list) and len(raw_alpha) == 2 and raw_alpha[0] == 2:
-        curve = _native_curve(raw_alpha[1], allow_steps=True)
+        curve = _native_curve(raw_alpha[1], allow_steps=True, max_keys=64)
         if curve is None:
             return None
         ramp, steps = curve
@@ -1387,9 +1450,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
             if not emitter:
                 stats["skipped_emitter"] += 1
                 continue
-            if instance.get("emitter.rotation") not in (None, [0.0, 0.0, 0.0, 1.0]):
-                stats["skipped_emitter_rotation"] += 1
-                continue
+            rotation = instance.get("emitter.rotation")
+            if rotation not in (None, [0.0, 0.0, 0.0, 1.0]):
+                rotated = compose_static(None, {"tc.localRotation": rotation})
+                if rotated is None:
+                    stats["skipped_emitter_rotation"] += 1
+                    continue
+                m = m @ rotated
             local = instance.get("emitter.position")
             if not (isinstance(local, (list, tuple)) and len(local) == 3
                     and all(np.isfinite(v) for v in local)):
@@ -1432,6 +1499,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 row["repeatCount"] = repeats
                             target = glb.nodes[joint].setdefault("extras", {}) if joint is not None else extras
                             if target is None:
+                                if track_pose and anchor is not None:
+                                    row["poseAnchor"] = anchor
                                 stripe_entries.append(row)
                             else:
                                 target.setdefault("attachmentStripes", []).append(row)
@@ -1489,6 +1558,55 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     continue
                 render_layer = _relaxed_layer(layer) if relaxed else layer
                 render_emitter = _relaxed_emitter(emitter) if relaxed else emitter
+                if (mesh_entries is not None and layer.get("enableFlowAnimation") and joint is None
+                        and (anchor is None or track_pose) and effect.get("pe.inheritScale") is False):
+                    from export_attachment_flow import native_flow_rows
+
+                    native_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
+                    seed = (source.name, entity.get("name", ""), layer.get("name", ""), tuple(local))
+                    try:
+                        native_rows = native_flow_rows(layer, emitter, glb, game_data, m, native_origin,
+                                                       duration, offset, repr(seed), frames)
+                    except (OSError, TypeError, ValueError, KeyError, UnicodeError):
+                        native_rows = None
+                    if native_rows:
+                        if layer.get("layerType") == "mesh":
+                            if geometry is None and geometry_path.is_file():
+                                geometry = Geometry(geometry_path)
+                            source_id = layer.get("meshGeometryId")
+                            if geometry is not None and source_id not in mesh_cache:
+                                mesh_cache[source_id] = _mesh_particle_geometry(geometry, glb, source_id)
+                            mesh = mesh_cache.get(source_id)
+                        else:
+                            if "nativeFlowQuad" not in mesh_cache:
+                                quad = np.array([[.5, .5, 0], [-.5, .5, 0], [.5, -.5, 0], [-.5, -.5, 0]])
+                                uv = np.array([[0, 0], [1, 0], [0, 1], [1, 1]])
+                                mesh_cache["nativeFlowQuad"] = glb.mesh(quad, None, [uv], [0, 2, 1, 1, 2, 3], None,
+                                                                        share_key=("nativeFlowQuad",))
+                            mesh = mesh_cache["nativeFlowQuad"]
+                        if mesh is not None and layer.get("spriteSampler") in (0x201150, 0x201155):
+                            sampler = layer["spriteSampler"]
+                            texture = glb.image(("nativeFlowAlbedo", path, sampler), image, "image/png")
+                            _native_mesh_sampler(glb, texture, sampler)
+                            for row in native_rows:
+                                row.update(mesh=mesh, texture=texture, rect=frames[0][:4],
+                                           name=str(entity.get("name", "")), playOnce=bool(preview and preview.once))
+                                if repeats is not None:
+                                    row["repeatCount"] = repeats
+                                if start_from:
+                                    row["prewarm"] = start_from
+                                if lod is not None:
+                                    row["lod"] = {"distances": lod, "active": active}
+                                if track_pose and anchor is not None:
+                                    row["poseAnchor"] = anchor
+                            if extras is None:
+                                mesh_entries.extend(native_rows)
+                            else:
+                                extras.setdefault("ambientMeshParticles", []).extend(native_rows)
+                            if layer.get("enableFog"):
+                                stats["unsupported_mesh_fog"] += 1
+                            stats["rendered_native_flow"] += 1
+                            continue
                 if mesh_entries is not None and layer.get("layerType") == "mesh":
                     entry = _mesh_particle_entry(layer, emitter, m, position, scale, duration, offset)
                     if entry is None:
@@ -1512,8 +1630,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         mesh_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
                         mesh_rows = _moving_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)
                     if (mesh_rows is None or (joint is not None and not has_legacy_flow and styled is None)
-                            or (anchor is not None and joint is None)
-                            or (any(local) and not mesh_rows[0].get("motion"))
+                            or (anchor is not None and joint is None and not track_pose)
                             or effect.get("pe.inheritScale") is not False):
                         stats["unsupported_mesh"] += 1
                         continue
@@ -1579,6 +1696,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     elif extras is not None:
                         extras.setdefault("ambientMeshParticles", []).extend(mesh_rows)
                     else:
+                        if track_pose and anchor is not None:
+                            for entry in mesh_rows:
+                                entry["poseAnchor"] = anchor
                         mesh_entries.extend(mesh_rows)
                     if layer.get("enableFog"):
                         stats["unsupported_mesh_fog"] += 1
@@ -1599,6 +1719,54 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         if all(entry is not None for entry in fixed):
                             stats["approximate_fixed_sprite_layer"] += 1
                     if any(entry is None for entry in fixed):
+                        stats["unsupported"] += 1
+                        continue
+                    try:
+                        if layer.get("enableFlow") is True:
+                            flow_path = layer["flowmapPath"]
+                            image_data, rects = _atlas(game_data, flow_path)
+                            texture_id = glb.image(("attachmentParticleFlow", flow_path,
+                                                    layer.get("flowmapSampler")), image_data, "image/png")
+                            _native_mesh_sampler(glb, texture_id, layer.get("flowmapSampler"))
+                            flow = {"texture": texture_id, "rect": rects[0][:4],
+                                    "speed": float(layer["flowSpeed"]),
+                                    "strength": float(layer["flowOffset"]),
+                                    "uvScale": ([float(v) for v in layer.get("uvScale", [1.0, 1.0])]
+                                                if layer.get("enableUvScale") else [1.0, 1.0]),
+                                    "uvSpeed": ([float(v) for v in layer.get("uvScrollSpeed", [0.0, 0.0])]
+                                                if layer.get("enableUvScroll") else [0.0, 0.0])}
+                            for entry in fixed:
+                                entry["flow"] = flow
+                        if layer.get("enableNoise") is True:
+                            noise_path = layer["noisePath"]
+                            image_data, rects = _atlas(game_data, noise_path)
+                            texture_id = glb.image(("attachmentParticleNoise", noise_path,
+                                                    layer.get("noiseSampler")), image_data, "image/png")
+                            _native_mesh_sampler(glb, texture_id, layer.get("noiseSampler"))
+                            noise_rng = random.Random(repr((source.name, entity.get("name", ""),
+                                                      layer.get("name", ""), "noise")))
+                            if layer.get("enableNoiseScroll"):
+                                speed = [float(layer.get(k, 0))
+                                         + float(layer.get(k + "Variation", 0) or 0) * noise_rng.random()
+                                         for k in ("noiseUScrollSpeed", "noiseVScrollSpeed")]
+                            else:
+                                speed = [0.0, 0.0]
+                            strength = (float(layer["noiseScale"])
+                                        + float(layer.get("noiseScaleVariation", 0) or 0) * noise_rng.random())
+                            noise = {"texture": texture_id, "rect": rects[0][:4],
+                                     "speed": speed, "strength": strength}
+                            for entry in fixed:
+                                entry["noise"] = noise
+                        if layer.get("enableMask") is True:
+                            mask_path = layer["maskSpritePath"]
+                            image_data, rects = _atlas(game_data, mask_path)
+                            texture_id = glb.image(("attachmentParticleMask", mask_path,
+                                                    layer.get("maskSampler")), image_data, "image/png")
+                            _native_mesh_sampler(glb, texture_id, layer.get("maskSampler"))
+                            mask = {"texture": texture_id, "rect": rects[0][:4]}
+                            for entry in fixed:
+                                entry["mask"] = mask
+                    except (OSError, ValueError, TypeError, UnicodeError):
                         stats["unsupported"] += 1
                         continue
                     sprite_seed += 1
@@ -1654,9 +1822,6 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         used_relaxed = True
                         stats["approximate_sprite_layer"] += 1
                 elif entry is not None:
-                    orient = layer.get("particleOrientation")
-                    if isinstance(orient, int) and orient > 1:
-                        entry["orientation"] = orient
                     if force_data := rate_layer.get("_constantForces"):
                         entry["constantForces"] = force_data
                     if "_simpleForce" in rate_layer:
@@ -1711,18 +1876,34 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["poseAnchor"] = anchor
                 if lod is not None:
                     entry["lod"] = {"distances": lod, "active": active}
+                outputs = [entry]
+                orientation = layer.get("particleOrientation")
+                if isinstance(orientation, int):
+                    bits = [bit for bit in (1, 2, 4, 8) if orientation & bit]
+                    if len(bits) == 1 and bits[0] > 1:
+                        entry["orientation"] = bits[0]
+                    elif len(bits) > 1:
+                        outputs = []
+                        for bit in bits:
+                            clone = {**entry}
+                            if bit == 1:
+                                clone.pop("orientation", None)
+                            else:
+                                clone["orientation"] = bit
+                            outputs.append(clone)
                 if joint is None:
                     if extras is None:
-                        entries.append(entry)
+                        entries.extend(outputs)
                     else:
-                        extras.setdefault("ambientParticles", []).append(entry)
+                        extras.setdefault("ambientParticles", []).extend(outputs)
                 else:
-                    entry["ignoreWorldScale"] = True
-                    if any(local):
-                        # The rate shader uses the bone basis alone. Its geometry already
-                        # rotates velocity and offsets by the effect-local basis.
-                        orient = m[:3, :3] / np.linalg.norm(m[:3, :3], axis=0)
-                        entry["emitterOffset"] = (orient @ spawn_offset).tolist()
-                    glb.nodes[joint].setdefault("extras", {}).setdefault("ambientParticles", []).append(entry)
-                stats["rendered"] += 1
+                    for output in outputs:
+                        output["ignoreWorldScale"] = True
+                        if any(local):
+                            # The rate shader uses the bone basis alone. Its geometry already
+                            # rotates velocity and offsets by the effect-local basis.
+                            orient = m[:3, :3] / np.linalg.norm(m[:3, :3], axis=0)
+                            output["emitterOffset"] = (orient @ spawn_offset).tolist()
+                        glb.nodes[joint].setdefault("extras", {}).setdefault("ambientParticles", []).append(output)
+                stats["rendered"] += len(outputs)
     return entries, sprites, dict(stats)

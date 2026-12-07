@@ -89,18 +89,18 @@
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-04 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-07 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 覆盖摘要 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261204-standard2` | 742 / 18,480 | 742 辆断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`appearance2` 起，`19217`/`20497` 保持 404 fail-closed）；涂装/挂件目录名按动态本地化载荷回填（`standard2`） |
-| `11.22.0_1` | `11.22.0_1-20261204-cosmetic1` | 742 / 18,444 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；`cosmetic1` 重导涂装 runtime（7,939 件 / 9.22 GB，442 预设收敛为 421 GLB、101 动态预设 / 395 状态、0 孤儿动画通道；前代 `standard1` 18,487 件保留回滚） |
-| `11.22.0_2` | `11.22.0_2-20261204-standard1` | 742 / 18,487 | SmartDLC 7425021/7425023；独立重导后查看器静态资产与 `_1` `standard1` 逐字节一致，delta 仅 `data/data_version.json` 换版 |
+| `11.22.0`（默认） | `11.22.0-20261207-native-flow1` | 742 / 18,458 | 742 断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`19217`/`20497` 保持 404 fail-closed）；基础客户端 native-flow 涂装重导（7,933 件 runtime / 441 静态预览，9.22 GB）+ 射击域 `gun-effects/`（20 件）+ 24 个地图动效场景 GLB；删除 42 个旧拍卖批次重复涂装文件；digest `sha256:4d80bebb…` / delta 667 |
+| `11.22.0_1` | `11.22.0_1-20261207-native-flow1` | 742 / 18,466 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；native-flow 涂装 r3（7,938 件 runtime，421 GLB 含 64 状态网格粒子/原生流图、flow/噪声精灵与定时可见性）+ `gun-effects/`（20 件）+ 24 个新场景 GLB；删除 42 个旧重复涂装文件；digest `sha256:3b9f780e…` / delta 189 |
+| `11.22.0_2` | `11.22.0_2-20261207-native-flow1` | 742 / 18,465 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3（7,938 件 runtime）+ `gun-effects/`（20 件）+ 24 个新场景 GLB，删除 42 个旧重复涂装文件；digest `sha256:ce456605…` / delta 713 |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18,395 | 739 辆断带 + 7 组 UI（1,685 件）+ 739/739 [涂装相位](game-data-sources.md#涂装相位phasejson)全覆盖（`appearance3` 起，9 辆跨版车按 11.21.0_1 模型生成、19537 复用 11.22.0 验证行）；目录名同批回填（`standard2`） |
 | `11.21.0` | `11.21.0-20261204-standard1` | 738 / 8,571 | Steam depot `444202 / 7369903689024228557` 核验 737 辆断带与 7 组 UI（缺 `It115_Rinoceronte.sc2.dvpl`，SHA-1 `57ecd53c56640edf2d61d710b1e5f62e550b4a16`）；无外观目录 |
 | `11.4.0.138-r5`（超测） | `t11r3-20261125-ui3` | 747 / 6,244 | 11.21 基线 + 9 辆 XI，34 张目录 UI，显式选择（旧路径 `/v/11.4.0.130/`、`/v/11.4.0.138/` 指向同 ID） |
 
-- **2026-12-04 现役发布要点**：`standard2` 仅重写 `camouflage/`、`attachments/` 的 `index.json`/`inventory.json`（媒体/模型零变化，11.22.0→11.22.0_1 的 identity 幻影 61→0）；`11.22.0_1-20261204-cosmetic1` 补齐部件场景 `require_lod_component=False` + `skip_missing_base` 与蒙皮回缩（虎 II 猫 5137、E50 怪物眼 12305 恢复，Object 752/Concept 1B/Wz58T/ISU-152 死骨回缩，Blizzard BP 9841 弃无 albedo 批；挂件单 GLB `{scene}` 版待查看器支持合入后再发，线上维持 `{file}` 契约；[导出契约](tank-camouflage-client-re.md#涂装预设的状态动画)）。Caddy 对 `.json` 启用 `zstd gzip`（涂装+挂件目录索引 25.8 MB → ~1.5 MB），二进制不压缩，Range/ETag/CORS 经 `verify-origin.sh` 复核 PASS。
+- **2026-12-07 `native-flow1` 现役发布要点**：三个 11.22 dataset 同步合入涂装原生动画流/粒子（基础端 `camouflage-11220-native-flow-full-r1` 19,969 件 / runtime 7,933 件；`_1`/`_2` 复用 `camouflage-11220_1-native-flow-full-r3` 19,997 件 / 421 GLB / 398 预览状态中 64 个含网格粒子 234 行含 82 行原生流图、14 状态含 flow 精灵 72 行、14 状态含噪声精灵 503 行、`partial` 306，runtime 7,938 件）、射击域 `gun-effects/` 20 件（`index.json` + 19 个 GLB，49,438,509 字节；738 车 1,557 炮塔/炮配置、1,667 炮口、709 车 1,345 条后坐、105 条粒子层）与 24 个新地图场景 `map/*/scenery.glb`（708,799,260 字节，覆盖诺曼底/矿山/荒原/荷兰动作、残骸切换、动态雾、嵌套与网格流图粒子；前序 `11.22.0-20261205-shot-effects1` 与 `11.22.0-20261206-map-shot-effects1`（18,500 件 / 15,705,414,943 字节）均已并入本版，旧 release 保留回滚）。挂件单 GLB `{scene}` 版仍待查看器支持合入后再发，线上维持 `{file}` 契约。三包 full verify PASS，公网 Carro 45 t 涂装、camo index、gun index、旧 19537 同尺寸 `model.json` 与地图场景抽样回读一致，`deploy/assets/verify.sh` PASS。Caddy 对 `.json` 启用 `zstd gzip`（涂装+挂件目录索引 25.8 MB → ~1.5 MB），二进制不压缩，Range/ETag/CORS 经 `verify-origin.sh` 复核 PASS。[涂装导出契约](tank-camouflage-client-re.md#涂装预设的状态动画) · [射击与地图动效契约](game-data-sources.md#回放坦克射击和炮管后坐) · [差异报告](replay-effects-diff-11.22.0.md)
 - `map/` 公开注册表含 36 基础图与 7 个独立映射变体，`map2d/` 共 43 张底图及索引，详细格式见 [game-data-sources.md](game-data-sources.md#56-2d-战术底图wotbtools-前端资产的派生链)。
 
 包内路径结构（按 **11.22.0 正式包 742 辆**口径；仓库检出 `data/` 为 11.21.0 基线 738 辆）：
@@ -114,7 +114,7 @@
 | `tank_images/{id}.webp` + `crops.json` | 743 | #9（默认 `@2x` + 展示裁剪框；11.21 为 739） |
 | `game_data/{id}.json` | 742 | #4 / #5（11.21 为 738） |
 | `data/` | **8** | #1 `tanks.pb`、#2 `models.pb`、#3 `tank_cache.json`、#11 `data_version.json`、派生 `tank_names.json`、#7 `shellKinds.json`、`gunMaskSlices.json`、`tankMechanics.json` |
-| `map/{key}/…` | ~776 | #10：36 基础 + 7 变体（共享硬链接）；含 `scenery.glb`/`ground.webp`/`ground.layers.json`/`terrain.{json,u16.bin}`/`mini.webp`（无运行时消费方，见 [game-data-sources.md](game-data-sources.md) §5.7）/`destructibles.json`/分层 `ground/*.webp`；另含 `decals.json`+`decal_*.webp`（仅 plant）、`grass.{json,bin,glb}`（28 基础 + 7 变体，60k × 12 B/实例）及 33 图主 GLB 内 `MapBorder` |
+| `map/{key}/…` | ~776 | #10：36 基础 + 7 变体（共享硬链接）；含 `scenery.glb`（24 场景含骨骼动作/状态切换、荒原动态雾、嵌套与网格流图粒子，见 [game-data-sources.md](game-data-sources.md#地图动作事件和动态雾)）/`ground.webp`/`ground.layers.json`/`terrain.{json,u16.bin}`/`mini.webp`（无运行时消费方，见 [game-data-sources.md](game-data-sources.md) §5.7）/`destructibles.json`/分层 `ground/*.webp`；另含 `decals.json`+`decal_*.webp`（仅 plant）、`grass.{json,bin,glb}`（28 基础 + 7 变体，60k × 12 B/实例）及 33 图主 GLB 内 `MapBorder` |
 | `map/{key}/lighting.json`、`ibl.webp` | 43 + 43 | #10 配套：`export_map_lighting.py`（6 图含 `dynamicLights[]` 共 142 光源）+ `export_map_ibl.py`（~28 KB/图） |
 | `suspension/{id}.json` | 732 | §1b 悬挂数据（11.21 为 728） |
 | `tread/{id}.json` + `tread/textures/*` | 757 | §1b 履带印（743 + 13 + `textures.json`；11.21 为 752） |
@@ -123,7 +123,8 @@
 | `research/**` | 29 | 配置器非图标数据（`meta.json` + 9 `modules/*.json` + 10 全局文件 + 9 `tech_tree/*.json`）；图标留 WotbTools `common/research/icons/` |
 | `ui/**` | 1,689 | 7 组 UI 资产（11.21 为 1,685；超测 34；含 `battle-damage` 24 件，打包器缺组 fail-closed；[game-data-sources.md](game-data-sources.md) §2.9） |
 | `sound/wpn/**` | 77 | §1b 炮声资产（75 OGG ≈ 3.8 MB + `index.json` + `gun_class.json`；重打包自动暂存回放；[game-data-sources.md](game-data-sources.md) §2.8） |
-| `camouflage/**` | 7,939（`cosmetic1`） | 涂装 runtime 资产（`index.json`/`inventory.json`/`patterns.json`/图案/遮罩/多场景与静态 GLB；[tank-camouflage-client-re.md](tank-camouflage-client-re.md)） |
+| `gun-effects/**` | 20 | 3D 回放炮口射击粒子与逐炮后坐索引（`index.json` + 19 个 GLB，49.4 MB；738 车 / 1,557 配置 / 1,667 炮口 / 709 车 1,345 后坐 / 105 粒子层；[game-data-sources.md](game-data-sources.md#回放坦克射击和炮管后坐) · [差异报告](replay-effects-diff-11.22.0.md)） |
+| `camouflage/**` | 7,933（基础） / 7,938（`_1`/`_2`） | 涂装 runtime 资产（`native-flow1`：421/441 GLB 含原生动画流、网格/流图/噪声粒子与定时可见性、`index.json`/`inventory.json`/`patterns.json`/图案/遮罩；[tank-camouflage-client-re.md](tank-camouflage-client-re.md)） |
 | `attachments/**` | ~1,052–1,136 | 挂件资产（56 套挂件、`index.json`/`inventory.json`/`effects/**` 与状态 GLB；[game-data-sources.md](game-data-sources.md) §5.6c） |
 | `garage/**` | 17（5 车库） / 20（`_1` 6 车库） | 车库 GLB、光照、`environment.webp` 与预览（[tank-garage-client-re.md](tank-garage-client-re.md)） |
 | `index.json` / `manifest.json` | 1 / — | 打包器生成（`index.json` 记 map_id → `key`/`display`/`variantKey`/`variant`；`manifest.json` 记全量 sha256，不登记自身） |
@@ -132,7 +133,7 @@
 
 打包器 [scripts/export_asset_pack.py](../scripts/export_asset_pack.py) 同时完成改名与派生（`tank_data/`→`tank/`、`tank_names.json`、`terrain.json` sidecar、`data/shellKinds.json`、`tank_images/crops.json` 等，缺源或数量失配即 fail-closed）。
 
-**地图派生顺序与发布流程**：重打包后必须按固定顺序执行「俯视合成（`ground=true` 世代护栏）→ 变体目录物化 → 2D 底图导出 → `--refresh-manifest`」，并以不可变 release + 断链覆盖发布到 Alibaba origin（含 `overhead/*.rgba` 禁传与 Caddy 300 s 缓存提示；COS 仅用于旧版回滚）。完整命令与防线统一维护在 [asset-publishing.md](asset-publishing.md)（对象库操作见 [asset-store.md](asset-store.md)）。
+**地图派生顺序与发布流程**：重打包后必须按固定 5 步顺序执行「归档俯视缓存（`meta` 须含 `ground=true`，拒写旧代）→ 俯视合成（固定朝向 `YX`）→ 物化可破坏物变体 → 导出 2D 底图 → `--refresh-manifest`」，并以不可变 release + 断链覆盖发布到 Alibaba origin（含 `overhead/*.rgba` 禁传与 Caddy 300 s 缓存提示；COS 仅用于旧版回滚）。完整命令与防线统一维护在 [asset-publishing.md](asset-publishing.md)（对象库操作见 [asset-store.md](asset-store.md)）。
 
 **不进包的**：`data/cache/local_*`（见 §三）、`data/replay_samples/`。
 
@@ -183,7 +184,7 @@
        #9 封面图（客户端剥壳字节，738 / 742）            #10/#10a maps/terrain/destructibles
        #11 data_version · 解包底座
        limitsJson · shellsJson · tankNamesJson · 补充表（dev_name 738 + BK 自建名 2 条）
-       悬挂（728 / 732）· 履带印（738 / 743 + 13 贴图）· 机制（187）· 炮声（77）· UI 7 组 · 外观域
+       悬挂（728 / 732）· 履带印（738 / 743 + 13 贴图）· 机制（187）· 炮声（77）· 射击特效（20）· UI 7 组 · 外观域
 
   ⚪ 无缺口：BK 侧 122 处差异已全部定性（119 枪序＝口径、1 处 explosion_radius＝BK 错值
      已随换源修复、2 条名字＝补表兜底）；桥表可纯客户端重建（新车自动覆盖）
@@ -212,7 +213,7 @@
 | 提取目标 | 工具 | 产出落点 | 接线 |
 |---|---|---|---|
 | 2D 战术底图 canonical（43 张 1254²） | `tools/export_2d_basemaps.py`（冻结配方、`--verify` 三方与几何契约回读、`--self-test`、`test_2d_basemap_geometry.py`） | `release/2d-basemaps/` + 包 `map2d/` & `cover/` | ✅ |
-| 地图场景（GLB + 地面 + 分层 + 贴花/草层/边界/水体/粒子） | `tools/export_map_glb.py`（`--ground-only`/`--scenery-only`/`--jobs`）+ `export_map_{lighting,ibl,ambient_sprites}.py` | `data/cache/maps/<space>.*` | ✅ |
+| 地图场景（GLB + 地面 + 分层 + 贴花/草层/边界/水体/动效/雾/粒子） | `tools/export_map_glb.py`（`--ground-only`/`--scenery-only`/`--jobs`）+ `export_map_{lighting,ibl,ambient_sprites,motion,battle_motion,dynamic_fog,nested_particles,mesh_particles}.py` | `data/cache/maps/<space>.*` | ✅ |
 | 地图可破坏物清单 | `tools/export_map_destructibles.py`（按 map_id 选变体 lka） | `data/cache/maps/<key>/destructibles.json` | ✅ |
 | 坦克模型（`model`/`collision`/`track_damage`/`phase.json`） | `tools/export_tank_glb.py` + `export_tank_camo_phase.py`（静态变换烘焙 / StateSwitcher 见 [local-model-export.md](local-model-export.md) §3 铁律 14/15，`test_export_tank_static_transform.py`） | `data/cache/local_models/<id>/` → 同步进 `cache/models/` | ✅ |
 | 坦克封面图 / 内容裁剪框 | `tools/export_tank_icons.py`（默认 `@2x`，`--use-1x` 回退，`--emit-crops`） | `data/cache/local_tank_icons/` → 同步进 `cache/tank_images/` + `tank_icon_crops.json` | ✅ |
@@ -223,8 +224,9 @@
 | 动态装甲状态声明 | `tools/extract_armor_states.py` | `data/armor_states.json`（6 车 12 态） | ✅ |
 | 俯视地面合成与归档 | `tools/composite_overhead.py`（常量 `YX` + `ground=true` 世代护栏，`test_overhead_guard.py`）+ `tools/archive_overhead_bake.py` | 写回 `<pack>/map/<key>/ground.webp`；归档至 `release/overhead-bake/` | ✅ |
 | 3D 回放炮声 | `tools/export_gun_sounds.py`（需 `vgmstream-cli` + `soundfile`）+ `tools/export_gun_class.py` | 包内 `sound/wpn/`（77 件） | ✅ |
+| 3D 回放射击粒子与炮管后坐 | `tools/export_replay_gun_effects.py`（`test_export_replay_gun_effects.py`） | `data/replay_gun_effects/` → 包 `gun-effects/`（20 件） | ✅ |
 | 客户端 UI 元素（7 组含伤情图集切片） | `tools/export_ui_elements.py`（`--group`/`--all`/`--list`，DLC 优先，`test_export_ui_elements.py`） | `data/cache/ui/<group>/` → 包 `ui/**`（11.22 为 1,689 件） | ✅ |
-| 外观资产（涂装 / 挂件 / 车库） | `tools/export_tank_camouflage.py`、`tools/export_tank_attachments.py`、`tools/export_tank_garage.py` | 独立导出目录 → 打包器 `--{camouflage,attachments,garage}-dir` 接入包 | ✅ |
+| 外观资产（涂装 / 挂件 / 车库） | `tools/export_tank_camouflage.py`、`tools/export_tank_attachments.py`（+ `export_attachment_{flow,particles}.py`、`attachment_preview_actions.py`）、`tools/export_tank_garage.py` | 独立导出目录 → 打包器 `--{camouflage,attachments,garage}-dir` 接入包 | ✅ |
 
 ### 6.2 Rust 侧解包（`src/wargaming/`，由 CLI 子命令驱动）
 

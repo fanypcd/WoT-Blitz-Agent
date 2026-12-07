@@ -46,6 +46,7 @@
 | [docs/tank-garage-client-re.md](tank-garage-client-re.md) | 车库场景静态导出、坐标与相机边界、IBL/方向光光照响应与四层 PBR 分层地表 |
 | [docs/client-research-tech-tree-loadout.md](client-research-tech-tree-loadout.md) | 客户端研发、科技树、9 槽装备与消耗品/补给事实总集（数据契约、过滤器与已证公式） |
 | [docs/map-render-align-audit.md](map-render-align-audit.md) | 地图渲染 × 客户端差异总账（36 图普查逐项状态与未落地项唯一清单） |
+| [docs/replay-effects-diff-11.22.0.md](replay-effects-diff-11.22.0.md) | 11.22.0 回放特效差异报告：逐炮后坐、炮口射击粒子（`gun-effects/`）、24 图地图动效/动态雾差异与残余缺口 |
 
 > 历史交接稿（`handoff-*.md`）、过期计划稿（`map-lighting-plan.md`、`wotbtools-research-loadout-plan.md`、
 > `map-quality-enhancement-plan.md`）以及早期可行性报告与移动端计划均已收编进上述权威文档或随完工清理，
@@ -127,15 +128,22 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
 1. **客户端全量自产解耦**：运行期 11+1 项核心数据均由本机客户端 DVPL 解包与自产管线承接，BlitzKit
    退居对照校验源与休眠兜底（[data-inventory.md](data-inventory.md) · [decoupling-status.md](decoupling-status.md)）。
 2. **唯一生产 origin 与多版本发布**：静态资产统一发布于 `https://assets.wotbtools.com`（Alibaba 主机
-   不可变 release + 内容寻址对象库去重 + 按游戏版本 dataset 通道），COS 仅作旧 APK 回滚
-   （[asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
+   不可变 release + 内容寻址对象库去重 + 按游戏版本 dataset 通道），COS 仅作旧 APK 回滚；三个 11.22
+   dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261207-native-flow1`，合入涂装原生动画流与粒子、
+   24 图地图动效/动态雾及 `gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
+   [asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
 3. **地图与环境资产**：覆盖对战地图 GLB、逐图光照/IBL、可破坏物与多变体目录物化、草系统、水体/投影贴花/
-   地图边界、场景常驻粒子，以及与俯视合成和 2D 战术底图严格排序的派生链
-   （[game-data-sources.md](game-data-sources.md) · [map-render-align-audit.md](map-render-align-audit.md)）。
-4. **车辆模型、外观与车库**：覆盖坦克主/碰撞/左右断带 GLB、悬挂与履带印、`@2x` 客户端封面与 XI 级审定封面、
-   动态涂装/状态动画与涂装相位（[game-data-sources.md#涂装相位phasejson](game-data-sources.md#涂装相位phasejson)）、
-   挂件动效与车库场景（[local-model-export.md](local-model-export.md) · [tank-camouflage-client-re.md](tank-camouflage-client-re.md) ·
-   [tank-garage-client-re.md](tank-garage-client-re.md) · [tank-suspension-client-re.md](tank-suspension-client-re.md)）。
+   地图边界、进场/开战/破坏骨骼动作与可见性切换、嵌套与网格流图粒子、荒原线性动态雾，以及与俯视合成和 2D 战术底图
+   严格排序的派生链（[game-data-sources.md#地图动作事件和动态雾](game-data-sources.md#地图动作事件和动态雾) ·
+   [map-render-align-audit.md](map-render-align-audit.md)）。
+4. **车辆模型、外观、车库与射击特效**：覆盖坦克主/碰撞/左右断带 GLB、悬挂与履带印、`@2x` 客户端封面与 XI 级审定封面、
+   动态涂装/状态动画（含原生动画流、网格/流图/噪声粒子与定时可见性）与涂装相位
+   （[game-data-sources.md#涂装相位phasejson](game-data-sources.md#涂装相位phasejson)）、挂件动效、车库场景，
+   以及回放逐炮后坐与炮口射击特效 `gun-effects/`（[local-model-export.md](local-model-export.md) ·
+   [tank-camouflage-client-re.md](tank-camouflage-client-re.md#涂装预设的状态动画) ·
+   [tank-garage-client-re.md](tank-garage-client-re.md) · [tank-suspension-client-re.md](tank-suspension-client-re.md) ·
+   [game-data-sources.md#回放坦克射击和炮管后坐](game-data-sources.md#回放坦克射击和炮管后坐) ·
+   [replay-effects-diff-11.22.0.md](replay-effects-diff-11.22.0.md)）。
 5. **百科、配置器、机制与版本比较**：提供研发/科技树/装备消耗品配置器数据、车辆机制（TankMechanics）、
    客户端 UI 单图与伤情图标、Wwise 炮声及跨版本语义比对 `/diffs` 通道
    （[client-research-tech-tree-loadout.md](client-research-tech-tree-loadout.md) · [game-data-sources.md](game-data-sources.md)）。

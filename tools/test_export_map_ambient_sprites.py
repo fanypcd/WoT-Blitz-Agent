@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
 from export_map_ambient_sprites import (  # noqa: E402
     UNIT_SCALE_EPSILON,
     _is_unit_scale,
+    _battle_one_shot_layer,
     _particle_sprite,
     export_scene_ambient_sprites,
 )
@@ -62,8 +63,11 @@ def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
     action = {"start": {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "*** Self ***",
                         "act.delay": 0, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
                         "act.stopWhenEmpty": False}}
-    emitter = {"layers": [{"spritePath": "fixed", "activeLODS": [True] * 4},
-                          {"spritePath": "rate", "activeLODS": [True] * 4}]}
+    emitter = {"layers": [{"spritePath": "fixed", "activeLODS": [True] * 4, "softParticles": True},
+                          {"spritePath": "rate", "activeLODS": [True] * 4,
+                           "softParticles": True, "depthDifferenceSlope": 4},
+                          {"spritePath": "invalid", "activeLODS": [True] * 4,
+                           "softParticles": True, "depthDifferenceSlope": 0}]}
     effect = {"pe.effectDuration": 2, "pe.repeatsCount": 0xFFFFFFFF, "pe.startFromTime": 0,
               "pe.emitters": [instance]}
     lod = {"lc.loddist": {f"distance{i}": i for i in range(4)}}
@@ -84,13 +88,253 @@ def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
     with patch("export_map_ambient_sprites._emitter", return_value=emitter), \
          patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
          patch("export_map_ambient_sprites._fixed_sprite",
-               side_effect=lambda layer, _: {"fps": 0} if layer["spritePath"] == "fixed" else None), \
+               side_effect=lambda layer, _, *, allow_soft: {"fps": 0}
+               if allow_soft and layer["spritePath"] == "fixed" else None), \
          patch("export_map_ambient_sprites._particle_sprite", return_value={}):
         entries = export_scene_ambient_sprites(None, {}, entities, dict.get, lambda _: transform, glb,
                                                variant_label=lambda entity: entity.get("variant"))
     assert [(row.get("mdVariant"), row.get("particles", False)) for row in entries] == [
         ("A", False), ("A", True), ("B", False), ("B", True), (None, False), (None, True),
     ]
+    assert [row["softDepthSlope"] for row in entries] == [2.0, 4.0] * 3
+
+
+def test_battle_start_requires_unambiguous_control_in_first_epoch():
+    from export_map_ambient_sprites import _first_battle_particle_start
+
+    start = {"act.event": 2, "act.type": 1, "act.userEventId": "onBattleStart",
+             "act.stateActivated": -1}
+    restart = {**start, "act.userEventId": "onBattleRestart"}
+    stop = {**start, "act.type": 4, "act.userEventId": "stop_motion"}
+    restart_stop = {**restart, "act.type": 4}
+    assert _first_battle_particle_start([start, restart], set(), "smoke") is start
+    assert _first_battle_particle_start([start, restart_stop], set(), "smoke") is start
+    assert _first_battle_particle_start([restart], set(), "smoke") is None
+    assert _first_battle_particle_start([start, stop], set(), "smoke") is None
+    assert _first_battle_particle_start([start], {"smoke"}, "smoke") is None
+    assert _first_battle_particle_start([{**start, "act.stateActivated": 1}], set(), "smoke") is None
+
+
+def test_fixed_sprite_keeps_linear_alpha_color_keys_and_rotates_spawn_offset():
+    from math import sqrt
+    from export_map_ambient_sprites import _linear_sprite_curves, _rotate_offset
+
+    line = {"alphaOverLife": [2, [[1, 1, 0], [1, 0.5, 1]]],
+            "colorOverLife": [2, [[1, 1, 0], [1, 0, 1]],
+                              [[1, 0.8, 0.5]], [[1, 0.2, 0.5]], [[1, 0, 0]]]}
+    assert _linear_sprite_curves(line) == {
+        "alpha": [[0, 1], [1, 0.5]], "color": [1, 1, 1], "nativeLife": True,
+        "colorRamp": [[0, 1, 0.8, 0.2], [0.5, 0.5, 0.8, 0.2], [1, 0, 0.8, 0.2]],
+    }
+    line["alphaOverLife"] = [2, [[2, 1, 0, 0, 0]]]
+    assert _linear_sprite_curves(line) is None
+    assert _rotate_offset([2, 0, 3], [0, 0, sqrt(0.5), sqrt(0.5)]) == [0, 2, 3]
+
+
+def test_one_shot_rate_preserves_birth_window_and_long_billboard_axes():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [1, 1, 1], "life": 1, "number": 30, "startTime": 0.25, "endTime": 0.75,
+             "particleOrientation": 1, "blending": 1, "forces": [], "inheritPosition": False,
+             "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": 0.4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1.0)
+    assert rate and entry["mapSingleCycle"] is True
+    assert entry["birthWindow"] == [0.25, 0.75]
+    assert entry["stretchVelocity"] == [1, 0.4]
+    assert "repeatCount" not in entry
+    assert _battle_one_shot_layer({**layer, "isLooped": True}, emitter, 1.0) == (None, False)
+
+
+def test_one_shot_stretched_rate_preserves_two_planes_native_fresnel_and_constant_alpha():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [3, 6, 1], "life": .15, "number": 35, "startTime": 0, "endTime": .1,
+             "particleOrientation": 6, "blending": 3, "forces": [], "inheritPosition": True,
+             "alphaOverLife": .45, "colorOverLife": 0xFFFFFF7F, "useFresToAlpha": True,
+             "fresToAlphaBias": 0., "fresToAlphaPower": 1., "isLong": True,
+             "scaleVelocityBase": 1., "scaleVelocityFactor": 2., "pivotPoint3d": [0, -1, 0]}
+    for alpha in (.45, 0.):
+        row, rate = _battle_one_shot_layer({**layer, "alphaOverLife": alpha}, emitter, 1.)
+        assert rate
+        assert row["orientation"] == 6
+        assert row["fresnel"] == [0., 1.]
+        assert row["stretchVelocity"] == [1., 2.]
+        assert row["pivot"] == [0, -1]
+        assert row["alphaOverLife"] == [[0., alpha]] and row["alpha"] == 1.
+
+
+def test_long_layer_without_orientation_bits_still_exports_one_stretched_quad():
+    """DAVA isLong replaces the facing basis with velocity × camera.
+
+    Oth50_STT authors `particleOrientation: 0` on its long muzzle flash/glow
+    layers; zero facing bits must not turn the quad off when the stretch path
+    supplies its own basis.
+    """
+    layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4,
+             "size3d": [.6, .9, 0], "life": .13, "number": 1, "startTime": 0, "endTime": .1,
+             "particleOrientation": 0, "blending": 8, "forces": [], "inheritPosition": False,
+             "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": 0,
+             "velocity": 1e-4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1., simulate_single=True)
+    assert rate and entry["stretchVelocity"] == [1, 0]
+    assert "orientation" not in entry
+
+
+def test_drag_survives_an_adjacent_wind_force_in_a_stretched_rate_layer():
+    """A supported drag entry must not be dropped because a wind force shares the layer."""
+    drag = {"forceType": "drag", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceLine": [1, 1, 1], "forceDirection": [0, 0, 1],
+            "startTime": 0, "endTime": 15}
+    wind = {"forceType": "wind", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceLine": [0, 0, 0], "forceDirection": [0, 1, 0],
+            "forceWindFreq": 0, "forceWindBias": 1, "turbulenceLine": 1,
+            "startTime": 0, "endTime": 15}
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [.18, .09, 1], "life": .08, "lifeVariation": .05, "number": 200,
+             "startTime": 0, "endTime": .1, "particleOrientation": 0, "blending": 3,
+             "inheritPosition": False, "isLong": True, "scaleVelocityBase": 1,
+             "scaleVelocityFactor": 0, "forces": [drag, wind]}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry, rate = _battle_one_shot_layer(layer, emitter, 1.)
+    assert rate and entry["stretchVelocity"] == [1, 0]
+    assert entry["constantForces"] == [{"mode": 1, "power": [1, 1, 1], "window": [0, 15]}]
+    assert entry["frequencyWinds"] == [{
+        "window": [0, 15], "direction": [0, 1, 0], "power": 0, "frequency": 0, "bias": 1,
+        "turbulence": 1, "turbulenceFrequency": 0, "backward": 0, "velocityTurbulence": False,
+    }]
+    unsupported_drag = {**layer, "forces": [{**drag, "killParticles": True}, wind]}
+    assert _battle_one_shot_layer(unsupported_drag, emitter, 1.) == (None, False)
+
+
+def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    layer = {"layerType": "particles", "isSingle": True, "activeLODS": [True] * 4, "forces": [],
+             "size3d": [1, 1, 1], "life": .3, "number": 100, "startTime": 0, "endTime": .1,
+             "particleOrientation": 1, "blending": 1, "inheritPosition": False, "velocity": 2}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "emissionVector": [0, "destroyDirection"], "emissionVelocityVector": [3, 4, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 1., simulate_single=True)
+    assert rate and sprite["singleParticle"] is True
+    assert sprite["speed"] == 10 and sprite["birthWindow"] == [0, .1]
+    assert _battle_one_shot_layer(layer, {**emitter, "type": 1}, 1., simulate_single=True) == (None, False)
+    assert _battle_one_shot_layer({**layer, "life": .05}, emitter, 1., simulate_single=True) == (None, False)
+
+
+def test_scene_rate_loop_exports_the_original_local_restart_ranges():
+    from export_map_ambient_sprites import _scene_loop_layer
+
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [1, 1, 1], "life": 1, "number": 2, "startTime": .1, "endTime": 1,
+             "particleOrientation": 1, "blending": 1, "forces": [], "inheritPosition": False,
+             "isLooped": True, "loopEndTime": 5., "deltaTime": .5, "deltaVariation": .25, "loopVariation": .4}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    entry = _scene_loop_layer(layer, emitter, 5.)
+    assert "mapSingleCycle" not in entry
+    assert entry["birthWindow"] == [.1, 1]
+    assert entry["layerLoop"] == {"finish": 5., "gap": .5, "gapVariation": .25, "activeVariation": .4}
+    assert _scene_loop_layer({**layer, "loopEndTime": 6.}, emitter, 5.) is None
+    assert _scene_loop_layer({**layer, "deltaVariation": -.25}, emitter, 5.) is None
+    assert _scene_loop_layer({**layer, "isSingle": True}, emitter, 5.) is None
+
+
+def test_fragment_and_direct_starts_preserve_native_clear_then_restart_order():
+    from export_map_ambient_sprites import _append_scheduled, _battle_burst_starts
+
+    def start(event, target, delay, name=""):
+        return {"act.type": 1, "act.event": event, "act.userEventId": name,
+                "act.entityName": target, "act.delay": delay, "act.delayVariation": 0,
+                "act.stopAfterNRepeats": 1, "act.stopWhenEmpty": False, "act.stateActivated": -1}
+
+    burst = {"name": "burst", "actions": {"start": start(2, "*** Self ***", 12.25, "onBattleStart")}}
+    aircraft = {"name": "aircraft", "#hierarchy": [burst],
+                "actions": {"finish": start(3, "burst", 0)}}
+    def component(entity, name):
+        return entity.get("actions") if name == "ActionComponent" else None
+
+    entities = [("aircraft", aircraft), ("burst", burst)]
+    starts = _battle_burst_starts(entities, component, {"aircraft": 12.125})
+    assert starts == {id(burst): [12.125, 12.25]}
+    output = []
+    _append_scheduled(output, {"startEvent": "battleStart"}, starts[id(burst)])
+    assert output == [
+        {"startEvent": "battleStart", "offset": 12.125, "stopAt": 12.25},
+        {"startEvent": "battleStart", "offset": 12.25},
+    ]
+    assert _battle_burst_starts(entities, component, {}) == {}
+    burst["actions"]["unknown"] = start(2, "*** Self ***", 0, "engine-script")
+    assert _battle_burst_starts(entities, component, {"aircraft": 12.125}) == {}
+
+
+def test_battle_spark_preserves_frequency_wind_and_native_color_precedence():
+    force = {
+        "forceType": "wind", "forceIsActive": True, "worldAlign": True,
+        "isGlobal": False, "dragForceInfinityRange": True, "killParticles": False,
+        "dragForceLine": [15, 0, 0], "forceDirection": [0, 0, .2],
+        "forceWindFreq": 5, "forceWindBias": 1,
+        "turbulenceLine": 0, "startTime": 0, "endTime": 15,
+    }
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": .2, "lifeVariation": .2,
+        "number": 2000, "startTime": 0, "endTime": .1,
+        "particleOrientation": 1, "blending": 3, "inheritPosition": False,
+        "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": .1,
+        "colorRandom": [2, [[1, 1, 0]], [[1, 0, 0], [1, 1, 1]], [[1, 0, 0]], [[1, .2, 0]]],
+        "alphaOverLife": [2, [[1, .4, 0], [1, 0, 1]]],
+        "forces": [force],
+    }
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False}
+    sprite, burst = _battle_one_shot_layer(layer, emitter, 1)
+    assert burst
+    assert sprite["frequencyWinds"] == [{
+        "direction": [0, 0, .2], "window": [0, 15], "power": 15, "frequency": 5, "bias": 1,
+    }]
+    assert sprite["stretchVelocity"] == [1, .1]
+    assert sprite["birthTint"][1] == [[0, 0], [1, 1]]
+    assert sprite["birthTint"][3] == [[0, 1]]
+    with_life_color, _ = _battle_one_shot_layer({**layer, "colorOverLife": 0xFFFFFFFF}, emitter, 1)
+    assert "birthTint" not in with_life_color
+    turbulent = {**layer, "forces": [{**force, "turbulenceLine": 1,
+                                      "windTurbulenceFrequency": .6,
+                                      "backwardTurbulenceProbability": 25,
+                                      "isVelocityTurbulence": True}]}
+    sprite_t, rate_t = _battle_one_shot_layer(turbulent, emitter, 1)
+    assert rate_t and sprite_t["frequencyWinds"] == [{
+        "direction": [0, 0, .2], "window": [0, 15], "power": 15, "frequency": 5, "bias": 1,
+        "turbulence": 1, "turbulenceFrequency": .6, "backward": 25, "velocityTurbulence": True,
+    }]
+
+def test_finite_nested_parent_keeps_source_forces_and_inheritance():
+    from export_map_nested_particles import nested_rate_layers
+
+    common = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4, "number": 120,
+        "life": .5, "endTime": .12, "startTime": 0., "size3d": [0, 0, 1],
+        "inheritPosition": False, "particleOrientation": 1, "blending": 1,
+    }
+    child = {**common, "number": 15, "inheritPosition": True, "spritePath": "flare"}
+    inner = {"type": 0, "shortEffect": False, "shockwaveMode": 0,
+             "generateOnSurface": False, "emissionVector": [0, 0, 1], "layers": [child]}
+    parent = {**common, "layerType": "superEmitter", "innerEmitter": inner,
+              "simplifiedForces": [{"force": [0, 0, .1], "worldAlign": False,
+                                    "forceOverLife": [2, [[1, 1, 0], [1, .4, 1]]]}]}
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False, "emissionVector": [0, 0, 1]}
+    [(source_child, sprite)] = list(nested_rate_layers(parent, emitter, 5))
+    assert source_child is child
+    graph = sprite["nestedSource"]
+    assert graph["inheritPosition"] is True
+    assert graph["source"]["birthWindow"] == [0., .12]
+    assert graph["source"]["simple"] == {"vector": [0, 0, .1], "curve": [[0, 1], [1, .4]], "world": False}
+    assert not list(nested_rate_layers({**parent, "isLooped": True}, emitter, 5))
+    assert not list(nested_rate_layers({**parent, "lifeVariation": 1.0}, emitter, 5))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 > 全量对照总账（本仓导出物 + WotbTools 现役渲染 + 客户端 36 图实测普查）：
 > 逐项列"客户端怎么做 / 我们怎么做 / 后果 / 对齐收益 / 现役状态 / 归类"。
 > 原 `map-lighting-plan.md`（光照专项设计）与 `map-quality-enhancement-plan.md`（画质增强候选项）已完成主体落地并归档删文，其未落地候选项与实测证据表已收编于本文 §四，未定口径统一收编于本文 §五；可行性报告（含 36 图参数表）可经 `tools/export_map_lighting.py` 从客户端重导。
-> 2026-11-29 的水面与天空实现更新见 [11.22.0 极致水面与天空动画](game-data-sources.md#11220-极致水面与天空动画)，流水、烟云与滚动图层更新见 [11.22.0 地表和效果层动画](game-data-sources.md#11220-地表和效果层动画)，常驻粒子契约见 [§5.6c](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)。
+> 2026-11-29 的水面与天空实现更新见 [11.22.0 极致水面与天空动画](game-data-sources.md#11220-极致水面与天空动画)，流水、烟云与滚动图层更新见 [11.22.0 地表和效果层动画](game-data-sources.md#11220-地表和效果层动画)，地图骨骼动作、事件切换与动态雾见 [地图动作、事件和动态雾](game-data-sources.md#地图动作事件和动态雾)，常驻粒子契约见 [§5.6c](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)。
 
 ---
 
@@ -13,8 +13,8 @@
 
 - **错误 15 条**：烘焙光照图（A3）、线性曝光与出屏归一（A2，固定归一曝光已落地、自动曝光放弃）、逐图太阳/环境色/IBL（A1）、软混合/光图判据/裁切判据（B6/B7/B8）、原生分辨率贴图（C1）、GLB 各向异性（C2）、地面采样空间核实（C3，已对齐）、地形相位/贴地 LOD/岸线量化/水下件/贴地贴花（D3/D4/D7/D6/D8）、关闭 `flatShading`（I4）——**15 条均已修复或核实对齐**。
 - **缺失 14 条**：天空穹与云层动画（E1，已修复）、Mesh 水面 MEDIUM/HIGH 反射/太阳高光/ULTRA 折射（F1，已落地）、水体主体 `WaterRenderObject`（F2，导出 + `waterMerge.ts` 消费已落地）、单级太阳阴影与接地/轮廓阴影（G1，部分落地；CSM 与 `SHADOW_RECEIVER` 批次接收仍缺）、`DETAIL` 细节层（B1，已修复）、`ENVIRONMENT_MAPPING` 环境反射（B2，已修复）、软透明与滚动/流向效果层（B5，已修复）、`TILED_DECAL_MASK`（B4，本版零对象）、岸线淡化（D5，已实现）、地面碾压痕（D2，已落地；弹坑/血迹不做）、状态切换器 + 骨骼网格（P3，已修复）、草系统（H1，28 图 500 档几何 + 逆 CDF 采样 + 60k 实例已修复）、静态 Flora 簇（H3，4 图已修复）、投影贴花（B9，plant 490 数据随包、消费端待真投影）、动态光源（A5，6 图 142 数据随包、消费端待接）。
-- **画质档/取舍差异 7 条**：均衡档俯视烘焙底图与 `QUALITY_FEATURES` 分档（I1，P1 档位语义表已落地）、战场静帧贴花（B3，本版无铺展对象）、树逐实例风相位（H2）、只导 LOD0（I2）、全场景 `DoubleSide`（I3）、ULTRA 档 PBR 路径（A4）、场景动画停于初始姿态（I6）。
-- **非目标 / 进场粒子 2 条**：雾（E2，高视角回放决策不做；`lighting.json.fog` 留档）；FX 粒子系统（J1，进场 `act.event=1` 常驻粒子导出已全图生效无地图门禁，战斗事件 FX 仍为非目标）。地图边界（I5）已从非目标移出并落地（33 图按变体分组）。
+- **画质档/取舍差异 7 条**：均衡档俯视烘焙底图与 `QUALITY_FEATURES` 分档（I1，P1 档位语义表已落地）、战场静帧贴花（B3，本版无铺展对象）、树逐实例风相位（H2）、只导 LOD0（I2）、全场景 `DoubleSide`（I3）、ULTRA 档 PBR 路径（A4）、**场景动画（I6，部分接入：诺曼底/矿山/荷兰进场、开战与破坏骨骼动作及状态切换已落地，其余 `AnimationComponent`/`RotationControllerComponent` 仍停于初始姿态）**。
+- **雾与粒子 2 条（部分接入）**：雾（E2，荒原按 `dynamic_fog.yaml` 线性距离曲线已接入，粒子按 `enableFog`/`mapFog` 门控；其余地图常规雾与半空间/大气雾暂不接，`lighting.json.fog` 留档）；FX 粒子系统（J1，全图统一按动作事件区分进场常驻、开战与状态激活导出已支持子集，含诺曼底空爆嵌套子发射器/频率风火星/扬尘火光、矿山炮口火焰、荷兰软深度发光/网格流图与矿山/荷兰船毁尘土/背景光晕；其余未支持粒子与通用战斗事件 FX 仍 fail-closed 或归属 WotbTools `battleFx`）。地图边界（I5）已从非目标移出并落地（33 图按变体分组）。
 
 ---
 
@@ -54,7 +54,7 @@
 
 | # | 客户端 | 现役实现与关键结论 | 收益 | 类 |
 |---|---|---|---|---|
-| A1 | 逐图太阳（色/强度/方向/环境色）+ 逐图雾 + IBL | **已落地**：`tools/export_map_lighting.py` 导出逐图 `lighting.json`、`ibl.webp` 与天空，太阳方向/色/强度 + 环境色 + IBL 已接线；雾（E2）决策不做仅留档；烘焙光照图见 A3 | ★★★ | 〔错误→已修复〕 |
+| A1 | 逐图太阳（色/强度/方向/环境色）+ 逐图雾 + IBL | **已落地**：`tools/export_map_lighting.py` 导出逐图 `lighting.json`、`ibl.webp` 与天空，太阳方向/色/强度 + 环境色 + IBL 已接线；雾（E2）仅荒原接入线性动态雾、其余留档；烘焙光照图见 A3 | ★★★ | 〔错误→已修复〕 |
 | A2 | 出屏 = 线性 × 运行时自动曝光（发布版 filmic 注释掉） | **已落地（固定归一曝光）**：`LinearToneMapping`，不留出屏旋钮；因无自动曝光且 36 图太阳 intensity 跨 3–14，消费端按 **`toneMappingExposure = DEFAULT_SUN_INTENSITY / sun.intensity`（钳 `0.05–4`）**把整图亮度归一到基准档，保留夜图/冷图色相与太阳:环境:IBL 比例。2026-11-17 曾试 L2 64px 均值自动曝光（被天空主导致诺曼底发黑）并按用户裁示撤回；若重试需改直方图分位数/中心加权。legacy 材质 raw 出屏与客户端同构（见 C3） | ★★★ | 〔错误→已修复（自动曝光缺口）〕 |
 | A3 | 静态几何用烘焙光照图（42.6k 批次，`albedo × lightmap × 2`） | **已落地**：原始 UV1 随导 + 逐节点 extras `{atlas, scale, offset}` + `InstancedBufferAttribute aLm` + 外部 2048² 图集 WebP + 前端 unlit 材质（替代假光与 0.75 压暗）；动态阴影混合（`LMGateFactor`）与 ULTRA `pbrLightmap`（RG）未做 | ★★★ | 〔错误→已修复〕 |
 | A4 | 5 张 `*AllQualities` 图在 ULTRA 走 PBR + `pbrLightmap`(RG) | 无 ULTRA PBR 地图路径（6,361 批次走非 PBR 近似链） | ★ | 〔画质〕 |
@@ -101,7 +101,7 @@
 | # | 客户端 | 现役实现与关键结论 | 收益 | 类 |
 |---|---|---|---|---|
 | E1 | 天穹网格 unlit（35/36 图在 GLB）+ 方向投影 `w=0` + `FlowMap` 双相位云动画 | **已修复**：`makeSkyMaterial` 无限远方向投影 + 11.22.0 `extras.skyFlow` 流向贴图云动画（27 基础场景，回放时钟驱动、地图预览取首帧；`40_moon_mn` 见 §五 #7） | ★★★ | 〔缺失→已修复〕 |
-| E2 | 逐图雾（距离项 + 半空间项 + 大气散射） | **非目标**：高视角分析场景下雾会削弱远景可见性；`lighting.json.fog` 随包保留备查，渲染层不接 | — | 〔非目标〕 |
+| E2 | 逐图距离雾、半空间雾和大气散射 | **部分接入（荒原动态雾）**：荒原（`26_holmeisk_hk/blitz/dynamic_fog.yaml`）已按客户端线性视空间距离公式（`vp-fog-math.slh`）与开战时间曲线动态更新（支持地形/布景/光照图/树/草，粒子遵循 `enableFog`/`mapFog` 开关，荒原 46 层进场粒子均关闭雾采样）；其余地图常规雾与半空间/大气散射暂不接入（`lighting.json.fog` 随包留档；详见 [地图动作、事件和动态雾](game-data-sources.md#地图动作事件和动态雾)） | ★ | 〔部分接入〕 |
 
 ### F. 水
 
@@ -133,13 +133,13 @@
 | I3 | `cullMode: FACE_BACK` 为主 | 全场景 `DoubleSide`（按材质 `cullMode` 恢复单面属性能候选，见 §四） | 性能向 | 〔画质〕 |
 | I4 | authored 顶点法线 | **已修复**：关闭 `flatShading`，同步至俯视烘焙页 | ★★ | 〔错误→已修复〕 |
 | I5 | `MapBorderRenderObject`（51 可见实例 / 33 图，引擎内置材质 id=0） | **已修复（2026-11-17）**：按 `LabelComponent` 变体分组导出 scg 三角形带几何 + `MapBorderComponent` 视觉参数（`extras.mapBorder`：颜色/垂直区间/边缘淡出/距离淡出），消费端复刻不受光半透明红带 | ★ | 〔已修复〕 |
-| I6 | `AnimationComponent`（472 个 / 16 空间）与 `RotationControllerComponent`（14 个 / 1 图） | 渲染几何已按静止绑定姿态导出，运行时轨道采样与矩阵更新未实现 | ★ | 〔画质〕 |
+| I6 | 场景骨骼动作（`MotionComponent`/`StateSwitcherComponent`）、`AnimationComponent`（472 个 / 16 空间）与 `RotationControllerComponent`（14 个 / 1 图） | **部分接入**：诺曼底与矿山单根硬绑定进场飞机、诺曼底双机开战飞行与坠机残骸切换、矿山矿塔开战倒塌与碎片切换、荷兰三风车骨骼/破损切换与飞艇进场十关节蒙皮（残骸状态 2 缺目标 `Entity` 暂未触发），以及矿山/荷兰 11 对船体与残骸循环骨骼动作（随回放破坏事件切换、支持倒带）均已接入 `mapMotions`/`mapVisibility`；通用多关节、`AnimationComponent` 场景曲线与 `RotationControllerComponent` 仍未实现（详见 [地图动作、事件和动态雾](game-data-sources.md#地图动作事件和动态雾)） | ★ | 〔部分接入〕 |
 
 ### J. 效果系统
 
 | # | 客户端 | 现役实现与关键结论 | 收益 | 类 |
 |---|---|---|---|---|
-| J1 | **FX 粒子系统**（`ParticleEffectComponent`，25,361 实例 / 31 图）：烟/火/水花/探照灯体等；**岸边浪花勘误（2026-11-29 实证，推翻旧“孤儿材质”误判）**：诺曼底 `all_wawes.sc2` 下实有 **24 个可见 `Dec_nt_wawes.sc2` 平面**（`Decoration Objects=ON`），叶材质 `59086–59109` 继承父材质 `59110` 的 `waves_nt.tex` 与 `wavesMask_nt.tex`（`AlphaBlend`/`AlphaMask`/`TEXTURE0_ANIMATION_SHIFT`，滚动 `[0, 0.035]`，浪花高 z=14.570m vs 水面 z=14.551m）——早期审计仅查父材质直接引用造成误报，浪花贴片本身已随 GLB 正常导出 | **进场常驻粒子导出已全图生效（无 Normandy 地图门禁）**：2026-11-30 修正旧判据（`ActionComponent` 的 `act.event=1` 为进场 `SCENE_ADDED` 事件、`act.type=1` 为启动粒子，不能仅凭祖先链判为战斗事件）；`export_map_glb.py` 对全部地图统一调用 `export_scene_ambient_sprites` 输出 `extras.ambientSprites`（固定火焰图层）与 `extras.ambientParticles`（POINT/RECT/圆域/圆环/球体发射器、颜色/透明度/尺寸/速度曲线、图集帧混合、自转、无湍流世界风，契约见 [§5.6c](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)），未支持发射器/湍流风/缺失图集层继续 fail-closed 跳过；**战斗期事件 FX**（击毁扬尘、爆炸）仍属非目标（归 WotbTools battleFx） | ★ | 〔进场常驻粒子已全图上线；未支持层 fail-closed；战斗事件 FX 非目标〕 |
+| J1 | **FX 粒子系统**（`ParticleEffectComponent`，25,361 实例 / 31 图）：烟/火/水花/探照灯体等，按作者动作事件触发（进场 `act.event=1` / 开战 `onBattleStart` / 状态激活 `act.event=11`）；**岸边浪花勘误（2026-11-29 实证，推翻旧“孤儿材质”误判）**：诺曼底 `all_wawes.sc2` 下实有 **24 个可见 `Dec_nt_wawes.sc2` 平面**（`Decoration Objects=ON`），叶材质 `59086–59109` 继承父材质 `59110` 的 `waves_nt.tex` 与 `wavesMask_nt.tex`（`AlphaBlend`/`AlphaMask`/`TEXTURE0_ANIMATION_SHIFT`，滚动 `[0, 0.035]`，浪花高 z=14.570m vs 水面 z=14.551m），浪花贴片本身已随 GLB 正常导出 | **部分接入（进场 + 已覆盖开战/破坏粒子全图统一格式）**：按客户端动作事件区分进场、开战与状态激活粒子（原祖先链统计仅定位动作来源），统一导出 `extras.ambientSprites`、`extras.ambientParticles`（含 `birthWindow`、`layerLoop`、速度拉伸与原生 Fresnel、59×59 噪声表频率风与 `nestedSource` 嵌套子发射器）与 `extras.ambientMeshParticles`（SCG 网格流图）。已覆盖全图进场常驻粒子、诺曼底开战双触发空爆（16 轨 + 12 子发射器）/地面扬尘碎屑/频率风火星/地面火光、矿山 20 层开战粒子（含 2.19 s 炮口火焰）与 18 条船毁尘土、荷兰 8 层软深度发光/5 层网格流图/2 条船毁尘土，以及矿山/荷兰 `BG_Glow` 循环背景光晕（契约与缺口见 [地图动作、事件和动态雾](game-data-sources.md#地图动作事件和动态雾) 与 [§5.6c](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)）；曲线湍流、粒子条带、飞艇骨骼挂点发射、船毁金属碎片（缺 `destroyDirection`/`destroySpeed`）及通用战斗事件 FX 继续 fail-closed 或归属 WotbTools `battleFx` | ★ | 〔部分接入〕 |
 
 ---
 
@@ -170,7 +170,7 @@
 | **D2** | 贴花淡出参数（**实测无对象，不做**） | 全量 `<space>.decals.json`（plant 490 条）中 `fadeDistance`/`verticalFadeWidth`/`backSideFade` 恒为 `0 / 0 / false`，且 shader 无直接映射证据；字段保留契约，出现非零实例再实现 | — |
 | **P2** | 坦克动态泥污 | `MapDirtCoverageSettingsComponent` 逐地形覆盖/清洗，需与坦克材质路径联动 | ★ / 中 |
 | **P3** | 履带印逐图参数对齐 | `MapTreadSettingsComponent`（`color`/`treadBlending`/`shadowReceiver`）对齐现有 `treadMarks` | ★ / 低 |
-| 其余 | 树逐实例风相位（H2）、场景多 LOD（I2）、材质 `cullMode` 单面剔除（I3）、ULTRA PBR 路径（A4）、场景动画播放（I6） | 见 §三对应行 | 见 §三 |
+| 其余 | 树逐实例风相位（H2）、场景多 LOD（I2）、材质 `cullMode` 单面剔除（I3）、ULTRA PBR 路径（A4）、其余场景动画（I6，通用多关节/`AnimationComponent`/`RotationControllerComponent`）、其余雾分支（E2，半空间/大气雾）与未覆盖粒子（J1） | 见 §三对应行 | 见 §三 |
 
 ---
 
@@ -189,5 +189,5 @@
 ## 六、附录：普查数据与复现
 
 - **批次家族普查**（36 图，同源 `tools/export_map_glb.py::collect_renderables`）：绑定光照图 **42,651** 批次、`speedtree` **28,411**、`pbr` **6,361**、`lit` **2,378**、`unlit textured` **114**、`water`（Mesh 类）**40**、`sky` **36**；`envReflectionMask` **535**、`detail` **437**、`decal` **273**、天空 `flowmap` **54**。
-- **渲染类与组件全量普查**（36 图 `.sc2` 全量解析）：`Mesh` 47,103 / `SpeedTreeObject` 6,138 / `SkinnedMesh` 342 / **`WaterRenderObject` 14（13 图 / 20 批，合并 Mesh 后 `water_surface` = 60 批，0 fallback / 0 dropped）** / `DeferredDecal` 490（仅 plant） / `VegetationRenderObject` 71（草层导出 28 图 × 60,000 实例，4 变体 38/39/26/5 顶点 500 档原型；8 图原生无草） / `MapBorderRenderObject` 51（33 图三角形带，desert_train 4,086 顶点） / `FloraRenderObject` 4（4 图 × 4 批）；组件面 `ParticleEffectComponent` 25,361（31 图；`act.event=1` 进场常驻粒子已全图开放导出）、`LightComponent` 142（6 图）。
+- **渲染类与组件全量普查**（36 图 `.sc2` 全量解析）：`Mesh` 47,103 / `SpeedTreeObject` 6,138 / `SkinnedMesh` 342 / **`WaterRenderObject` 14（13 图 / 20 批，合并 Mesh 后 `water_surface` = 60 批，0 fallback / 0 dropped）** / `DeferredDecal` 490（仅 plant） / `VegetationRenderObject` 71（草层导出 28 图 × 60,000 实例，4 变体 38/39/26/5 顶点 500 档原型；8 图原生无草） / `MapBorderRenderObject` 51（33 图三角形带，desert_train 4,086 顶点） / `FloraRenderObject` 4（4 图 × 4 批）；组件面 `ParticleEffectComponent` 25,361（31 图；进场、开战与状态激活粒子按支持子集全图统一导出）、`LightComponent` 142（6 图）。
 - **客户端贴图规格抽样**：地面 colormap 2048² **DXT3**（alpha 通道即光照图）、光照图图集 2048² DXT1 + 12 mip、建筑 albedo 1024² DXT1、`00_global_content` 抽样 400 张中 DXT1 351 / DXT5 29 / DXGI-BC1_UNORM 15 / DXT3 5。

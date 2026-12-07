@@ -11,6 +11,7 @@
     ├── tank_images/crops.json          # 逐车封面图内容框（展示层缩放定位；与 tank_images/ 1:1，
     │                                   #   源 data/cache/tank_icon_crops.json ← export_tank_icons --emit-crops）
     ├── suspension/{tank_id}.json       # 逐车悬挂（tools/export_tank_suspension.py，additive）
+    ├── gun-effects/                    # 逐炮后坐、炮口与射击粒子（可选）
     ├── camouflage/, attachments/, garage/  # 装甲查看器，同版客户端导出与独立清单
     ├── data/{tanks.pb, models.pb, tank_cache.json, data_version.json, shellKinds.json,
     │         gunMaskSlices.json, tankMechanics.json}
@@ -353,6 +354,21 @@ def main() -> None:
         for f in sorted(sd.glob("*.json")):
             if cp(f, f"suspension/{f.name}"):
                 sus_n += 1
+
+    # Optional client-authored replay gun profiles and their muzzle particle scenes.
+    gun_effects = data / "replay_gun_effects"
+    gun_effects_index = gun_effects / "index.json"
+    if gun_effects_index.is_file():
+        gun_index = json.loads(gun_effects_index.read_text(encoding="utf-8"))
+        if gun_index.get("schema") != 1:
+            ap.error("gun-effects/index.json schema must be 1")
+        gun_files = {file for references in gun_index["effects"].values() for file in references.values()}
+        for name in sorted(gun_files):
+            if Path(name).name != name or not name.endswith(".glb") or not (gun_effects / name).is_file():
+                ap.error(f"gun-effects/index.json references a missing or invalid GLB: {name}")
+        cp(gun_effects_index, "gun-effects/index.json")
+        for name in sorted(gun_files):
+            cp(gun_effects / name, f"gun-effects/{name}")
 
     # ---- 逐车地面履带印（tools/export_tank_tread.py 产物；additive） ----
     # 客户端 `Parameters/*.yaml` 的 treadParameters 块（印记条带宽/间距 + 贴图引用）与

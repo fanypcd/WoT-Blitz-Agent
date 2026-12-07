@@ -395,62 +395,66 @@ class Geometry:
         (see RenderObject/SkinnedMesh), not direct skeleton indices; callers
         must resolve them through that batch list before writing the skin.
         """
-        p = self.groups[ds]
-        vf, vc = p.get("vertexFormat"), p.get("vertexCount")
-        raw = decode_bytes(p.get("vertices"))
-        if not (isinstance(vf, int) and isinstance(vc, int) and vc > 0 and raw):
-            return None
-        offsets = vertex_offsets(vf)
-        if offsets is None:
-            return None
-        stride, rem = divmod(len(raw), vc)
-        if rem or stride < 4:
-            return None
-        hard = offsets.get(9)
-        joints_off = offsets.get(14)
-        weights_off = offsets.get(15)
-        if hard is not None and joints_off is None:
-            if hard + 4 > stride:
-                return None
-            arr = np.frombuffer(raw, dtype="<f4", count=vc * stride // 4).reshape(vc, stride // 4)
-            index = np.rint(arr[:, hard // 4]).astype(np.int64)
-            if np.any(index < 0):
-                return None
-            joints = np.zeros((vc, 4), dtype=np.uint16)
-            weights = np.zeros((vc, 4), dtype=np.float32)
-            joints[:, 0] = index
-            weights[:, 0] = 1.0
-            return joints, weights
-        if joints_off is None or weights_off is None:
-            return None
-        if joints_off + 16 > stride or weights_off + 16 > stride:
-            return None
-        arr = np.frombuffer(raw, dtype="<f4", count=vc * stride // 4).reshape(vc, stride // 4)
-        joints_f = arr[:, joints_off // 4:joints_off // 4 + 4]
-        weights = arr[:, weights_off // 4:weights_off // 4 + 4].astype(np.float32)
-        if not np.all(np.isfinite(joints_f)) or not np.all(np.isfinite(weights)):
-            return None
-        joints_i = np.rint(joints_f).astype(np.int64)
-        if np.any(joints_i < 0) or np.any(joints_i > 65535):
-            return None
-        # SCG weights are stored as float32 and some authored vertices land
-        # slightly off 1.0 (Ghost: 0.961..1.0000001, plus a few 0.5 seam
-        # vertices). A non-unit sum makes the client's four additive joint
-        # contributions collapse the vertex, and an unskinned fallback leaves
-        # the whole batch static. Normalize positive sums uniformly; zero-sum
-        # vertices remain invalid.
-        if np.any(weights < 0):
-            return None
-        sums = weights.sum(axis=1)
-        if np.any(sums <= 1e-6):
-            return None
-        if not np.allclose(sums, 1.0, rtol=0, atol=1e-4):
-            weights = weights / sums[:, None]
-        return joints_i.astype(np.uint16), weights
+        return decode_skin_vertices(self.groups[ds])
 
     def uvs(self, ds: int) -> np.ndarray | None:
         """UV0（兼容旧调用）。"""
         return self.uv_sets(ds)[0]
+
+
+def decode_skin_vertices(p: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """Decode a PolygonGroup joint channel and its weights in batch slot order."""
+    vf, vc = p.get("vertexFormat"), p.get("vertexCount")
+    raw = decode_bytes(p.get("vertices"))
+    if not (isinstance(vf, int) and isinstance(vc, int) and vc > 0 and raw):
+        return None
+    offsets = vertex_offsets(vf)
+    if offsets is None:
+        return None
+    stride, rem = divmod(len(raw), vc)
+    if rem or stride < 4:
+        return None
+    hard = offsets.get(9)
+    joints_off = offsets.get(14)
+    weights_off = offsets.get(15)
+    if hard is not None and joints_off is None:
+        if hard + 4 > stride:
+            return None
+        arr = np.frombuffer(raw, dtype="<f4", count=vc * stride // 4).reshape(vc, stride // 4)
+        index = np.rint(arr[:, hard // 4]).astype(np.int64)
+        if np.any(index < 0):
+            return None
+        joints = np.zeros((vc, 4), dtype=np.uint16)
+        weights = np.zeros((vc, 4), dtype=np.float32)
+        joints[:, 0] = index
+        weights[:, 0] = 1.0
+        return joints, weights
+    if joints_off is None or weights_off is None:
+        return None
+    if joints_off + 16 > stride or weights_off + 16 > stride:
+        return None
+    arr = np.frombuffer(raw, dtype="<f4", count=vc * stride // 4).reshape(vc, stride // 4)
+    joints_f = arr[:, joints_off // 4:joints_off // 4 + 4]
+    weights = arr[:, weights_off // 4:weights_off // 4 + 4].astype(np.float32)
+    if not np.all(np.isfinite(joints_f)) or not np.all(np.isfinite(weights)):
+        return None
+    joints_i = np.rint(joints_f).astype(np.int64)
+    if np.any(joints_i < 0) or np.any(joints_i > 65535):
+        return None
+    # SCG weights are stored as float32 and some authored vertices land
+    # slightly off 1.0 (Ghost: 0.961..1.0000001, plus a few 0.5 seam
+    # vertices). A non-unit sum makes the client's four additive joint
+    # contributions collapse the vertex, and an unskinned fallback leaves
+    # the whole batch static. Normalize positive sums uniformly; zero-sum
+    # vertices remain invalid.
+    if np.any(weights < 0):
+        return None
+    sums = weights.sum(axis=1)
+    if np.any(sums <= 1e-6):
+        return None
+    if not np.allclose(sums, 1.0, rtol=0, atol=1e-4):
+        weights = weights / sums[:, None]
+    return joints_i.astype(np.uint16), weights
 
 
 class MaterialLib:

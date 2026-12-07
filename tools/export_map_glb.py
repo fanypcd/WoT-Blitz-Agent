@@ -645,7 +645,7 @@ def variant_mapping_incomplete(variant_labels: dict, variant_by_map_id: dict) ->
     return bool(variant_labels) and not variant_by_map_id
 
 
-def collect_renderables(scene: dict) -> dict:
+def collect_renderables(scene: dict, activated_paths: set[str] | None = None) -> dict:
     """按客户端批次激活规则收集场景内容。
 
     返回 {
@@ -677,12 +677,15 @@ def collect_renderables(scene: dict) -> dict:
         # 树倒（prop=3）无替换网格（倒伏动画作用于原节点），不在此列。
         nm = str(entity.get("name") or "")
         _nm_dest = bool(re.search(r"State ?[1-9]+$", nm) or re.search(r"_(crash|crush|broken)$", nm))
+        activate = bool(activated_paths and entity_path in activated_paths)
+        if activate and (cls not in ("Mesh", "SkinnedMesh") or entity.get("visibility") != 2 or ro.get("ro.notShadowOnly") is False):
+            continue
         # SkinnedMesh 的 `State N`(N≥1)：切换器的**非激活**状态（`ssc.activeState` 均为 0，
         # 内容 = 灯位/损毁变体，且带 Motion/Skeleton 动画）——按用户决定不做损毁态，直接跳过，
         # 只保留激活的 `State 0`（= 完好形态，且是静止姿态）。
-        if cls == "SkinnedMesh" and _nm_dest:
+        if cls == "SkinnedMesh" and _nm_dest and not activate:
             continue
-        if not _nm_dest:
+        if not _nm_dest and not activate:
             # 实体级初始可见性：bit0/bit1 为隐藏（blocking_volume=1、摧毁态 State-1=2）；
             # 值 4（草地系统实体）客户端照常渲染；摧毁态变体（_nm_dest）跳过此检
             # ——隐藏正是其初始态，几何仍需导出
@@ -725,7 +728,7 @@ def collect_renderables(scene: dict) -> dict:
 
         # RenderObject 可见位（缺省即可见，镜像 RenderObject::Load 序列化缺省）；
         # 摧毁态变体初始隐藏（bit0=0、仅 bit13）——_nm_dest 放行（隐藏正是其语义）
-        if not _nm_dest:
+        if not _nm_dest and not activate:
             flags = ro.get("ro.flags")
             if isinstance(flags, int) and not (flags & RENDER_OBJECT_VISIBLE_FLAG):
                 continue
@@ -1398,7 +1401,11 @@ class GlbBuilder:
         self.materials: list[dict] = []
         self.images: list[dict] = []
         self.textures: list[dict] = []
+        self.samplers = [{"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}]
         self.nodes: list[dict] = []
+        self.animations: list[dict] = []
+        self.skins: list[dict] = []
+        self.inactive_nodes: set[int] = set()
         self._tex_by_key: dict = {}
         self._view_cache: dict = {}
         self.total_tris = 0
@@ -1520,11 +1527,20 @@ class GlbBuilder:
             "materials": self.materials,
             "textures": self.textures,
             "images": self.images,
-            "samplers": [{"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}],
+            "samplers": self.samplers,
             "accessors": self.accessors,
             "bufferViews": self.buffer_views,
             "buffers": [{"byteLength": len(self.buffer)}],
         }
+        if self.animations:
+            gltf["animations"] = self.animations
+        if self.skins:
+            gltf["skins"] = self.skins
+        if self.animations or self.inactive_nodes:
+            children = {index for node in self.nodes for index in node.get("children", ())}
+            gltf["scenes"][0]["nodes"] = [
+                i for i in gltf["scenes"][0]["nodes"] if i not in children and i not in self.inactive_nodes
+            ]
         if scene_extras:
             # scene 级 extras 由 GLTFLoader 落 gltf.scene.userData（前端主读入口；
             # asset.extras 为冗余备份）
@@ -1584,7 +1600,28 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     scene = read_sc2(sc2_raw)
     scg = read_scg(load_payload(scg_path))
     groups_by_id = polygon_groups_by_id(scg.get("polygonGroups", []))
-    renderables = collect_renderables(scene)
+    from export_map_battle_motion import (
+        collect_battle_motion_switches, collect_fragment_switches,
+        write_battle_motion_visibility, write_fragment_visibility,
+    )
+    from export_map_motion import collect_map_motion, collect_motion_wreck_paths, write_map_motion
+
+    entities = list(iter_entities_recursive(scene))
+    crashes = collect_fragment_switches(entities, component_by_type)
+    timed_switches = collect_battle_motion_switches(entities, component_by_type)
+    switched_paths = {path for switch in timed_switches.values() for path in switch.after}
+    wreck_paths = collect_motion_wreck_paths(entities, component_by_type)
+    renderables = collect_renderables(scene, switched_paths | wreck_paths)
+    motions, skipped_motions = collect_map_motion(
+        directory, entities, renderables["instances"], groups_by_id,
+        component_by_type, renderables["variant_labels"],
+        active_state_paths={switch.motion_path for switch in timed_switches.values() if switch.motion_path})
+    crashes = {path: crash for path, crash in crashes.items() if path in motions}
+    crash_after = {path for crash in crashes.values() for path in crash.after}
+    state_branches = crash_after | {path for crash in crashes.values() for path in crash.before}
+    state_branches.update(path for switch in timed_switches.values() for path in switch.before | switch.after)
+    if crash_after or wreck_paths - motions.keys():
+        renderables = collect_renderables(scene, crash_after | switched_paths | (wreck_paths & motions.keys()))
     instances = renderables["instances"]
     materials = MaterialLibrary(scene)
     if not instances:
@@ -1655,6 +1692,19 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         if cls == "SpeedTreeObject" and best_lod.get(epath) is not None and lod != best_lod[epath]:
             drop_lod.add((epath, lod))
 
+    evidenced_state_paths = {instance[4] for instance in instances}
+    after_counts = {
+        path: sum(instance[4] in crash.after for instance in instances)
+        if crash.after <= evidenced_state_paths else -1
+        for path, crash in crashes.items()
+    }
+    motion_switch_counts = {
+        path: tuple(sum(i[4] in paths for i in instances) if paths <= evidenced_state_paths else -1
+                    for paths in (switch.before, switch.after))
+        for path, switch in timed_switches.items()
+    }
+    motion_nodes: dict[str, list[int]] = {}
+    state_nodes: dict[str, list[int]] = {}
     for name, transform, datasource, material_id, _path, cls, lod, sh_l0 in instances:
         inst_variant = variant_labels.get(_path)
         mat_desc = materials.resolve(material_id)
@@ -2150,6 +2200,10 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         if mesh_key in mesh_by_ds:
             existing = mesh_by_ds[mesh_key]
             for mi in (existing if isinstance(existing, tuple) else (existing,)):
+                if _path in motions:
+                    motion_nodes.setdefault(_path, []).append(len(glb.nodes))
+                if _path in state_branches:
+                    state_nodes.setdefault(_path, []).append(len(glb.nodes))
                 glb.add_node(mi, transform, name, inst_variant, lm_uv)
             continue
 
@@ -2204,15 +2258,35 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             continue
         mesh_by_ds[mesh_key] = tuple(created)
         for mi in created:
+            if _path in motions:
+                motion_nodes.setdefault(_path, []).append(len(glb.nodes))
+            if _path in state_branches:
+                state_nodes.setdefault(_path, []).append(len(glb.nodes))
             glb.add_node(mi, transform, name, inst_variant, lm_uv)
 
     # ---- GLB + sidecar + 地面贴图 ----
     scene_extras = {"surfaceFlags": 1}   # 材质级 water/sky 标记为权威（见 _build_material）
     from export_map_ambient_sprites import export_scene_ambient_sprites
+    from export_map_dynamic_fog import load_dynamic_fog
+    from export_map_mesh_particles import MapMeshParticleExporter
 
+    schedules_by_path: dict[str, dict] = {}
+    mounts_by_path: dict[str, int] = {}
+    map_motions = write_map_motion(
+        glb, motions, motion_nodes, skipped_motions, schedules_by_path, mounts_by_path)
+    visibility = write_fragment_visibility(
+        glb, crashes, schedules_by_path, state_nodes, after_counts, skipped_motions)
+    visibility.extend(write_battle_motion_visibility(
+        glb, timed_switches, mounts_by_path, state_nodes, motion_switch_counts, skipped_motions))
+    fragment_times = {
+        path: row["delay"] + row["duration"] / row["playbackRate"]
+        for path, row in schedules_by_path.items()
+        if row.get("startEvent") == "battleStart" and row["repeats"] == 1
+    }
+    mesh_particles = MapMeshParticleExporter(game_data, scg_path, glb)
     sprites = export_scene_ambient_sprites(
         game_data, scene, iter_entities_recursive(scene), component_by_type, world_transform, glb,
-        variant_label=entity_variant_label)
+        variant_label=entity_variant_label, fragment_times=fragment_times, mesh_particles=mesh_particles)
     is_particle = [bool(sprite.pop("particles", False)) for sprite in sprites]
     fixed = [sprite for sprite, flag in zip(sprites, is_particle) if not flag]
     particles = [sprite for sprite, flag in zip(sprites, is_particle) if flag]
@@ -2222,6 +2296,21 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     if particles:
         scene_extras["ambientParticles"] = particles
         stats["ambient_particles"] = len(particles)
+    if mesh_particles.entries:
+        scene_extras["ambientMeshParticles"] = mesh_particles.entries
+        stats["ambient_mesh_particles"] = len(mesh_particles.entries)
+    dynamic_fog = load_dynamic_fog(directory)
+    if dynamic_fog is not None:
+        scene_extras["dynamicFog"] = dynamic_fog
+    if visibility:
+        scene_extras["mapVisibility"] = visibility
+    if map_motions:
+        scene_extras["mapMotions"] = map_motions
+        stats["map_motions"] = len(map_motions)
+    if skipped_motions:
+        stats["skipped_map_motions"] = skipped_motions
+        for path, reason in skipped_motions.items():
+            print(f"  [warn] {space}: motion {path}: {reason}")
     if variant_by_map_id:
         scene_extras["variantByMapId"] = variant_by_map_id
     elif variant_mapping_incomplete(variant_labels, variant_by_map_id):
