@@ -18,8 +18,9 @@
 //! - `parseRecorderCamera(bytes)` → 录像者相机状态 JSON，或 `null`（结构校验未通过）。
 //!
 //! 客户端路径的已知取舍（与服务端路径的差异，均为数据可得性而非实现差异）：
-//! - 无 tank_cache / models.pb：`tank_name` 空串、`gun_pitch` 走车体 pitch 兜底、
-//!   无俯仰极限锚定（逐发质量标记如实透传）；前端可按 tank_id 自行映射展示名。
+//! - 无 tank_cache / models.pb：缺省时 `parseResult` 的 `tank_name` 为 `tank_{id}`、
+//!   `parsePlayback` 的 `vehicles[].tank_name` 为空串（均可经可选 `tankNamesJson` 注入）；
+//!   未注入 `limitsJson` 时 `gun_pitch` 走车体 pitch 兜底、无俯仰极限锚定（逐发质量标记如实透传）。
 //!   俯仰锚定与弹种反解均可由消费方经可选参数注入（`limits_json` / `shells_json`，
 //!   数据源 = 静态资产面 / `dump-shell-kinds` 产物），注入后与服务端路径同级；
 //!   `limits_json` 只含基础 models.pb 极限，实体实际携带的俯仰配件（122）由 core
@@ -29,12 +30,12 @@
 //! 纯逻辑不依赖平台 API，原生与 wasm32 同构、原生可测（tests/facets_smoke.rs）。
 
 use std::collections::HashMap;
-use std::io::Cursor;
 
-use wotb_replay_core::replay::combat::GunPitchLimits;
+use serde::Serialize;
+use wotb_replay_core::replay::combat::{GunPitchLimits, ShotReplayData, UnattachedHit};
 use wotb_replay_core::replay::model::{ReplayModel, ScanInput};
+use wotb_replay_core::replay::packets::{packet_tuples, read_raw_packets};
 use wotb_replay_core::replay::parser::ReplayParser;
-use wotb_replay_core::replay::packets::read_raw_packets;
 use wotb_replay_core::replay::playback::{PlaybackPlayer, PlaybackRenderInput};
 
 fn roster_of(summary: &wotb_replay_core::models::battle::BattleSummary) -> Vec<PlaybackPlayer> {
@@ -63,6 +64,45 @@ fn parse_tank_names(json: Option<&str>) -> HashMap<u32, String> {
         .unwrap_or_default()
 }
 
+/// 解析可选的俯仰锚定表 JSON（`{昵称: GunPitchRange}`，`limitsJson` 注入参数）。
+/// 非空但**非法**的注入 JSON → Err（fail-visible：静默当空表会让俯仰无声降级且无逐发标记可查）。
+fn parse_pitch_limits(limits_json: Option<&str>) -> anyhow::Result<GunPitchLimits> {
+    match limits_json {
+        Some(s) if !s.is_empty() => serde_json::from_str(s)
+            .map_err(|e| anyhow::anyhow!("limitsJson 非法（俯仰锚定表注入违约）: {e}")),
+        _ => Ok(GunPitchLimits::new()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OutcomeShots<'a> {
+    Raw(&'a [ShotReplayData]),
+    Annotated(serde_json::Value),
+}
+
+#[derive(Serialize)]
+struct OthersStats {
+    total_launches: usize,
+    skipped_no_endpoint: usize,
+    skipped_no_target_state: usize,
+    muzzle_fallback: usize,
+}
+
+#[derive(Serialize)]
+struct ShotReplaysOutcome<'a> {
+    shots: OutcomeShots<'a>,
+    author_path: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_error: Option<String>,
+    author_eid: u32,
+    unattached_hits: &'a [UnattachedHit],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    others: Option<OthersStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    others_error: Option<String>,
+}
+
 /// 结果能力（Result interpretation）：字节 → BattleSummary JSON。
 /// 只解析 meta + battle_results——**不读包流、不建时序模型**，单文件毫秒级，
 /// 供批量扫描与消费方 HoF 投影（HoF 不是 Agent 公开能力，见契约 v2）。
@@ -71,10 +111,7 @@ fn parse_tank_names(json: Option<&str>) -> HashMap<u32, String> {
 /// 或资产面 `tank/{id}.json` 可组装）。客户端路径无 tank_cache，缺省时 `tank_name`
 /// 为 `tank_{id}`（**不是空串**）。
 pub fn result_json(bytes: &[u8], tank_names_json: Option<&str>) -> anyhow::Result<String> {
-    let mut replay = wotbreplay_parser::replay::Replay::open(Cursor::new(bytes))?;
-    let mut summary = ReplayParser::new().parse_replay(&mut replay, "client.wotbreplay")?;
-    // arenaBonusType / 地图代号 / 客户端版本来自容器原始字节（crate 未暴露）
-    wotb_replay_core::replay::parser::apply_container_fields(&mut summary, bytes);
+    let mut summary = ReplayParser::new().parse_bytes(bytes, "client.wotbreplay")?;
 
     // 车型名表注入：只替换命中项，未命中保持 `tank_{id}`（unknown ≠ 编造）
     let names = parse_tank_names(tank_names_json);
@@ -128,33 +165,24 @@ pub fn playback_json(
     tank_names_json: Option<&str>,
     limits_json: Option<&str>,
 ) -> anyhow::Result<String> {
-    let mut replay = wotbreplay_parser::replay::Replay::open(Cursor::new(bytes))?;
-    let summary = ReplayParser::new().parse_replay(&mut replay, "client.wotbreplay")?;
-    let packets = read_raw_packets(bytes)?;
-    let packets: Vec<(u32, f32, &[u8])> = packets
-        .iter()
-        .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
-        .collect();
+    let summary = ReplayParser::new().parse_bytes(bytes, "client.wotbreplay")?;
+    let raw_packets = read_raw_packets(bytes)?;
+    let packets = packet_tuples(&raw_packets);
 
     // 俯仰锚定表注入（与 parseShotReplays 的 limitsJson 同款）：
     // {昵称: GunPitchRange}，消费方由资产面 tank/{id}.json 的**基础** pitch_limits 组装。
     // 实体实际携带的俯仰配件（122：+4°仰/+3°俯）由 core 按同 eid 的 Type5 配件串在解码时
     // 叠加，注入表不要预先含设备加成（会双重计算）。
     // 缺省空表时 gun_pitch 走 hull_pitch 兜底（坡上炮管俯仰不正确的根因）。
-    // 非空但**非法**的注入 JSON → Err（fail-visible）：静默当空表会让俯仰无声降级且
-    // 无逐发质量标记可查，属调用方契约违约而非数据边界（tankNamesJson 是展示串，仍按未注入处理）。
-    let limits: GunPitchLimits = match limits_json {
-        Some(s) if !s.is_empty() => serde_json::from_str(s)
-            .map_err(|e| anyhow::anyhow!("limitsJson 非法（俯仰锚定表注入违约）: {e}"))?,
-        _ => GunPitchLimits::new(),
-    };
+    let limits = parse_pitch_limits(limits_json)?;
     let model = ReplayModel::scan(&ScanInput {
         packets: &packets,
         roster: &roster_of(&summary),
         author_account_id: summary.author_account_id,
         pitch_limits: &limits,
     })?;
-    // 投影层身份一律取模型实体并表；车型名表由消费方可选注入（缺省空表 → tank_name 空串）
+    // 投影层身份与 comp blob 模块局部 id（turret_local/gun_local）均已在 ReplayModel::scan 并表；
+    // 车型名表由消费方可选注入（缺省空表 → tank_name 空串）
     let tank_names = parse_tank_names(tank_names_json);
     let render = PlaybackRenderInput {
         winner_team: summary.winner_team,
@@ -164,15 +192,8 @@ pub fn playback_json(
         tank_names: &tank_names,
     };
     let mut playback = wotb_replay_core::replay::playback::from_model(&model, &render)?;
-    // armorsStates 时间轴 + 逐弹弹着状态（原始包证据，与下方 comp 透传同层回填；
-    // 仅动态装甲车非空，静态车字段整体省略）
+    // armorsStates 时间轴 + 逐弹弹着状态（原始包证据，仅动态装甲车非空，静态车字段整体省略）
     wotb_replay_core::replay::playback::attach_packet_evidence(&mut playback, &packets);
-    // comp blob 模块局部 id 透传（纯回放证据，无坦克数据依赖）：消费端用
-    // 资产面 tank/{id}.json 的 configs[].turret_local/gun_local 联表，即可在客户端
-    // 路径钉定实际搭载配置（弹容 N 的上游权威 = 服务器路径的 config_idx/burst_size）。
-    let valid_tanks: Vec<u32> = summary.players.iter().map(|p| p.tank_id).collect();
-    let comps = wotb_replay_core::replay::playback::collect_comp_descriptors(&packets, &valid_tanks);
-    wotb_replay_core::replay::playback::annotate_vehicle_comp_locals(&mut playback.vehicles, &comps);
     Ok(serde_json::to_string(&playback)?)
 }
 
@@ -183,13 +204,9 @@ pub fn playback_json(
 /// 契约：DTO 冻结 v1（与 CLI 通道逐字段同构）。事件流按回放时钟升序；
 /// `Shot.target_eid` 取自弹道自带身份（服务器权威），不按昵称反查。
 pub fn ai_review_json(bytes: &[u8]) -> anyhow::Result<String> {
-    let mut replay = wotbreplay_parser::replay::Replay::open(Cursor::new(bytes))?;
-    let summary = ReplayParser::new().parse_replay(&mut replay, "client.wotbreplay")?;
-    let packets = read_raw_packets(bytes)?;
-    let packets: Vec<(u32, f32, &[u8])> = packets
-        .iter()
-        .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
-        .collect();
+    let summary = ReplayParser::new().parse_bytes(bytes, "client.wotbreplay")?;
+    let raw_packets = read_raw_packets(bytes)?;
+    let packets = packet_tuples(&raw_packets);
 
     let limits = GunPitchLimits::new();
     let model = ReplayModel::scan(&ScanInput {
@@ -238,13 +255,9 @@ pub fn shot_replays_json(
     limits_json: Option<&str>,
     shells_json: Option<&str>,
 ) -> anyhow::Result<String> {
-    let mut replay = wotbreplay_parser::replay::Replay::open(Cursor::new(bytes))?;
-    let summary = ReplayParser::new().parse_replay(&mut replay, "client.wotbreplay")?;
-    let packets = read_raw_packets(bytes)?;
-    let packets: Vec<(u32, f32, &[u8])> = packets
-        .iter()
-        .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
-        .collect();
+    let summary = ReplayParser::new().parse_bytes(bytes, "client.wotbreplay")?;
+    let raw_packets = read_raw_packets(bytes)?;
+    let packets = packet_tuples(&raw_packets);
 
     let author_nick = summary
         .players
@@ -254,13 +267,7 @@ pub fn shot_replays_json(
         .unwrap_or_default();
     let author_eid =
         wotb_replay_core::replay::combat::resolve_author_player_eid_by_nick(&packets, &author_nick);
-    // 非空但非法的注入 JSON → Err（fail-visible，与 parsePlayback 的 limitsJson 同理由：
-    // 静默当空表会让 prop2 俯仰无声降级且无逐发标记可查）
-    let limits: GunPitchLimits = match limits_json {
-        Some(s) if !s.is_empty() => serde_json::from_str(s)
-            .map_err(|e| anyhow::anyhow!("limitsJson 非法（俯仰锚定表注入违约）: {e}"))?,
-        _ => GunPitchLimits::new(),
-    };
+    let limits = parse_pitch_limits(limits_json)?;
 
     // 作者严格路径 + 他人宽松路径 + 未归属命中，一次共享扫描三路提取。strict 失败
     // 不再静默降级为空——诊断上抛，shots 仍含他人宽松路径全量（fail-visible，
@@ -272,25 +279,31 @@ pub fn shot_replays_json(
         author_eid,
         &limits,
     );
-    let (author_shots, author_error) = match bundle.author {
+    let (mut shots, author_error) = match bundle.author {
         Ok(s) => (s, None),
         Err(e) => (Vec::new(), Some(format!("{e:#}"))),
     };
     let (others, others_error) = match bundle.others {
-        Ok(o) => (Some(o), None),
+        Ok(o) => {
+            shots.extend(o.shots);
+            (
+                Some(OthersStats {
+                    total_launches: o.total_launches,
+                    skipped_no_endpoint: o.skipped_no_endpoint,
+                    skipped_no_target_state: o.skipped_no_target_state,
+                    muzzle_fallback: o.muzzle_fallback,
+                }),
+                None,
+            )
+        }
         Err(e) => (None, Some(format!("{e:#}"))),
     };
-    let unattached = bundle.unattached_hits;
-    let mut shots = author_shots;
-    if let Some(others) = &others {
-        shots.extend(others.shots.iter().cloned());
-    }
-    shots.sort_by(|a, b| a.fire_time.partial_cmp(&b.fire_time).unwrap());
+    shots.sort_by(|a, b| a.fire_time.total_cmp(&b.fire_time));
     // 动态装甲弹着态注入（additive：仅 6 辆声明车非缺省，消费方按声明门控）
     wotb_replay_core::replay::combat::attach_shot_armor_states(&mut shots, &packets);
 
     // 弹种反解注入（服务端 annotate + shell 字段注入的客户端等价）：表缺失时
-    // 原样输出（消费方按缺数据处理）；非空但非法的表 JSON → Err（fail-visible）
+    // 直接序列化结构体（跳过中间 serde_json::Value 树构造）；非空但非法的表 JSON → Err
     let shell_table: Option<serde_json::Map<String, serde_json::Value>> = shells_json
         .filter(|s| !s.is_empty())
         .map(|s| {
@@ -298,69 +311,61 @@ pub fn shot_replays_json(
                 .map_err(|e| anyhow::anyhow!("shellsJson 非法（全局弹种反解表注入违约）: {e}"))
         })
         .transpose()?;
-    let mut shots_val = serde_json::to_value(&shots)?;
-    if let Some(table) = shell_table {
-        if let Some(arr) = shots_val.as_array_mut() {
-            for v in arr.iter_mut() {
-                let shell_id = v.get("shell_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                if shell_id == 0 {
-                    continue;
-                }
-                let Some(entry) = table.get(&shell_id.to_string()) else {
-                    continue;
-                };
-                if v.get("shell_kind")
-                    .and_then(|x| x.as_str())
-                    .map(str::is_empty)
-                    .unwrap_or(true)
-                {
-                    if let Some(t) = entry.get("type").and_then(|x| x.as_str()) {
-                        v["shell_kind"] = serde_json::Value::String(t.to_string());
+    let shots_out = match shell_table {
+        None => OutcomeShots::Raw(&shots),
+        Some(table) => {
+            let mut shots_val = serde_json::to_value(&shots)?;
+            if let Some(arr) = shots_val.as_array_mut() {
+                for v in arr.iter_mut() {
+                    let shell_id = v.get("shell_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    if shell_id == 0 {
+                        continue;
                     }
+                    let Some(entry) = table.get(&shell_id.to_string()) else {
+                        continue;
+                    };
+                    if v.get("shell_kind")
+                        .and_then(|x| x.as_str())
+                        .map(str::is_empty)
+                        .unwrap_or(true)
+                    {
+                        if let Some(t) = entry.get("type").and_then(|x| x.as_str()) {
+                            v["shell_kind"] = serde_json::Value::String(t.to_string());
+                        }
+                    }
+                    v["shell"] = entry.clone();
                 }
-                v["shell"] = entry.clone();
             }
+            OutcomeShots::Annotated(shots_val)
         }
-    }
-    let mut outcome = serde_json::Map::new();
-    outcome.insert("shots".into(), shots_val);
-    outcome.insert(
-        "author_path".into(),
-        serde_json::Value::String(if author_error.is_some() {
-            "error".into()
+    };
+    let outcome = ShotReplaysOutcome {
+        shots: shots_out,
+        author_path: if author_error.is_some() {
+            "error"
         } else {
-            "ok".into()
-        }),
-    );
-    if let Some(err) = author_error {
-        outcome.insert("author_error".into(), serde_json::Value::String(err));
-    }
-    outcome.insert("author_eid".into(), serde_json::json!(author_eid));
-    // 有证据但无法归属到任何 shot 的命中通知（对应射击不在录像里 = AoI 截断）。
-    // 独立输出而不是丢弃：这些事件带受击者/伤害/结果/令牌，消费方按“未知归属”呈现。
-    outcome.insert("unattached_hits".into(), serde_json::to_value(&unattached)?);
-    // others 与 others_error 互斥：Err 仅在内部不变量破坏时出现（数据缺失按设计进
-    // skipped_* 计数），fail-visible 透传给消费方，不静默吞成空统计
-    if let Some(others) = &others {
-        outcome.insert(
-            "others".into(),
-            serde_json::json!({
-                "total_launches": others.total_launches,
-                "skipped_no_endpoint": others.skipped_no_endpoint,
-                "skipped_no_target_state": others.skipped_no_target_state,
-                "muzzle_fallback": others.muzzle_fallback,
-            }),
-        );
-    }
-    if let Some(err) = others_error {
-        outcome.insert("others_error".into(), serde_json::Value::String(err));
-    }
-    Ok(serde_json::Value::Object(outcome).to_string())
+            "ok"
+        },
+        author_error,
+        author_eid,
+        // 有证据但无法归属到任何 shot 的命中通知（对应射击不在录像里 = AoI 截断）。
+        // 独立输出而不是丢弃：这些事件带受击者/伤害/结果/令牌，消费方按“未知归属”呈现。
+        unattached_hits: &bundle.unattached_hits,
+        // others 与 others_error 互斥：Err 仅在内部不变量破坏时出现（数据缺失按设计进
+        // skipped_* 计数），fail-visible 透传给消费方，不静默吞成空统计
+        others,
+        others_error,
+    };
+    Ok(serde_json::to_string(&outcome)?)
 }
 
 #[cfg(target_arch = "wasm32")]
 mod js {
     use wasm_bindgen::prelude::*;
+
+    fn err(context: &str, e: anyhow::Error) -> JsValue {
+        JsValue::from_str(&format!("{context}: {e:#}"))
+    }
 
     /// JS 入口（结果能力）：`parseResult(new Uint8Array(fileBuffer), tankNamesJson?)`
     /// → BattleSummary JSON 字符串。只读 meta + battle_results（毫秒级），不物化全场时序。
@@ -370,7 +375,7 @@ mod js {
     #[wasm_bindgen(js_name = parseResult)]
     pub fn parse_result(bytes: &[u8], tank_names: Option<String>) -> Result<String, JsValue> {
         super::result_json(bytes, tank_names.as_deref())
-            .map_err(|e| JsValue::from_str(&format!("result parse failed: {e:#}")))
+            .map_err(|e| err("result parse failed", e))
     }
 
     /// JS 入口（轻量初始位姿）：`parseAuthorInitialPosition(new Uint8Array(fileBuffer))`
@@ -379,17 +384,15 @@ mod js {
     /// **不做**地图坐标转换、不输出 NORTH/SOUTH/WEST/EAST 等产品语义。
     #[wasm_bindgen(js_name = parseAuthorInitialPosition)]
     pub fn parse_author_initial_position(bytes: &[u8]) -> Result<String, JsValue> {
-        super::author_initial_position_json(bytes).map_err(|e| {
-            JsValue::from_str(&format!("author initial position parse failed: {e:#}"))
-        })
+        super::author_initial_position_json(bytes)
+            .map_err(|e| err("author initial position parse failed", e))
     }
 
     /// JS 入口（录像者相机）：`parseRecorderCamera(new Uint8Array(fileBuffer))`
     /// → 录像者相机状态 JSON，或 `null`（结构校验未通过）。不构建 PlaybackData。
     #[wasm_bindgen(js_name = parseRecorderCamera)]
     pub fn parse_recorder_camera(bytes: &[u8]) -> Result<String, JsValue> {
-        super::recorder_camera_json(bytes)
-            .map_err(|e| JsValue::from_str(&format!("recorder camera parse failed: {e:#}")))
+        super::recorder_camera_json(bytes).map_err(|e| err("recorder camera parse failed", e))
     }
 
     /// JS 入口（时序能力）：`parsePlayback(new Uint8Array(fileBuffer), tankNamesJson?)`
@@ -400,9 +403,13 @@ mod js {
     /// 缺省时 gun_pitch 走 hull_pitch 兜底（坡上炮管不准）；
     /// **非空但非法**的 JSON 以字符串 Error 拒绝（fail-visible，不做静默空表降级）。
     #[wasm_bindgen(js_name = parsePlayback)]
-    pub fn parse_playback(bytes: &[u8], tank_names: Option<String>, limits: Option<String>) -> Result<String, JsValue> {
+    pub fn parse_playback(
+        bytes: &[u8],
+        tank_names: Option<String>,
+        limits: Option<String>,
+    ) -> Result<String, JsValue> {
         super::playback_json(bytes, tank_names.as_deref(), limits.as_deref())
-            .map_err(|e| JsValue::from_str(&format!("playback parse failed: {e:#}")))
+            .map_err(|e| err("playback parse failed", e))
     }
 
     /// JS 入口（AI 事件数据）：`parseAiReview(new Uint8Array(fileBuffer))`
@@ -410,8 +417,7 @@ mod js {
     /// （花名册 + 归一化事件流 + 结算锚点 + 战局阶段），DTO 冻结 v1。
     #[wasm_bindgen(js_name = parseAiReview)]
     pub fn parse_ai_review(bytes: &[u8]) -> Result<String, JsValue> {
-        super::ai_review_json(bytes)
-            .map_err(|e| JsValue::from_str(&format!("ai review parse failed: {e:#}")))
+        super::ai_review_json(bytes).map_err(|e| err("ai review parse failed", e))
     }
 
     /// JS 入口（射击复现用）：`parseShotReplays(new Uint8Array(fileBuffer), limitsJson?, shellsJson?)`
@@ -435,6 +441,6 @@ mod js {
         shells: Option<String>,
     ) -> Result<String, JsValue> {
         super::shot_replays_json(bytes, limits.as_deref(), shells.as_deref())
-            .map_err(|e| JsValue::from_str(&format!("shot replay parse failed: {e:#}")))
+            .map_err(|e| err("shot replay parse failed", e))
     }
 }

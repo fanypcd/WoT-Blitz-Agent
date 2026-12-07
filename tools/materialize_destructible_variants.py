@@ -40,18 +40,7 @@ def _instances_signature(doc: dict) -> list[dict]:
 
 
 def _same_mapping(a: dict, b: dict) -> bool:
-    if _instances_signature(a) != _instances_signature(b):
-        return False
-
-    def rev(doc):
-        out = []
-        for i in doc.get("instances") or []:
-            srv = i.get("serverId")
-            if srv:
-                out.append((tuple(srv["cell"]), srv["slot"], i.get("id")))
-        return sorted(out)
-
-    return rev(a) == rev(b)
+    return _instances_signature(a) == _instances_signature(b)
 
 
 def _link_or_copy(src: Path, dst: Path) -> str:

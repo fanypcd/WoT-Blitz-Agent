@@ -59,6 +59,15 @@ USM = (1.0, 80, 2)   # radius(px@1254) / percent / threshold
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 EXPECTED_SRC_DIM = 4096
 EXPECTED_WORLD_SPAN = 600.0
+WORLD_BOUNDS = {"xMin": -300.0, "xMax": 300.0, "yMin": -300.0, "yMax": 300.0}
+ORIENTATION = "top=+Z,left=+X"
+
+
+def _frozen_recipe() -> dict:
+    return {
+        "canonDim": CANON_DIM, "quality": CANON_Q, "method": CANON_M,
+        "gain": GAIN, "softShoulder": SOFT_M, "saturation": SAT, "usm": list(USM),
+    }
 
 
 class ExportError(RuntimeError):
@@ -179,8 +188,8 @@ def export_one(pack: Path, row: dict) -> tuple[bytes, bytes, dict]:
     return data, cover_data, {"code": key, "file": name, "display": row["display"],
                               # 世界框随件落盘（contract，不搜索）：顶行 = +Z、左列 = +X，覆盖 ±300 全幅。
                               # OTA 消费侧（WotbTools `map2dOverlay.js`）据此校验"换了图但世界范围变了"。
-                              "worldBounds": {"xMin": -300.0, "xMax": 300.0, "yMin": -300.0, "yMax": 300.0},
-                              "orientation": "top=+Z,left=+X",
+                              "worldBounds": dict(WORLD_BOUNDS),
+                              "orientation": ORIENTATION,
                               "source": {"path": str(ground_path.relative_to(REPO)) if ground_path.is_relative_to(REPO) else str(ground_path),
                                          "bytes": ground_path.stat().st_size, "sha256": sha256_file(ground_path)},
                               "output": {"width": CANON_DIM, "height": CANON_DIM,
@@ -203,10 +212,10 @@ SOURCE_NAME = "map2d-source.json"
 
 
 def write_map2d(map2d_dir: Path, records: list[dict], now_iso: str) -> dict:
-    """COS 免发版通道：`map2d/<code>.webp`（与 canonical 同字节）+ `map2d/index.json`（App 的版本判据）。
+    """资产包 OTA 通道：`map2d/<code>.webp`（与 canonical 同字节）+ `map2d/index.json`（App 的版本判据）。
 
     索引是**唯一判据**：App 只按它决定"包内那份是不是最新"，字节必须与索引逐件 sha256 对齐
-    （fail closed）。上传由 `tools/upload_asset_pack_cos.py` 承担（json → no-cache、webp → max-age=3600）。
+    （fail closed），随资产包发布到资产源（Alibaba asset origin）。
 
     schemaVersion 2（2026-10-16）：逐图增 `worldBounds` + `orientation` —— 消费侧据此校验
     "换了图但世界范围变了"（只校验 sha256/尺寸是校不出来的：裁剪/补边后尺寸可以不变）。
@@ -227,8 +236,7 @@ def write_map2d(map2d_dir: Path, records: list[dict], now_iso: str) -> dict:
     index = {
         "schemaVersion": INDEX_SCHEMA,
         "generated": now_iso,
-        "recipe": {"canonDim": CANON_DIM, "quality": CANON_Q, "method": CANON_M, "gain": GAIN,
-                   "softShoulder": SOFT_M, "saturation": SAT, "usm": list(USM)},
+        "recipe": _frozen_recipe(),
         "maps": maps_entries,
     }
     (map2d_dir / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -264,13 +272,13 @@ def write_covers(pack: Path, records: list[dict], now_iso: str) -> dict:
 
 
 def maps_digest(maps: dict) -> str:
-    """29 张的聚合指纹：对排序后的 `code\\tsha256` 行做 sha256（确定性、与文件顺序无关）。"""
+    """全量地图的聚合指纹：对排序后的 `code\\tsha256` 行做 sha256（确定性、与文件顺序无关）。"""
     lines = "\n".join(f"{code}\t{maps[code]['sha256']}" for code in sorted(maps))
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
 
 def write_source_stamp(out_dir: Path, records: list[dict], index: dict, index_sha256: str) -> Path:
-    """交接给 WotbTools 的**内容元数据**：生成时刻 + 与 29 张 canonical 字节的确定性绑定。
+    """交接给 WotbTools 的**内容元数据**：生成时刻 + 与全部 canonical 字节的确定性绑定。
 
     - `contentGeneratedAt`：内容的生成时刻（= 索引 `generated`），不是构建时间。运行时用它做
       "远端是否有更新"的单调比较（`index.generated <= contentGeneratedAt ⇒ 包内就是最新的`）。
@@ -323,13 +331,14 @@ def cmd_export(args) -> int:
     total = sum(r["output"]["bytes"] for r in records)
     print(f"合计 {len(records)} 张 / {total/1024/1024:.2f} MiB")
 
-    map2d_info = None
+    map2d_info = cover_info = None
     if not args.skip_map2d:
         if args.map:
             raise ExportError("--map 单张模式不写 map2d/covers 索引（索引必须覆盖全部地图）；"
                               "要么去掉 --map，要么加 --skip-map2d 只出 staging 图")
+        generated = args.generated or now_iso()
         map2d_dir = Path(args.map2d_dir) if args.map2d_dir else pack / "map2d"
-        index = write_map2d(map2d_dir, records, args.generated or now_iso())
+        index = write_map2d(map2d_dir, records, generated)
         idx_bytes = (map2d_dir / "index.json").read_bytes()
         index_sha = hashlib.sha256(idx_bytes).hexdigest()
         stamp = write_source_stamp(Path(args.out), records, index, index_sha)
@@ -341,7 +350,7 @@ def cmd_export(args) -> int:
                       "generated": index["generated"]}
         print(f"map2d → {map2d_dir}（{len(index['maps'])} 张 + index.json，generated {index['generated']}）")
         print(f"内容时间戳 → {stamp}（contentGeneratedAt = {index['generated']}）")
-        cover_index = write_covers(pack, records, args.generated or now_iso())
+        cover_index = write_covers(pack, records, generated)
         cover_info = {"dir": str(pack / "cover"), "index": "cover/index.json",
                       "entries": len(cover_index["maps"]), "generated": cover_index["generated"]}
         print(f"covers → {pack / 'cover'}（{len(cover_index['maps'])} 张 + index.json）")
@@ -356,10 +365,9 @@ def cmd_export(args) -> int:
             provenance = {"upstream_commit": pm.get("upstream_commit"), "pack_generated": pm.get("generated")}
         man_path.write_text(json.dumps({
             "tool": "tools/export_2d_basemaps.py", "tool_version": TOOL_VERSION,
-            "recipe": {"canonDim": CANON_DIM, "quality": CANON_Q, "method": CANON_M,
-                       "gain": GAIN, "softShoulder": SOFT_M, "saturation": SAT, "usm": list(USM)},
+            "recipe": _frozen_recipe(),
             "provenance": provenance, "map2d": map2d_info, "covers": cover_info,
-            "files": [{k: v for k, v in r.items() if k != "_out_path"} for r in records],
+            "files": [{k: v for k, v in r.items() if not k.startswith("_")} for r in records],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
         print("manifest →", man_path)
     return 0
@@ -371,8 +379,7 @@ def cmd_verify(args) -> int:
     rows = {r["code"]: r for r in registry_all(pack)}
     man = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     recipe = man["recipe"]
-    frozen = {"canonDim": CANON_DIM, "quality": CANON_Q, "method": CANON_M, "gain": GAIN,
-              "softShoulder": SOFT_M, "saturation": SAT, "usm": list(USM)}
+    frozen = _frozen_recipe()
     if recipe != frozen:
         raise ExportError(f"manifest 配方 {recipe} ≠ 工具常量 {frozen}——先确认用哪套配方")
     bad = []
@@ -393,8 +400,9 @@ def cmd_verify(args) -> int:
         if fresh["output"]["sha256"] != rec["output"]["sha256"] or data != disk.read_bytes():
             bad.append(f"{code}: 重算结果与已发布字节不一致（配方或依赖版本变了？）")
             continue
-        if not cover_disk.is_file() or sha256_file(cover_disk) != fresh["cover"]["sha256"]:
-            bad.append(f"{code}: pack cover.webp 缺失或 sha256 不符")
+        if not cover_disk.is_file() or sha256_file(cover_disk) != fresh["cover"]["sha256"] \
+                or cover_data != cover_disk.read_bytes():
+            bad.append(f"{code}: pack cover.webp 缺失或字节/sha256 不符")
     if not args.skip_map2d:
         map2d_dir = Path(args.map2d_dir) if args.map2d_dir else pack / "map2d"
         bad += verify_map2d(map2d_dir, out, rows, len(rows))
@@ -427,12 +435,11 @@ def verify_map2d(map2d_dir: Path, out: Path, rows: dict, expect: int) -> list[st
     bad: list[str] = []
     if idx.get("schemaVersion") != INDEX_SCHEMA:
         bad.append(f"index schemaVersion {idx.get('schemaVersion')} ≠ {INDEX_SCHEMA}")
-    recipe = {k: idx.get("recipe", {}).get(k) for k in
-              ("canonDim", "quality", "method", "gain", "softShoulder", "saturation", "usm")}
+    frozen = _frozen_recipe()
+    recipe = {k: idx.get("recipe", {}).get(k) for k in frozen}
     if recipe["usm"] is not None:
         recipe["usm"] = list(recipe["usm"])
-    if recipe != {"canonDim": CANON_DIM, "quality": CANON_Q, "method": CANON_M, "gain": GAIN,
-                  "softShoulder": SOFT_M, "saturation": SAT, "usm": list(USM)}:
+    if recipe != frozen:
         bad.append(f"index.recipe {recipe} 与工具常量不符")
     stamp_path = out / SOURCE_NAME
     if not stamp_path.is_file():
@@ -480,11 +487,10 @@ def verify_map2d(map2d_dir: Path, out: Path, rows: dict, expect: int) -> list[st
             bad.append(f"{code}: map2d 字节与 index 记录不符")
         # 几何契约（schemaVersion 2）：世界框/取向随件落盘，且与**真实像素**一致。
         # 只校验 sha256/尺寸是校不出"裁剪/补边/换框"的（尺寸可以不变）——这里补齐。
-        if entry.get("orientation") != "top=+Z,left=+X":
+        if entry.get("orientation") != ORIENTATION:
             bad.append(f"{code}: index orientation 缺失/不符（{entry.get('orientation')!r}）")
         wb = entry.get("worldBounds") if isinstance(entry.get("worldBounds"), dict) else {}
-        if any(abs(float(wb.get(k, 1e9)) - v) > 1e-6 for k, v in
-               (("xMin", -300.0), ("xMax", 300.0), ("yMin", -300.0), ("yMax", 300.0))):
+        if any(abs(float(wb.get(k, 1e9)) - v) > 1e-6 for k, v in WORLD_BOUNDS.items()):
             bad.append(f"{code}: index worldBounds 不是 ±300（{wb or '缺'}）")
         try:
             size = Image.open(p).size
@@ -551,7 +557,8 @@ def main() -> int:
     ap.add_argument("--skip-map2d", action="store_true", help="只出 canonical staging，不写 map2d 索引")
     ap.add_argument("--generated", help="覆盖 index.json 的 generated 时间戳（ISO-8601Z；复现/测试用）")
     ap.add_argument("--map", help="只导出单张（地图 key，如 canal）")
-    ap.add_argument("--wotbtools", help="WotbTools 检出根目录（默认 ../WotbTools 或 WOTBTOOLS_DIR）")
+    ap.add_argument("--wotbtools",
+                    help="（deprecated，v3 起清单改从 pack index 读取；保留参数位防调用方破坏）")
     ap.add_argument("--verify", action="store_true", help="只读校验：按 manifest 逐张重算比对")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()

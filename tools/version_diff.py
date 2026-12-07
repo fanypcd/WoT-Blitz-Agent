@@ -29,15 +29,19 @@ WotbTools 版本变更页的静态 diff 工件：
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
-import os
 import pathlib
 import re
 import sys
 from collections import Counter, defaultdict
 from typing import Any
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from common_io import atomic_write_json, read_glb_json, sha256_file  # noqa: E402
 
 SCHEMA = 1
 TOOL_VERSION = "0.2.1"
@@ -66,18 +70,7 @@ def load_json(path: pathlib.Path) -> Any:
 
 
 def write_json(path: pathlib.Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    atomic_write_json(path, data, indent=1, trailing_newline=True)
 
 
 def is_num(value: Any) -> bool:
@@ -111,6 +104,19 @@ def add_change(changes: list[dict], path: str, old: Any, new: Any, category: str
 
 def schema_bucket() -> dict[str, Counter]:
     return {"added": Counter(), "removed": Counter()}
+
+
+def compare_scalar(old: Any, new: Any, path: str, category: str,
+                   changes: list[dict], schema: dict[str, Counter],
+                   schema_path: str | None = None) -> None:
+    """标量/整体值比对：单侧为 None 归 schema，双侧有值且不等进 changes。"""
+    if old is None and new is None:
+        return
+    if old is None or new is None:
+        schema["removed" if new is None else "added"][schema_path or path] += 1
+        return
+    if not same_value(old, new):
+        add_change(changes, path, old, new, category)
 
 
 def compare_into(old: Any, new: Any, path: str, category: str,
@@ -246,31 +252,15 @@ def diff_summary(base: dict, target: dict) -> tuple[list[dict], dict[str, Counte
     schema = schema_bucket()
     unresolved: list[str] = []
     for field, category in SUMMARY_FIELDS:
-        old = base.get(field)
-        new = target.get(field)
-        if old is None and new is None:
-            continue
-        if old is None or new is None:
-            schema["removed" if new is None else "added"][field] += 1
-            continue
-        if not same_value(old, new):
-            add_change(changes, field, old, new, category)
+        compare_scalar(base.get(field), target.get(field), field, category, changes, schema)
 
     old_armor = base.get("armor") or {}
     new_armor = target.get("armor") or {}
     for module in ("hull", "turret"):
         for face in ("front", "sides", "rear"):
-            path = f"armor.{module}.{face}"
             key = f"{module}_{face}"
-            old = old_armor.get(key)
-            new = new_armor.get(key)
-            if old is None and new is None:
-                continue
-            if old is None or new is None:
-                schema["removed" if new is None else "added"][path] += 1
-                continue
-            if not same_value(old, new):
-                add_change(changes, path, old, new, "armor")
+            compare_scalar(old_armor.get(key), new_armor.get(key),
+                           f"armor.{module}.{face}", "armor", changes, schema)
 
     old_shells, old_dup = paired_by_key(base.get("shells") or [], lambda s: s.get("shell_type"))
     new_shells, new_dup = paired_by_key(target.get("shells") or [], lambda s: s.get("shell_type"))
@@ -284,15 +274,8 @@ def diff_summary(base: dict, target: dict) -> tuple[list[dict], dict[str, Counte
             schema["removed" if new is None else "added"][f"shells.{shell_type}"] += 1
             continue
         for field in SUMMARY_SHELL_FIELDS:
-            old_value = old.get(field)
-            new_value = new.get(field)
-            if old_value is None and new_value is None:
-                continue
-            if old_value is None or new_value is None:
-                schema["removed" if new_value is None else "added"][f"{path}.{field}"] += 1
-                continue
-            if not same_value(old_value, new_value):
-                add_change(changes, f"{path}.{field}", old_value, new_value, "firepower")
+            compare_scalar(old.get(field), new.get(field),
+                           f"{path}.{field}", "firepower", changes, schema)
     return changes, schema, unresolved
 
 
@@ -483,15 +466,7 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
         changes: list[dict] = []
         schema = schema_bucket()
         for field, category in CONFIG_FIELDS.items():
-            old_value = old.get(field)
-            new_value = new.get(field)
-            if old_value is None and new_value is None:
-                continue
-            if old_value is None or new_value is None:
-                schema["removed" if new_value is None else "added"][field] += 1
-                continue
-            if not same_value(old_value, new_value):
-                add_change(changes, field, old_value, new_value, category)
+            compare_scalar(old.get(field), new.get(field), field, category, changes, schema)
         for field in CONFIG_ARMOR_FIELDS:
             # 配置级装甲板：进 armor 分类，但装甲小窗口仍读顶层 armor_model。
             if field in ("gun_spaced", "turret_spaced"):
@@ -500,13 +475,7 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
             else:
                 old_value = old.get(field)
                 new_value = new.get(field)
-            if old_value is None and new_value is None:
-                continue
-            if old_value is None or new_value is None:
-                schema["removed" if new_value is None else "added"][field] += 1
-                continue
-            if not same_value(old_value, new_value):
-                add_change(changes, field, old_value, new_value, "armor")
+            compare_scalar(old_value, new_value, field, "armor", changes, schema)
         # engines: 按显示名配对；功率/起火率变化算 mobility。
         old_engines, old_engine_dup = paired_by_key(old.get("engines") or [], lambda e: e.get("name"))
         new_engines, new_engine_dup = paired_by_key(new.get("engines") or [], lambda e: e.get("name"))
@@ -526,14 +495,9 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
                 })
                 continue
             for field in ("power", "fire_chance"):
-                old_value = old_engine.get(field)
-                new_value = new_engine.get(field)
-                if old_value is None and new_value is None:
-                    continue
-                if old_value is None or new_value is None:
-                    schema["removed" if new_value is None else "added"][f"engines.{field}"] += 1
-                elif not same_value(old_value, new_value):
-                    add_change(changes, f"engines.{name}.{field}", old_value, new_value, "mobility")
+                compare_scalar(old_engine.get(field), new_engine.get(field),
+                               f"engines.{name}.{field}", "mobility", changes, schema,
+                               schema_path=f"engines.{field}")
         # shells: 按 type 配对；同 type 重复时用 type_id 细分。
         old_shells, old_shell_dup = paired_by_key(old.get("shells") or [], lambda s: s.get("type"))
         new_shells, new_shell_dup = paired_by_key(new.get("shells") or [], lambda s: s.get("type"))
@@ -553,14 +517,8 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
                 })
                 continue
             for field in CONFIG_SHELL_FIELDS:
-                old_value = old_shell.get(field)
-                new_value = new_shell.get(field)
-                if old_value is None and new_value is None:
-                    continue
-                if old_value is None or new_value is None:
-                    schema["removed" if new_value is None else "added"][f"shells.{shell_type}.{field}"] += 1
-                elif not same_value(old_value, new_value):
-                    add_change(changes, f"shells.{shell_type}.{field}", old_value, new_value, "firepower")
+                compare_scalar(old_shell.get(field), new_shell.get(field),
+                               f"shells.{shell_type}.{field}", "firepower", changes, schema)
         # 未识别字段：双方都有且变化 → other；单侧 → schema。
         for field in sorted(set(old) | set(new)):
             if field in CONFIG_FIELDS or field in CONFIG_ARMOR_FIELDS or field in CONFIG_IGNORED:
@@ -615,18 +573,18 @@ def research_modules(pack: pathlib.Path) -> dict[str, dict]:
     return out
 
 
-def vehicle_stem_index(pack: pathlib.Path) -> dict[str, dict]:
+def _vehicle_stem_index_from_docs(docs: dict[str, dict]) -> dict[str, dict]:
     out: dict[str, dict] = {}
-    tree_dir = pack / "research" / "tech_tree"
-    if not tree_dir.is_dir():
-        return out
-    for path in sorted(tree_dir.glob("*.json")):
-        doc = load_json(path)
+    for doc in docs.values():
         for node in doc.get("nodes") or []:
             stem = node.get("stem")
             if stem:
                 out[str(stem)] = {"tankId": node.get("tankId"), "name": stem}
     return out
+
+
+def vehicle_stem_index(pack: pathlib.Path) -> dict[str, dict]:
+    return _vehicle_stem_index_from_docs(tech_tree_docs(pack))
 
 
 def module_flat(entry: dict) -> tuple[dict, list]:
@@ -1454,8 +1412,6 @@ MAP_FAMILIES: dict[str, set[str]] = {
     "destructibles": {"destructibles.json"},
 }
 
-MAP_PRESENTATION = {"ground.webp", "mini.webp"}
-
 
 def repo_map_spaces() -> dict[int, str]:
     """map_index.json（打包器输入）的 map_id → space 映射；用于把变体并回 base 图。"""
@@ -1528,30 +1484,18 @@ def diff_destructibles(old_path: pathlib.Path, new_path: pathlib.Path) -> dict:
         new_item = new_instances[instance_id]
         old_collision = old_item.get("collision") or {}
         new_collision = new_item.get("collision") or {}
-        for field in ("health",):
-            old_value = old_collision.get(field)
-            new_value = new_collision.get(field)
-            if old_value is not None and new_value is not None and not same_value(old_value, new_value):
-                out["healthChanged"] += 1
-                if len(out["healthChanges"]) < 200:
-                    out["healthChanges"].append({
-                        "id": instance_id,
-                        "field": f"collision.{field}",
-                        "position": new_item.get("pos") or old_item.get("pos"),
-                        "old": old_value,
-                        "new": new_value,
-                    })
         old_type = old_item.get("type") or {}
         new_type = new_item.get("type") or {}
-        for field in ("health",):
-            old_value = old_type.get(field)
-            new_value = new_type.get(field)
+        for prefix, old_part, new_part in (("collision", old_collision, new_collision),
+                                           ("type", old_type, new_type)):
+            old_value = old_part.get("health")
+            new_value = new_part.get("health")
             if old_value is not None and new_value is not None and not same_value(old_value, new_value):
                 out["healthChanged"] += 1
                 if len(out["healthChanges"]) < 200:
                     out["healthChanges"].append({
                         "id": instance_id,
-                        "field": f"type.{field}",
+                        "field": f"{prefix}.health",
                         "position": new_item.get("pos") or old_item.get("pos"),
                         "old": old_value,
                         "new": new_value,
@@ -1577,18 +1521,8 @@ def glb_scene_instances(path: pathlib.Path) -> dict | None:
     """场景物件实例统计（导出器契约：GLB 每个实例 = 一个带 mesh 的节点，
     节点名 = 来源 sc2 物件名）。返回 {count, names(Counter)}；缺失/非 GLB 返回 None。"""
     try:
-        data = path.read_bytes()
-    except OSError:
-        return None
-    if len(data) < 20 or data[:4] != b"glTF":
-        return None
-    try:
-        # GLB 头：magic(4) version(4) length(4) → JSON chunk: length(4) type(4 "JSON") data。
-        json_len = int.from_bytes(data[12:16], "little")
-        if data[16:20] != b"JSON":
-            return None
-        doc = json.loads(data[20:20 + json_len].decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+        doc = read_glb_json(path)
+    except (OSError, ValueError, UnicodeDecodeError):
         # 非 GLB/截断/伪 GLB：计数口径不适用，返回 None（fail-closed）。
         return None
     names = Counter(str(node.get("name") or "") for node in doc.get("nodes", []) if "mesh" in node)
@@ -1800,36 +1734,30 @@ def diff_maps(old_pack: pathlib.Path, new_pack: pathlib.Path,
     new_ids = {map_id for values in new_groups.values() for map_id, _ in values}
     old_bases = set(old_groups)
     new_bases = set(new_groups)
-    for base in sorted(new_bases - old_bases):
-        values = new_groups[base]
-        base_id, entry = values[0]
-        base_key = min((str(e.get("key")) for _, e in values if e.get("key")), key=lambda k: (len(k), k), default=base)
-        out["added"].append({
-            "mapId": base_id,
-            "key": base_key,
-            "display": entry.get("display") or base_key,
-            "mapIds": [map_id for map_id, _ in values],
-        })
-    for base in sorted(old_bases - new_bases):
-        values = old_groups[base]
-        base_id, entry = values[0]
-        base_key = min((str(e.get("key")) for _, e in values if e.get("key")), key=lambda k: (len(k), k), default=base)
-        out["removed"].append({
-            "mapId": base_id,
-            "key": base_key,
-            "display": entry.get("display") or base_key,
-            "mapIds": [map_id for map_id, _ in values],
-        })
-    for map_id in sorted(new_ids - old_ids):
-        found = next((e for values in new_groups.values() for mid, e in values if mid == map_id), None)
-        base = spaces.get(map_id) or (str(found.get("variantKey") or found.get("key")) if found else None)
-        if found and base in old_bases:
-            out["variantAdded"].append({"mapId": map_id, "key": found.get("key"), "display": found.get("display")})
-    for map_id in sorted(old_ids - new_ids):
-        found = next((e for values in old_groups.values() for mid, e in values if mid == map_id), None)
-        base = spaces.get(map_id) or (str(found.get("variantKey") or found.get("key")) if found else None)
-        if found and base in new_bases:
-            out["variantRemoved"].append({"mapId": map_id, "key": found.get("key"), "display": found.get("display")})
+    for bucket, diff_bases, src_groups in (
+        ("added", new_bases - old_bases, new_groups),
+        ("removed", old_bases - new_bases, old_groups),
+    ):
+        for base in sorted(diff_bases):
+            values = src_groups[base]
+            base_id, entry = values[0]
+            base_key = min((str(e.get("key")) for _, e in values if e.get("key")),
+                           key=lambda k: (len(k), k), default=base)
+            out[bucket].append({
+                "mapId": base_id,
+                "key": base_key,
+                "display": entry.get("display") or base_key,
+                "mapIds": [map_id for map_id, _ in values],
+            })
+    for bucket, diff_ids, src_groups, other_bases in (
+        ("variantAdded", new_ids - old_ids, new_groups, old_bases),
+        ("variantRemoved", old_ids - new_ids, old_groups, new_bases),
+    ):
+        for map_id in sorted(diff_ids):
+            found = next((e for values in src_groups.values() for mid, e in values if mid == map_id), None)
+            base = spaces.get(map_id) or (str(found.get("variantKey") or found.get("key")) if found else None)
+            if found and base in other_bases:
+                out[bucket].append({"mapId": map_id, "key": found.get("key"), "display": found.get("display")})
 
     for group in sorted(set(old_groups) & set(new_groups)):
         result = _map_group_result(old_pack, new_pack, old_manifest, new_manifest,
@@ -1841,12 +1769,8 @@ def diff_maps(old_pack: pathlib.Path, new_pack: pathlib.Path,
         out[kind].append(row)
         if detail is not None:
             out.setdefault("_details", {}).setdefault(row["mapId"], detail)
-    out["added"].sort(key=lambda item: item["mapId"])
-    out["removed"].sort(key=lambda item: item["mapId"])
-    out["variantAdded"].sort(key=lambda item: item["mapId"])
-    out["variantRemoved"].sort(key=lambda item: item["mapId"])
-    out["maps"].sort(key=lambda item: item["mapId"])
-    out["presentationOnly"].sort(key=lambda item: item["mapId"])
+    for bucket in ("added", "removed", "variantAdded", "variantRemoved", "maps", "presentationOnly"):
+        out[bucket].sort(key=lambda item: item["mapId"])
     return out
 
 
@@ -1971,6 +1895,14 @@ def tank_chips(changes: list[dict], armor_model: dict | None = None,
     return chips
 
 
+def _tank_model_changed(tank_id: str, old_manifest: dict, new_manifest: dict) -> bool:
+    return any(
+        old_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
+        != new_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
+        for name in ("model.glb", "collision.glb")
+    )
+
+
 def diff_tank(
     tank_id: str,
     old_cache: dict,
@@ -1984,6 +1916,8 @@ def diff_tank(
     old_vehicles: dict,
     new_vehicles: dict,
     loadout_changes: list[dict] | None = None,
+    *,
+    model_changed: bool | None = None,
 ) -> dict | None:
     changes = list(loadout_changes or [])
     schema = schema_bucket()
@@ -2000,10 +1934,7 @@ def diff_tank(
     for kind in ("unpairedOld", "unpairedNew"):
         for key in configs.get(kind) or []:
             unresolved.append(f"configs.{kind}:{key}")
-    merge_schema(schema, {
-        "added": Counter(configs["schema"]["added"]),
-        "removed": Counter(configs["schema"]["removed"]),
-    })
+    merge_schema(schema, configs["schema"])
 
     geometry: dict[str, bool] = {}
     for field in ("collision_boxes", "gun_collision", "model_origins"):
@@ -2018,16 +1949,9 @@ def diff_tank(
         geometry[field] = changed
         if changed:
             changes.append({"path": field, "category": "geometry", "old": "changed", "new": "changed"})
-    for field in ("hull_spaced", "initial_turret_rotation"):
-        old_value = (old_tank or {}).get(field)
-        new_value = (new_tank or {}).get(field)
-        if old_value is None and new_value is None:
-            continue
-        if old_value is None or new_value is None:
-            schema["removed" if new_value is None else "added"][field] += 1
-        elif not same_value(old_value, new_value):
-            changes.append({"path": field, "category": "armor" if field == "hull_spaced" else "firepower",
-                            "old": old_value, "new": new_value})
+    for field, category in (("hull_spaced", "armor"), ("initial_turret_rotation", "firepower")):
+        compare_scalar((old_tank or {}).get(field), (new_tank or {}).get(field),
+                       field, category, changes, schema)
     # 未识别顶层字段
     handled = {
         "configs", "armor_model", "armor", "shells", "hp", "speed_forward", "speed_reverse",
@@ -2052,11 +1976,8 @@ def diff_tank(
     changes.extend(research.pop("tankChanges"))
     unresolved.extend(research.get("unresolved") or [])
 
-    model_changed = any(
-        old_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
-        != new_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
-        for name in ("model.glb", "collision.glb")
-    )
+    if model_changed is None:
+        model_changed = _tank_model_changed(tank_id, old_manifest, new_manifest)
     suspension_changed = old_manifest.get(f"suspension/{tank_id}.json", {}).get("sha256") != new_manifest.get(f"suspension/{tank_id}.json", {}).get("sha256")
     tread_changed = old_manifest.get(f"tread/{tank_id}.json", {}).get("sha256") != new_manifest.get(f"tread/{tank_id}.json", {}).get("sha256")
     image_changed = old_manifest.get(f"tank_images/{tank_id}.webp", {}).get("sha256") != new_manifest.get(f"tank_images/{tank_id}.webp", {}).get("sha256")
@@ -2140,10 +2061,10 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
     new_research = research_modules(target_dir)
     old_items = item_catalogs(base_dir)
     new_items = item_catalogs(target_dir)
-    old_vehicles = vehicle_stem_index(base_dir)
-    new_vehicles = vehicle_stem_index(target_dir)
     old_tree = tech_tree_docs(base_dir)
     new_tree = tech_tree_docs(target_dir)
+    old_vehicles = _vehicle_stem_index_from_docs(old_tree)
+    new_vehicles = _vehicle_stem_index_from_docs(new_tree)
 
     old_ids = set(old_cache)
     new_ids = set(new_cache)
@@ -2175,40 +2096,28 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
         new_tank = load_json(target_dir / "tank" / f"{tank_id}.json") if (target_dir / "tank" / f"{tank_id}.json").is_file() else None
         old_modules = old_research.get(tank_id)
         new_modules = new_research.get(tank_id)
+        model_changed = _tank_model_changed(tank_id, old_manifest, new_manifest)
         detail = diff_tank(
             tank_id, old_cache[tank_id], new_cache[tank_id], old_tank, new_tank,
             old_manifest, new_manifest,
             old_modules, new_modules, old_vehicles, new_vehicles,
             diff_loadout(old_items, new_items, old_modules, new_modules, old_tank, new_tank),
-        )
-        model_changed = any(
-            old_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
-            != new_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
-            for name in ("model.glb", "collision.glb")
+            model_changed=model_changed,
         )
         if detail is None:
             if model_changed:
                 model_only.append(model_row(tank_id))
-            if old_tank != new_tank or old_research.get(tank_id) != new_research.get(tank_id) or model_changed:
+            if old_tank != new_tank or old_modules != new_modules or model_changed:
                 technical_only += 1
             continue
+        merge_schema(schema, detail["schema"])
+        merge_schema(schema, detail["research"]["schema"])
+        unresolved.extend(detail["unresolved"])
         if detail.get("_schemaOnly"):
-            merge_schema(schema, {
-                "added": Counter(detail["schema"]["added"]),
-                "removed": Counter(detail["schema"]["removed"]),
-            })
-            merge_schema(schema, detail["research"]["schema"])
-            unresolved.extend(detail["unresolved"])
             technical_only += 1
             if model_changed:
                 model_only.append(model_row(tank_id))
             continue
-        merge_schema(schema, {
-            "added": Counter(detail["schema"]["added"]),
-            "removed": Counter(detail["schema"]["removed"]),
-        })
-        merge_schema(schema, detail["research"]["schema"])
-        unresolved.extend(detail["unresolved"])
         if detail["configs"]["changed"]:
             config_changed += 1
         if detail["armor"]["model"]["changed"]:

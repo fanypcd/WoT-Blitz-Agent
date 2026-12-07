@@ -2,7 +2,7 @@
 //! 数据来自 [`crate::replay::playback`] 的 0.1s 网格时间线（`/api/playback/data`）。
 //!
 //! 与 3D 装甲查看器（viewer.rs）共享的约定：
-//! - Three.js 离线 vendor（web/vendor/three），importmap 按 base_prefix 拼接；
+//! - 前端播放器为 Vue SPA（frontend/dist 嵌入产物，npm 打包 Three.js）；
 //! - 游戏系 → 场景系 = x 取负、yaw 取负（镜像，viewer world=1 同款；pitch 不取反）；
 //! - 低模局部 forward = +Z（BW yaw = atan2(x,z)，推导与 negX/negAng 自洽）；
 //! - GLB 姿态与 viewer world 模式同构：根 = poseFromYPR(−yaw, pitch, 0)
@@ -28,42 +28,30 @@ const CACHE_MAX: usize = 4;
 
 // ---------- 数据构建 + 缓存 ----------
 
-type Cache = Mutex<Vec<(String, Arc<Vec<u8>>)>>;
-static CACHE: OnceLock<Cache> = OnceLock::new();
-/// gzip 响应缓存（与 JSON 缓存同键）。
-/// 值为 Arc<Bytes>（克隆 = 引用计数，跨请求零拷贝；Body 本身非 Sync 不能入 static）
+/// gzip 响应缓存（按回放规范路径键；Arc<Bytes> 克隆 = 引用计数，跨请求零拷贝）。
 type GzCacheEntry = (String, Arc<axum::body::Bytes>);
 static GZ_BYTES_CACHE: OnceLock<Mutex<Vec<GzCacheEntry>>> = OnceLock::new();
 
-fn cache() -> &'static Cache {
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+fn gz_cache() -> &'static Mutex<Vec<GzCacheEntry>> {
+    GZ_BYTES_CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn cache_put(c: &'static Cache, key: String, v: Arc<Vec<u8>>) {
-    let mut c = c.lock().unwrap();
-    c.insert(0, (key, v));
-    c.truncate(CACHE_MAX);
+fn canonical_key(path: &Path) -> String {
+    path.canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string()
 }
 
-/// 解析回放 → PlaybackData → 未压缩 JSON 字节（缓存命中直接返回）。
+/// 解析回放 → PlaybackData → 未压缩 JSON 字节（响应端缓存见 [`GZ_BYTES_CACHE`]）。
 /// TankResolver 由调用方注入（web = AppState mtime 缓存实例；standalone = 自建；
 /// None 回退进程级 GLOBAL_RESOLVER）。
 pub fn build_playback_json(
     path: &Path,
     resolver: Option<Arc<TankResolver>>,
-) -> anyhow::Result<Arc<Vec<u8>>> {
-    let key = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    if let Some((_, v)) = cache().lock().unwrap().iter().find(|(k, _)| k == &key) {
-        return Ok(v.clone());
-    }
-    let json = build_playback_json_uncached(path, &key, resolver)?;
-    let arc = Arc::new(json);
-    cache_put(cache(), key, arc.clone());
-    Ok(arc)
+) -> anyhow::Result<Vec<u8>> {
+    let key = canonical_key(path);
+    build_playback_json_uncached(path, &key, resolver)
 }
 
 fn build_playback_json_uncached(
@@ -151,7 +139,7 @@ fn build_playback_json_uncached(
         tank_names,
     };
     let mut pb = crate::replay::playback::build_playback_data(&input)?;
-    // 实际搭载：comp blob（确定性）优先，弹种/血量推断回退（comps 已在锚定表构建时收集）
+    // 实际搭载：comp blob 精确对号（comps 已在锚定表构建时收集；缺失则 fail-closed）
     if !comps.is_empty() {
         eprintln!(
             "[playback] comp 描述符: {} 条（updateArena subtype 1）",
@@ -277,34 +265,21 @@ pub async fn playback_data_response(
     }
 }
 
-/// [`playback_data_response`] 的阻塞实现：JSON 构建（自带缓存）→ gzip（结果缓存）。
+/// [`playback_data_response`] 的阻塞实现：缓存命中零拷贝返回，未命中构建 JSON → gzip 入缓存。
 fn playback_gzip_blocking(
     path: &Path,
     resolver: Option<std::sync::Arc<TankResolver>>,
 ) -> anyhow::Result<axum::body::Bytes> {
-    let key = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    if let Some((_, b)) = GZ_BYTES_CACHE
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(k, _)| k == &key)
-    {
+    let key = canonical_key(path);
+    if let Some((_, b)) = gz_cache().lock().unwrap().iter().find(|(k, _)| k == &key) {
         return Ok((**b).clone());
     }
-    let json = build_playback_json(path, resolver)?;
+    let json = build_playback_json_uncached(path, &key, resolver)?;
     let gz = gzip_bytes(&json);
     // Bytes::from(Vec) 取所有权零拷贝；Bytes 克隆共享底层缓冲
     let bytes = Arc::new(axum::body::Bytes::from(gz));
     let out = (*bytes).clone();
-    let mut c = GZ_BYTES_CACHE
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap();
+    let mut c = gz_cache().lock().unwrap();
     c.insert(0, (key, bytes));
     c.truncate(CACHE_MAX);
     Ok(out)
@@ -327,15 +302,27 @@ fn map_query_param(q: &HashMap<String, String>) -> String {
     q.get("name").cloned().unwrap_or_default()
 }
 
-/// GET /api/playback/map?id=19 —— 地图底图（提取/覆盖/缓存链路见
-/// [`crate::wargaming::map_assets`]；不可用时仍 404，前端回退程序生成网格）。
-/// `&res=mini` 伺服客户端小地图（低画质档地面：缓存→客户端提取→高清兜底）
+/// 在 blocking 线程池中执行同步地图资产响应构建，join 失败统一返回 500。
+async fn spawn_map_asset(
+    label: &'static str,
+    f: impl FnOnce() -> Response + Send + 'static,
+) -> Response {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| {
+        (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{label} task failed"),
+        )
+            .into_response()
+    })
+}
+
+/// GET /api/playback/map?id=19 —— 地图底图（`&res=mini` 伺服客户端小地图）。
 pub async fn playback_map_handler(
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
     let map = map_query_param(&q);
     let mini = q.get("res").map(|s| s.as_str()) == Some("mini");
-    tokio::task::spawn_blocking(move || {
+    spawn_map_asset("map", move || {
         if mini {
             crate::wargaming::map_assets::map_minimap_response(&map)
         } else {
@@ -343,85 +330,51 @@ pub async fn playback_map_handler(
         }
     })
     .await
-    .unwrap_or_else(|_| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "map task failed",
-        )
-            .into_response()
-    })
 }
 
-/// GET /api/playback/terrain?id=19 —— 高度场地形（u16 LE + X-Terrain-Meta；
-/// 不可用 404，前端回退 2D 底图平面）
+/// GET /api/playback/terrain?id=19 —— 高度场地形（u16 LE + X-Terrain-Meta）。
 pub async fn playback_terrain_handler(
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
     let map = map_query_param(&q);
-    tokio::task::spawn_blocking(move || crate::wargaming::map_assets::terrain_response(&map))
-        .await
-        .unwrap_or_else(|_| {
-            (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "terrain task failed",
-            )
-                .into_response()
-        })
+    spawn_map_asset("terrain", move || {
+        crate::wargaming::map_assets::terrain_response(&map)
+    })
+    .await
 }
 
-/// GET /api/playback/groundmeta?id=19 —— 地表分层合成参数（缺失 404，
-/// 前端回退整图烘焙）
+/// GET /api/playback/groundmeta?id=19 —— 地表分层合成参数。
 pub async fn playback_groundmeta_handler(
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
     let map = map_query_param(&q);
-    tokio::task::spawn_blocking(move || {
+    spawn_map_asset("ground meta", move || {
         crate::wargaming::map_assets::ground_layers_meta_response(&map)
     })
     .await
-    .unwrap_or_else(|_| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "ground meta task failed",
-        )
-            .into_response()
-    })
 }
 
-/// GET /api/playback/groundtex?id=19&k=cm|tile|mask|hmap —— 地表分层贴图
+/// GET /api/playback/groundtex?id=19&k=cm|tile|mask|hmap —— 地表分层贴图。
 pub async fn playback_groundtex_handler(
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
     let map = map_query_param(&q);
     let layer = q.get("k").cloned().unwrap_or_default();
-    tokio::task::spawn_blocking(move || {
+    spawn_map_asset("ground tex", move || {
         crate::wargaming::map_assets::ground_layer_response(&map, &layer)
     })
     .await
-    .unwrap_or_else(|_| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "ground tex task failed",
-        )
-            .into_response()
-    })
 }
 
-/// GET /api/playback/scenery?id=19 —— 静态场景 GLB（客户端管线离线导出；
-/// 缺失 404，前端静默跳过）
+/// GET /api/playback/scenery?id=19 —— 静态场景 GLB。
 pub async fn playback_scenery_handler(
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
     let map = map_query_param(&q);
-    tokio::task::spawn_blocking(move || crate::wargaming::map_assets::scenery_response(&map))
-        .await
-        .unwrap_or_else(|_| {
-            (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "scenery task failed",
-            )
-                .into_response()
-        })
+    spawn_map_asset("scenery", move || {
+        crate::wargaming::map_assets::scenery_response(&map)
+    })
+    .await
 }
 
 // 播放器页面为 Vue SPA（/playback → crate::web::spa_index_handler，
@@ -437,8 +390,8 @@ pub async fn serve_standalone(replay_path: &Path) -> anyhow::Result<()> {
     .unwrap_or_default();
     crate::wargaming::tank_configs::set_global_resolver(resolver.clone());
 
-    // 预热缓存（启动即构建，首开页面零等待；失败不退出——页面仍可显示错误）
-    if let Err(e) = build_playback_json(replay_path, Some(Arc::new(resolver))) {
+    // 预热 gzip 缓存（启动即构建，首开页面零等待；失败不退出——页面仍可显示错误）
+    if let Err(e) = playback_gzip_blocking(replay_path, Some(Arc::new(resolver))) {
         eprintln!("[playback] 预构建失败（页面请求时将重试）: {e:?}");
     }
 

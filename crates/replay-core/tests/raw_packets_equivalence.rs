@@ -1,28 +1,15 @@
 //! 原始分帧与 crate `read_data()` 的等价性：在 crate 能完整解析的真实样本上，
 //! `read_raw_packets` 必须逐包产出相同的 (type, clock, payload)。
 
-use std::path::PathBuf;
+mod common;
 
 use wotb_replay_core::replay::packets::read_raw_packets;
 use wotbreplay_parser::models::data::payload::Payload;
 use wotbreplay_parser::replay::Replay;
 
-fn samples() -> Vec<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/replay_samples");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|it| {
-            it.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "wotbreplay"))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
-    files
-}
-
 #[test]
 fn raw_framing_matches_crate_packets_on_real_samples() {
-    let files = samples();
+    let files = common::all_fixtures();
     assert!(!files.is_empty(), "data/replay_samples 必须有真实样本");
     for path in files {
         let bytes = std::fs::read(&path).unwrap();

@@ -9,13 +9,18 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
-import tempfile
+import sys
 import xml.etree.ElementTree as ET
 
 from PIL import Image
 import yaml
 
-from export_tank_glb import (
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import atomic_output_dir  # noqa: E402
+from export_tank_glb import (  # noqa: E402
     Glb, MaterialLib, TexStore, compose_static, decode_dvpl, default_game_data,
     entity_components, export_visual, is_pose_node, nested, read_sc2,
 )
@@ -784,48 +789,37 @@ def main() -> None:
     if args.runtime_from:
         from export_tank_camouflage_media import export_runtime
 
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f".{args.out.name}-", dir=args.out.parent) as temporary:
-            staging = Path(temporary) / "output"
-            staging.mkdir()
+        with atomic_output_dir(args.out) as staging:
             counts = export_runtime(args.runtime_from, staging)
-            staging.rename(args.out)
         print(json.dumps(counts, ensure_ascii=False), flush=True)
         return
     if args.refresh_from:
         from export_tank_camouflage_media import refresh_picker_catalogs
 
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f".{args.out.name}-", dir=args.out.parent) as temporary:
-            staging = Path(temporary) / "output"
-            staging.mkdir()
+        with atomic_output_dir(args.out) as staging:
             counts = refresh_picker_catalogs(args.game_data, args.refresh_from, staging, args.localizations)
-            staging.rename(args.out)
         print(json.dumps(counts, ensure_ascii=False), flush=True)
         return
     catalog, rows, looks = load_catalog(args.game_data)
     bridge = json.loads(args.bridge.read_text(encoding="utf-8"))
     locales = appearance_locales(args.game_data, args.localizations) if args.sample or args.all else {}
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f".{args.out.name}-", dir=args.out.parent) as temporary:
-        staging = Path(temporary) / "output"
-        staging.mkdir()
+    counts = None
+    with atomic_output_dir(args.out) as staging:
         write_json(staging / "catalog.json", catalog)
         if args.all:
             from export_tank_camouflage_pack import export_all
 
             counts = export_all(args.game_data, staging, catalog, rows, looks, bridge, locales, args.jobs)
-            staging.rename(args.out)
-            print(json.dumps(counts, ensure_ascii=False), flush=True)
-            return
-        index = []
-        for key, tank_id in args.sample:
-            item = sample(args.game_data, staging, key, tank_id, bridge[tank_id],
-                          catalog, rows[key], looks[key], locales)
-            index.append({"key": key, "id": item["id"], "tankId": item["tankId"],
-                          "manifest": f"{key}/sample.json"})
-        write_json(staging / "index.json", {"gameVersion": catalog["gameVersion"], "samples": index})
-        staging.rename(args.out)
+        else:
+            index = []
+            for key, tank_id in args.sample:
+                item = sample(args.game_data, staging, key, tank_id, bridge[tank_id],
+                              catalog, rows[key], looks[key], locales)
+                index.append({"key": key, "id": item["id"], "tankId": item["tankId"],
+                              "manifest": f"{key}/sample.json"})
+            write_json(staging / "index.json", {"gameVersion": catalog["gameVersion"], "samples": index})
+    if counts is not None:
+        print(json.dumps(counts, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

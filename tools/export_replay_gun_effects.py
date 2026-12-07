@@ -9,9 +9,15 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 import yaml
+
+TOOLS_DIR = Path(__file__).resolve().parent
+for _p in (TOOLS_DIR, TOOLS_DIR / "wotbtools"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from export_map_glb import GlbBuilder, component_by_type, iter_entities_recursive, load_payload, read_sc2, world_transform
 from dlc_packs import client_path

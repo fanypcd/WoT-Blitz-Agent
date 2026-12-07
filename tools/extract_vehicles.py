@@ -236,9 +236,6 @@ class DefResolver:
     def __init__(self, inline: ET.Element | None, shared: ET.Element | None):
         self.inline, self.shared = inline, shared
 
-    def has_shared_marker(self) -> bool:
-        return bool(self.inline is not None and (self.inline.text or "").strip() == "shared")
-
     def elem(self, tag: str) -> ET.Element | None:
         """合并后该标签的元素（内联优先，否则共享）。"""
         el = last_child(self.inline, tag) if self.inline is not None else None
@@ -524,7 +521,10 @@ class Extractor:
         self.names = Names(game_data)
         self._comp: dict[str, Components] = {}
         self._list: dict[str, dict[str, ET.Element]] = {}
-        self.failures: list[str] = []
+
+    def _read_vehicle_xml(self, nation: str, stem: str) -> ET.Element:
+        veh_path = self.veh_dir / nation / f"{stem}.xml.dvpl"
+        return ET.fromstring(decode_dvpl(veh_path.read_bytes()))
 
     def components(self, nation: str) -> Components:
         if nation not in self._comp:
@@ -548,11 +548,10 @@ class Extractor:
         return self.names.display(nation, r.user_key())
 
     # -- tanks.json（TankFullData 形状）---------------------------------------
-    def extract_tank(self, nation: str, stem: str) -> dict:
-        low = NATION_LOW[nation]
+    def extract_tank(self, nation: str, stem: str, *, root: ET.Element | None = None) -> dict:
         comp = self.components(nation)
-        veh_path = self.veh_dir / nation / f"{stem}.xml.dvpl"
-        root = ET.fromstring(decode_dvpl(veh_path.read_bytes()))
+        if root is None:
+            root = self._read_vehicle_xml(nation, stem)
         list_el = self.list_entries(nation).get(stem)
         hull = last_child(root, "hull")
 
@@ -594,7 +593,7 @@ class Extractor:
                     for g_el in guns_el:
                         gshared = comp.shared_def("guns", g_el.tag)
                         gr = DefResolver(g_el, gshared)
-                        guns.append(self.extract_gun(nation, low, comp, gr, g_el))
+                        guns.append(self.extract_gun(nation, comp, gr, g_el))
                     # 保持 XML 文档序 = 游戏研发序（顶级 = 末位），与 tanks.pb 逐辆一致
                     # （2026-10-09 实测 735/735）。此前按 module_id 升序排序是错误启发式：
                     # 它把末位换成"最大模块 id"，与研发序顶级主炮在 91 辆车上不符。
@@ -659,7 +658,7 @@ class Extractor:
         }
 
     # -- 单门炮 ---------------------------------------------------------------
-    def extract_gun(self, nation: str, low: int, comp: Components,
+    def extract_gun(self, nation: str, comp: Components,
                     gr: DefResolver, g_el: ET.Element) -> dict:
         # 弹夹/弹鼓判定**只认车辆内联**（铁律 4）
         inline_clip = gr.inline_elem("clip")
@@ -735,6 +734,7 @@ class Extractor:
                 range_ = traj.floats("maxDistance")
                 if range_ == 0.0 and s_el is not None:
                     range_ = ffloat(s_el, "maxDistance")
+                damage_el = last_child(s_el, "damage") if s_el is not None else None
                 shells.append({
                     "id": mid(nation, sid) if sid is not None else 0,
                     "name": (self.names.display(nation, user_key_text(s_el, "userString"))
@@ -743,9 +743,9 @@ class Extractor:
                     # field9 的客户端原语：`<kind>` 4 值闭集（icon 只是显示令牌，词表会漏项——
                     # atgm_heat 即此例）；两者实测 9 国 2093 发零矛盾
                     "shell_type_id": KIND_ID.get((last_text(s_el, "kind") or "").strip()),
-                    "damage": 0.0,
+                    "damage": ffloat(damage_el, "armor"),
                     "penetration": float(pp[0]) if pp else 0.0,
-                    "module_damage": 0.0,
+                    "module_damage": ffloat(damage_el, "devices"),
                     "velocity": velocity,
                     "range": range_,
                     "penetration_far": float(pp[1]) if len(pp) > 1 else 0.0,
@@ -753,12 +753,7 @@ class Extractor:
                     "normalization": ffloat(s_el, "normalizationAngle"),
                     "ricochet": ffloat(s_el, "ricochetAngle"),
                     "explosion_radius": ffloat(s_el, "explosionRadius"),
-                    "_damage_armor": last_text(last_child(s_el, "damage"), "armor") if s_el is not None else None,
-                    "_damage_devices": last_text(last_child(s_el, "damage"), "devices") if s_el is not None else None,
                 })
-        for s in shells:
-            s["damage"] = float(s.pop("_damage_armor") or 0)
-            s["module_damage"] = float(s.pop("_damage_devices") or 0)
         # 不排序：pb 的 shells/guns 顺序来自 BlitzKit 自身管线（与其 XML 文档序、id 序都不同），
         # 属非规范差异；对照器的键配对已消除顺序影响
 
@@ -774,10 +769,10 @@ class Extractor:
         }
 
     # -- models.json（TankModelInfo 形状）-------------------------------------
-    def extract_model(self, nation: str, stem: str) -> dict:
+    def extract_model(self, nation: str, stem: str, *, root: ET.Element | None = None) -> dict:
         comp = self.components(nation)
-        veh_path = self.veh_dir / nation / f"{stem}.xml.dvpl"
-        root = ET.fromstring(decode_dvpl(veh_path.read_bytes()))
+        if root is None:
+            root = self._read_vehicle_xml(nation, stem)
         hull = last_child(root, "hull")
 
         import yaml as pyyaml
@@ -810,6 +805,14 @@ class Extractor:
             for t_el in t0:
                 tr = DefResolver(t_el, comp.shared_def("turrets", t_el.tag))
                 node = _node_from_model_path(tr, "Turret")
+                tlocal = comp.local_id("turrets", t_el.tag)
+                yl_text = tr.text("yawLimits")
+                yaw = None
+                if yl_text:
+                    v = [float(x) for x in yl_text.split()]
+                    if len(v) == 2 and not (v[0] == -180 and v[1] == 180):
+                        yaw = {"min": v[0], "max": v[1]}
+                tplates, tspaced = parse_armor(tr.elem("armor"))
                 guns_el = tr.elem("guns")
                 guns: list[dict] = []
                 if guns_el is not None:
@@ -846,13 +849,6 @@ class Extractor:
                                     "cone_base_radius": float(ms.get("frustumConeBaseRadius", 0.0)),
                                     "cone_angle_deg": float(ms.get("frustumConeAngleDegrees", 0.0)),
                                 }
-                        yl_text = tr.text("yawLimits")
-                        yaw = None
-                        if yl_text:
-                            v = [float(x) for x in yl_text.split()]
-                            if len(v) == 2 and not (v[0] == -180 and v[1] == 180):
-                                yaw = {"min": v[0], "max": v[1]}
-                        tlocal = comp.local_id("turrets", t_el.tag)
                         glocal = comp.local_id("guns", g_el.tag)
                         guns.append({
                             "gun_module_id": mid(nation, glocal) if glocal is not None else 0,
@@ -867,8 +863,8 @@ class Extractor:
                 turrets.append({
                     "module_id": mid(nation, tlocal) if tlocal is not None else 0,
                     "model_node": node,
-                    "turret_spaced": parse_armor(tr.elem("armor"))[1],
-                    "turret_plates": parse_armor(tr.elem("armor"))[0],
+                    "turret_spaced": tspaced,
+                    "turret_plates": tplates,
                     "bbox": bbox_of(f"turret_{node:02d}"),
                     "gun_origin": parse_vec_text(tr.text("gunPosition")),
                     "yaw_limits": yaw,
@@ -929,11 +925,6 @@ def user_key_text(list_el: ET.Element | None, tag: str) -> str | None:
     return t[1:] if t.startswith("#") else t
 
 
-def _key_of(list_el: ET.Element | None, tag: str) -> str | None:
-    t = last_text(list_el, tag) if list_el is not None else None
-    return t.split(":", 1)[1] if t and ":" in t else t
-
-
 def _node_from_model_path(r: DefResolver, kind: str) -> int:
     """`models.undamaged` 路径里的 `Turret_02.model` / `Gun_04.model` → 2 / 4。"""
     models = r.elem("models")
@@ -947,14 +938,6 @@ def _node_from_model_path(r: DefResolver, kind: str) -> int:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-def _write_status(path: pathlib.Path, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--game-data", type=pathlib.Path, default=None)
@@ -974,7 +957,7 @@ def main() -> int:
     game_data = args.game_data or default_game_data()
     if args.emit_bridge:
         if args.from_client:
-            emit_bridge_from_client(args.game_data or default_game_data(), args.bridge)
+            emit_bridge_from_client(game_data, args.bridge)
         else:
             emit_bridge(args.pb, args.bridge)
         return 0
@@ -1020,32 +1003,27 @@ def main() -> int:
     extra_out: list[dict] = []
     failures: list[dict] = []
     started = time.time()
-    for i, (tid, nation, stem) in enumerate(targets):
+    work_items = [(tid, nation, stem, False) for tid, nation, stem in targets]
+    work_items.extend(
+        (seq, nation, stem, True)
+        for (nation, stem), seq in sorted(extra_by_stem.items(), key=lambda kv: kv[1])
+    )
+    for i, (tid, nation, stem, is_extra) in enumerate(work_items):
         try:
-            tk = ex.extract_tank(nation, stem)
+            root = ex._read_vehicle_xml(nation, stem)
+            tk = ex.extract_tank(nation, stem, root=root)
             tk["tank_id"] = tid
-            md = ex.extract_model(nation, stem)
+            md = ex.extract_model(nation, stem, root=root)
             md["tank_id"] = tid
             tanks_out.append(tk)
             models_out.append(md)
+            if is_extra:
+                extra_out.append({"seq": tid, "nation": nation, "stem": stem})
         except Exception as e:  # noqa: BLE001
             failures.append({"tank_id": tid, "nation": nation, "stem": stem,
                              "error": f"{type(e).__name__}: {e}"})
-        if (i + 1) % 100 == 0:
+        if not is_extra and (i + 1) % 100 == 0:
             print(f"  {i + 1}/{len(targets)}", flush=True)
-
-    for (nation, stem), seq in sorted(extra_by_stem.items(), key=lambda kv: kv[1]):
-        try:
-            tk = ex.extract_tank(nation, stem)
-            tk["tank_id"] = seq
-            md = ex.extract_model(nation, stem)
-            md["tank_id"] = seq
-            tanks_out.append(tk)
-            models_out.append(md)
-            extra_out.append({"seq": seq, "nation": nation, "stem": stem})
-        except Exception as e:  # noqa: BLE001
-            failures.append({"tank_id": seq, "nation": nation, "stem": stem,
-                             "error": f"{type(e).__name__}: {e}"})
 
     (args.out / "tanks.json").write_text(
         json.dumps(tanks_out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

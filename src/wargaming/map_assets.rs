@@ -20,6 +20,7 @@
 use crate::data::{cache_path, data_path};
 use crate::wargaming::dvpl::DvplFile;
 use crate::wargaming::game_extract::{resolve_client_path, resolve_game_dir};
+#[cfg(feature = "web-debug")]
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -44,15 +45,23 @@ pub struct MapEntry {
     pub minimap_dir: String,
 }
 
+/// 路径片段安全白名单（非空、≤40 字符、仅 ASCII 字母数字与 `_`；`lowercase_only` 禁大写）。
+fn is_safe_ident(s: &str, lowercase_only: bool) -> bool {
+    !s.is_empty()
+        && s.len() <= 40
+        && s.chars().all(|c| {
+            if lowercase_only {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+            } else {
+                c.is_ascii_alphanumeric() || c == '_'
+            }
+        })
+}
+
 impl MapEntry {
     /// space 目录只允许安全字符（用于路径拼接前的白名单二次确认）。
     fn is_safe(&self) -> bool {
-        !self.space.is_empty()
-            && self.space.len() <= 40
-            && self
-                .space
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        is_safe_ident(&self.space, true)
     }
 }
 
@@ -292,12 +301,7 @@ impl Default for MapMeta {
 }
 
 fn meta_path(map_name: &str) -> Option<std::path::PathBuf> {
-    let ok = !map_name.is_empty()
-        && map_name.len() <= 40
-        && map_name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_');
-    ok.then(|| data_path(&format!("maps/{map_name}.json")))
+    is_safe_ident(map_name, false).then(|| data_path(&format!("maps/{map_name}.json")))
 }
 
 /// 读取某图的铺设参数：data/maps/<key>.json 存在则用之，否则全默认。
@@ -310,6 +314,7 @@ pub fn map_meta(entry: &MapEntry) -> MapMeta {
 
 /// GET /api/playback/map?name=<显示名|键>|?id=<数字>：优先手动覆盖图，
 /// 其次导出的高清地面贴图，最后小地图提取。
+#[cfg(feature = "web-debug")]
 pub fn map_image_response(map_param: &str) -> Response {
     let name = map_param.trim();
     if name.is_empty() {
@@ -363,6 +368,7 @@ const MINIMAP_DVPL: [&str; 2] = [
 ];
 
 /// 低画质档小地图底图：提取缓存 → 客户端随取随解 → 高清底图兜底。
+#[cfg(feature = "web-debug")]
 pub fn map_minimap_response(map_param: &str) -> Response {
     let name = map_param.trim();
     if name.is_empty() {
@@ -402,22 +408,12 @@ fn extract_minimap(entry: &MapEntry) -> Option<Vec<u8>> {
     let game = resolve_game_dir(None).ok()?;
     let candidates = [entry.minimap_dir.as_str(), entry.key.as_str()];
     for dir in candidates {
-        if dir.is_empty()
-            || dir.len() > 40
-            || !dir
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        {
+        if !is_safe_ident(dir, true) {
             continue;
         }
-        let base = game
-            .join("Gfx")
-            .join("UI")
-            .join("BattleScreenHUD")
-            .join("minimap")
-            .join(dir);
         for name in MINIMAP_DVPL {
-            if let Ok(dv) = DvplFile::read(&base.join(name)) {
+            let rel = format!("Gfx/UI/BattleScreenHUD/minimap/{dir}/{name}");
+            if let Ok(dv) = DvplFile::read(&resolve_client_path(&game, &rel)) {
                 if !dv.data.is_empty() {
                     return Some(dv.data);
                 }
@@ -429,6 +425,7 @@ fn extract_minimap(entry: &MapEntry) -> Option<Vec<u8>> {
 
 /// 响应附带 X-Map-Meta（铺设参数 JSON），前端据此放置底图平面。
 /// 地图资源一律 no-cache：导出器重跑后同 URL 内容会变，禁止浏览器拿旧 GLB/旧贴图。
+#[cfg(feature = "web-debug")]
 fn map_response(bytes: Vec<u8>, content_type: &str, entry: Option<&MapEntry>) -> Response {
     let meta = entry.map(map_meta).unwrap_or_default();
     let meta = serde_json::to_string(&meta).unwrap_or_default();
@@ -460,6 +457,7 @@ pub struct TerrainGrid {
 }
 
 /// sidecar（data/cache/maps/<space>.json）中的地形尺度。
+#[cfg(feature = "web-debug")]
 struct TerrainScale {
     zmax: f32,
     zmin: f32,
@@ -468,6 +466,7 @@ struct TerrainScale {
 }
 
 /// 读 sidecar：worldBounds.min/max → span/zmin/zmax（导出器按客户端 Landscape bbox 写出）。
+#[cfg(feature = "web-debug")]
 fn terrain_scale(entry: &MapEntry) -> Option<TerrainScale> {
     let bytes = crate::data::read_shareable(&format!("data/cache/maps/{}.json", entry.space))?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -487,15 +486,9 @@ fn terrain_scale(entry: &MapEntry) -> Option<TerrainScale> {
         return None;
     }
     // 游戏内实际战场边界（同一 sidecar；export_map_glb 从场景 MapBorderComponent 提取）
-    let playable = v.get("playableBounds").and_then(|pb| {
-        let g = |k: &str| pb.get(k).and_then(|x| x.as_f64()).map(|x| x as f32);
-        Some(PlayableBounds {
-            x_min: g("xMin")?,
-            y_min: g("yMin")?,
-            x_max: g("xMax")?,
-            y_max: g("yMax")?,
-        })
-    });
+    let playable = v
+        .get("playableBounds")
+        .and_then(|pb| serde_json::from_value::<PlayableBounds>(pb.clone()).ok());
     Some(TerrainScale {
         zmax,
         zmin,
@@ -581,12 +574,12 @@ fn terrain_bytes(t: &TerrainGrid) -> Vec<u8> {
 /// 的旧布局缓存（`.hm.u16.bin`）被打包器/服务端当作新数据；已有 c2 缓存且未 `--force` 时跳过，
 /// 成功写入后顺手清掉同键旧名缓存。返回 (总数, 新提取, 已缓存, 失败键名列表)。
 pub fn cache_all_terrain(force: bool) -> (usize, usize, usize, Vec<String>) {
-    let registry = load_registry();
+    let registry = registry();
     let mut extracted = 0usize;
     let mut cached = 0usize;
     let mut failed = Vec::new();
-    for entry in &registry {
-        let cache = crate::data::cache_path(&format!("terrain/{}.hm.c2.u16.bin", entry.key));
+    for entry in registry {
+        let cache = cache_path(&format!("terrain/{}.hm.c2.u16.bin", entry.key));
         if cache.exists() && !force {
             cached += 1;
             continue;
@@ -600,10 +593,8 @@ pub fn cache_all_terrain(force: bool) -> (usize, usize, usize, Vec<String>) {
                 if std::fs::write(&cache, &bytes).is_ok() {
                     extracted += 1;
                     // 修正前的旧布局缓存（无布局标记）已完成使命，清掉防混淆
-                    let legacy = crate::data::cache_path(&format!("terrain/{}.hm.u16.bin", entry.key));
-                    if legacy != cache {
-                        let _ = std::fs::remove_file(&legacy);
-                    }
+                    let legacy = cache_path(&format!("terrain/{}.hm.u16.bin", entry.key));
+                    let _ = std::fs::remove_file(&legacy);
                 } else {
                     failed.push(entry.key.clone());
                 }
@@ -670,6 +661,7 @@ pub fn cache_all_minimaps(force: bool) -> (usize, usize, usize, usize, Vec<Strin
 /// 响应体 = u16 LE 高度场，X-Terrain-Meta = {"size":..,"terrainLayout":2,"zmax":..,"zmin":..,"span":..}。
 /// 尺度（zmax/zmin/span）必须来自 sidecar 或手动 meta；两者皆缺时拒绝伺服
 /// （u16 满量程换算无据，错标尺度比 404 更糟）。
+#[cfg(feature = "web-debug")]
 pub fn terrain_response(map_param: &str) -> Response {
     let name = map_param.trim();
     if name.is_empty() {
@@ -698,6 +690,7 @@ pub fn terrain_response(map_param: &str) -> Response {
     terrain_serve(entry, zmax, zmin, span, playable)
 }
 
+#[cfg(feature = "web-debug")]
 fn terrain_serve(
     entry: &MapEntry,
     zmax: f32,
@@ -747,6 +740,7 @@ fn terrain_serve(
 }
 
 /// 响应附带 X-Terrain-Meta（高度场解释参数；terrainLayout 2 = corner 口径镜像，前端原样使用）。
+#[cfg(feature = "web-debug")]
 fn terrain_response_bytes(
     bytes: Vec<u8>,
     zmax: f32,
@@ -755,15 +749,17 @@ fn terrain_response_bytes(
     playable: Option<PlayableBounds>,
 ) -> Response {
     // playableBounds 透传（游戏内实际战场边界；缺失则不发该键，前端回退 worldBounds）
-    let pb = match playable {
-        Some(b) => format!(
-            r#","playableBounds":{{"xMin":{:.3},"yMin":{:.3},"xMax":{:.3},"yMax":{:.3}}}"#,
-            b.x_min, b.y_min, b.x_max, b.y_max
-        ),
-        None => String::new(),
-    };
-    let meta =
-        format!(r#"{{"size":512,"terrainLayout":2,"zmax":{zmax:.1},"zmin":{zmin:.1},"span":{span:.1}{pb}}}"#);
+    let round1 = |v: f32| (v as f64 * 10.0).round() / 10.0;
+    let mut meta = serde_json::json!({
+        "size": 512,
+        "terrainLayout": 2,
+        "zmax": round1(zmax),
+        "zmin": round1(zmin),
+        "span": round1(span),
+    });
+    if let Some(b) = playable {
+        meta["playableBounds"] = serde_json::json!(b);
+    }
     (
         [
             (
@@ -772,7 +768,7 @@ fn terrain_response_bytes(
             ),
             (
                 axum::http::header::HeaderName::from_static("x-terrain-meta"),
-                meta,
+                meta.to_string(),
             ),
             (axum::http::header::CACHE_CONTROL, "no-cache".to_string()),
         ],
@@ -781,101 +777,69 @@ fn terrain_response_bytes(
         .into_response()
 }
 
-/// GET /api/playback/scenery：伺服离线导出的静态场景 GLB
-/// （客户端管线导出：建筑/树木真贴图；tools/export_map_glb.py 预生成到
-/// data/cache/maps/<space>.glb，运行时不做 SC2 解析。缺失 404，前端静默跳过）。
-pub fn scenery_response(map_param: &str) -> Response {
+/// 伺服 `data/cache/maps/<space><suffix>` 静态地图衍生资源（缺失统一 404，附 no-cache）。
+#[cfg(feature = "web-debug")]
+fn shareable_map_asset_response(
+    map_param: &str,
+    suffix: &str,
+    content_type: &'static str,
+    not_found_msg: &'static str,
+) -> Response {
     let Some(entry) = resolve_map(map_param.trim()) else {
-        return (axum::http::StatusCode::NOT_FOUND, "scenery not available").into_response();
+        return (axum::http::StatusCode::NOT_FOUND, not_found_msg).into_response();
     };
-    // 与 viewer.rs 的坦克 GLB 缓存同目录体系（data/cache/ 已 gitignore）
-    match crate::data::read_shareable(&format!("data/cache/maps/{}.glb", entry.space)) {
+    match crate::data::read_shareable(&format!("data/cache/maps/{}{suffix}", entry.space)) {
         Some(bytes) => (
             [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    "model/gltf-binary".to_string(),
-                ),
-                (axum::http::header::CACHE_CONTROL, "no-cache".to_string()),
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (axum::http::header::CACHE_CONTROL, "no-cache"),
             ],
             bytes,
         )
             .into_response(),
-        None => (axum::http::StatusCode::NOT_FOUND, "scenery not available").into_response(),
+        None => (axum::http::StatusCode::NOT_FOUND, not_found_msg).into_response(),
     }
 }
 
-/// GET /api/playback/groundmeta?id=19 —— 地表分层合成参数（tools/export_map_glb.py
-/// 的 <space>.ground.layers.json：textureTiling/tileScale/tileColor/HeightBlend 等，
-/// 前端按客户端 tilemask-fp.sl 实时合成）。缺失 404，前端回退整图烘焙。
+/// GET /api/playback/scenery：伺服离线导出的静态场景 GLB
+/// （tools/export_map_glb.py 预生成到 data/cache/maps/<space>.glb，缺失 404，前端静默跳过）。
+#[cfg(feature = "web-debug")]
+pub fn scenery_response(map_param: &str) -> Response {
+    shareable_map_asset_response(
+        map_param,
+        ".glb",
+        "model/gltf-binary",
+        "scenery not available",
+    )
+}
+
+/// GET /api/playback/groundmeta?id=19 —— 地表分层合成参数（缺失 404，前端回退整图烘焙）。
+#[cfg(feature = "web-debug")]
 pub fn ground_layers_meta_response(map_param: &str) -> Response {
-    let Some(entry) = resolve_map(map_param.trim()) else {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            "ground layers not available",
-        )
-            .into_response();
-    };
-    match crate::data::read_shareable(&format!(
-        "data/cache/maps/{}.ground.layers.json",
-        entry.space
-    )) {
-        Some(bytes) => (
-            [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    "application/json".to_string(),
-                ),
-                (axum::http::header::CACHE_CONTROL, "no-cache".to_string()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => (
-            axum::http::StatusCode::NOT_FOUND,
-            "ground layers not available",
-        )
-            .into_response(),
-    }
+    shareable_map_asset_response(
+        map_param,
+        ".ground.layers.json",
+        "application/json",
+        "ground layers not available",
+    )
 }
 
 /// GET /api/playback/groundtex?id=19&k=<层名> —— 地表分层贴图
-/// （cm/lm/tile0/tile1/mask0/mask1[/hmap0/hmap1]；全部无 alpha——Chrome 把带
-/// alpha 的 webp 解码为预乘 RGB，GPU 侧权重会被压暗近黑；行序为 colormap
-/// 原始空间）。
+/// （cm/lm/tile0/tile1/mask0/mask1[/hmap0/hmap1]；全部无 alpha）。
+#[cfg(feature = "web-debug")]
 pub fn ground_layer_response(map_param: &str, layer: &str) -> Response {
-    let ok = matches!(
+    if !matches!(
         layer,
         "cm" | "lm" | "tile0" | "tile1" | "mask0" | "mask1" | "hmap0" | "hmap1"
-    );
-    if !ok {
+    ) {
         return (axum::http::StatusCode::BAD_REQUEST, "bad layer").into_response();
     }
-    let Some(entry) = resolve_map(map_param.trim()) else {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            "ground layer not available",
-        )
-            .into_response();
-    };
-    match crate::data::read_shareable(&format!(
-        "data/cache/maps/{}.ground.{layer}.webp",
-        entry.space
-    )) {
-        Some(bytes) => (
-            [
-                (axum::http::header::CONTENT_TYPE, "image/webp".to_string()),
-                (axum::http::header::CACHE_CONTROL, "no-cache".to_string()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => (
-            axum::http::StatusCode::NOT_FOUND,
-            "ground layer not available",
-        )
-            .into_response(),
-    }
+    shareable_map_asset_response(
+        map_param,
+        &format!(".ground.{layer}.webp"),
+        "image/webp",
+        "ground layer not available",
+    )
 }
 
 #[cfg(test)]
@@ -1080,6 +1044,7 @@ mod tests {
     }
 
     /// 端到端（需游戏目录 + 导出产物）：数字 id 走通底图/地形/场景/草地四端点。
+    #[cfg(feature = "web-debug")]
     #[test]
     fn endpoints_served_via_numeric_id() {
         let reg = registry();

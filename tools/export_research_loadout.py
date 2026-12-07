@@ -47,12 +47,14 @@ import sys
 from datetime import datetime, timezone
 
 import xml.etree.ElementTree as ET
+import yaml
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
 sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
+from common_io import sha256_file  # noqa: E402
 from extract_vehicles import (  # noqa: E402
     Components,
     DefResolver,
@@ -493,6 +495,19 @@ def parse_upgrade_progression(
     }
 
 
+def _select_top_upgrade_nodes(progression: dict) -> list[dict]:
+    """顶级选择语义（与 WotbTools `resolveUpgradeSelection(mode='top')` 一致）：
+    所有非 alternative 节点 + 每个 alternative group 的首个 choice。
+    """
+    selected = {
+        node["id"] for node in progression["nodes"]
+        if node["type"] != "NODETYPE_ALTERNATIVE_MECHANIC"
+    }
+    for group in progression["alternativeGroups"]:
+        selected.add(group["choices"][0])
+    return [node for node in progression["nodes"] if node["id"] in selected]
+
+
 def upgrade_top_hp(tank: dict, progression: dict) -> int | None:
     """顶级配置总 HP = 车体 HP + 顶炮塔 HP + 所有 MAX_HEALTH 升级节点。
 
@@ -506,19 +521,12 @@ def upgrade_top_hp(tank: dict, progression: dict) -> int | None:
     turret_hp = (turrets[-1].get("stats") or {}).get("maxHealth")
     if turret_hp is None:
         return None
-    selected = {
-        node["id"] for node in progression["nodes"]
-        if node["type"] != "NODETYPE_ALTERNATIVE_MECHANIC"
-    }
-    for group in progression["alternativeGroups"]:
-        selected.add(group["choices"][0])
-    bonus = 0.0
-    for node in progression["nodes"]:
-        if node["id"] not in selected:
-            continue
-        for attr in node["attributes"]:
-            if attr["name"] == "ATTRIBUTE_NAME_MAX_HEALTH":
-                bonus += float(attr["value"])
+    bonus = sum(
+        float(attr["value"])
+        for node in _select_top_upgrade_nodes(progression)
+        for attr in node["attributes"]
+        if attr["name"] == "ATTRIBUTE_NAME_MAX_HEALTH"
+    )
     return int(round(float(hull["hp"]) + float(turret_hp) + bonus))
 
 
@@ -535,18 +543,10 @@ def upgrade_top_shell_bonuses(progression: dict) -> list[dict[str, float]] | Non
     车辆不含任何弹槽加成属性时返回 None。slotIndex 缺失/非法直接抛错（fail-closed）；
     槽位数与实际弹数的对齐由消费方（tank_resolver，以 pb 弹数为准）校验。
     """
-    selected = {
-        node["id"] for node in progression["nodes"]
-        if node["type"] != "NODETYPE_ALTERNATIVE_MECHANIC"
-    }
-    for group in progression["alternativeGroups"]:
-        selected.add(group["choices"][0])
     definitions = progression["attributeDefinitions"]
     by_slot: dict[int, dict[str, float]] = {}
     saw_shell_attr = False
-    for node in progression["nodes"]:
-        if node["id"] not in selected:
-            continue
+    for node in _select_top_upgrade_nodes(progression):
         for attr in node["attributes"]:
             defn = definitions.get(attr["name"])
             if defn is None:
@@ -627,12 +627,18 @@ def load_localization_overlay(lang: str) -> dict:
     只读本机缓存；缺失/不可解析返回空表（fail-closed，不影响其余导出）。键是原文
     （含 `#artefacts:...` / `provisions/...`），与 flat_lookup 的查找口径一致。
     """
+    localappdata = os.environ.get("LOCALAPPDATA")
     for d in Names.OVERLAY_DIRS:
-        p = pathlib.Path(os.path.expandvars(os.path.expanduser(d))) / f"{lang}.yaml"
+        if "%LOCALAPPDATA%" in d:
+            if not localappdata:
+                continue
+            expanded = d.replace("%LOCALAPPDATA%", localappdata)
+        else:
+            expanded = d
+        p = pathlib.Path(os.path.expandvars(os.path.expanduser(expanded))) / f"{lang}.yaml"
         if p.exists():
             try:
-                import yaml as _yaml
-                data = _yaml.safe_load(p.read_text(encoding="utf-8", errors="replace"))
+                data = yaml.safe_load(p.read_text(encoding="utf-8", errors="replace"))
                 return data if isinstance(data, dict) else {}
             except Exception:  # noqa: BLE001
                 return {}
@@ -960,30 +966,53 @@ def vehicle_ability_stems(game_data: pathlib.Path,
     }
 
 
-def write_item_catalogs(game_data: pathlib.Path, out_root: pathlib.Path, version: str,
-                        tables_by_lang: dict[str, dict], generated_at: str) -> None:
-    """预览客户端增量：刷新全局 consumables/provisions（含 tier 11 过滤器与 XI 能力条目）。
+def _hash_research_files(out_root: pathlib.Path) -> dict[str, dict]:
+    """扫描 `out_root` 下全部非 `meta.json` 文件，返回 `{rel: {sha256, bytes}}`。"""
+    files: dict[str, dict] = {}
+    for p in sorted(out_root.rglob("*")):
+        if not p.is_file() or p.name == "meta.json":
+            continue
+        rel = p.relative_to(out_root).as_posix()
+        files[rel] = {"sha256": sha256_file(p), "bytes": p.stat().st_size}
+    return files
 
-    只改全局物品目录，不重导车辆模块；`meta.json` 的计数与逐文件 sha 同步刷新。
-    """
-    import yaml as _y
 
+def _build_item_catalog_payloads(game_data: pathlib.Path, version: str,
+                                 tables_by_lang: dict[str, dict],
+                                 *, require_defaults: bool = False) -> tuple[dict[str, dict], list[dict], list[dict]]:
     consumables = export_items(game_data, "consumables", tables_by_lang)
     provisions = export_items(game_data, "provisions", tables_by_lang)
-    catalog = {
+    catalog: dict[str, dict] = {
         "consumables.json": {"meta": {"gameVersion": version, "count": len(consumables)},
                              "items": consumables},
         "provisions.json": {"meta": {"gameVersion": version, "count": len(provisions)},
                             "items": provisions},
     }
     default_path = game_data / "XML/item_defs/vehicles/common/consumablesDefault.yaml.dvpl"
-    if default_path.exists():
-        raw = _y.safe_load(decode_dvpl(default_path.read_bytes()).decode("utf-8")) or {}
+    if require_defaults or default_path.exists():
+        raw = yaml.safe_load(decode_dvpl(default_path.read_bytes()).decode("utf-8")) or {}
+        by_tier, overrides = {}, {}
+        for k, v in raw.items():
+            if isinstance(k, int) or (isinstance(k, str) and k.isdigit()):
+                by_tier[int(k)] = v
+            else:
+                overrides[str(k)] = v
         catalog["consumables_default.json"] = {
             "meta": {"gameVersion": version},
-            "byTier": {k: v for k, v in raw.items() if str(k).isdigit()},
-            "overrides": {k: v for k, v in raw.items() if not str(k).isdigit()},
+            "byTier": by_tier,
+            "overrides": overrides,
         }
+    return catalog, consumables, provisions
+
+
+def write_item_catalogs(game_data: pathlib.Path, out_root: pathlib.Path, version: str,
+                        tables_by_lang: dict[str, dict], generated_at: str) -> None:
+    """预览客户端增量：刷新全局 consumables/provisions（含 tier 11 过滤器与 XI 能力条目）。
+
+    只改全局物品目录，不重导车辆模块；`meta.json` 的计数与逐文件 sha 同步刷新。
+    """
+    catalog, consumables, provisions = _build_item_catalog_payloads(
+        game_data, version, tables_by_lang, require_defaults=False)
     out_root.mkdir(parents=True, exist_ok=True)
     for name, payload in catalog.items():
         (out_root / name).write_text(
@@ -998,8 +1027,8 @@ def write_item_catalogs(game_data: pathlib.Path, out_root: pathlib.Path, version
         counts["provisionsCommon"] = sum(1 for x in provisions if x["mode"] == "common")
         files = meta.setdefault("files", {})
         for name in catalog:
-            data = (out_root / name).read_bytes()
-            files[name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+            p = out_root / name
+            files[name] = {"sha256": sha256_file(p), "bytes": p.stat().st_size}
         meta["itemsGeneratedAt"] = generated_at
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
                              encoding="utf-8")
@@ -1056,7 +1085,6 @@ def export_devices(game_data: pathlib.Path, names_by_lang: dict[str, Names],
 
 
 def export_params(game_data: pathlib.Path) -> tuple[dict, dict]:
-    import yaml
     structure_raw = yaml.safe_load(decode_dvpl(
         (game_data / "hangarParamsStructureConfig.yaml.dvpl").read_bytes()).decode("utf-8"))
     format_raw = yaml.safe_load(decode_dvpl(
@@ -1095,7 +1123,6 @@ def export_strings(game_data: pathlib.Path, langs: list[str], param_keys: list[s
     out = {}
     for lang in langs:
         text = decode_dvpl((game_data / f"Strings/{lang}.yaml.dvpl").read_bytes()).decode("utf-8")
-        import yaml
         table = yaml.safe_load(text) or {}
         entries = {}
         for key in param_keys:
@@ -1405,18 +1432,19 @@ def export_shell_icons(game_data: pathlib.Path, out_dir: pathlib.Path) -> dict:
     return {"shells": manifest, "missing": missing}
 
 
-def collect_vehicle_edges(nation: str, stem: str, root: ET.Element, comp: Components,
-                          radio_shared: dict[str, ET.Element] | None,
-                          fuel_shared: dict[str, ET.Element] | None) -> list[dict]:
+def collect_vehicle_edges(nation: str, stem: str, root: ET.Element,
+                          comp: Components | None = None,
+                          radio_shared: dict[str, ET.Element] | None = None,
+                          fuel_shared: dict[str, ET.Element] | None = None) -> list[dict]:
     """整车研发边投影：本车模块 `<unlocks><vehicle>` → 研发图的车辆边。
 
-    与 modules/*.json 同一物化口径（内联模块 + Components 共享解析），来源模块 kind
-    取容器语义（chassis/turret/gun/engine/radio/fuelTank），与研发图统计
+    与 modules/*.json 同一物化口径，来源模块 kind 取容器语义
+    （chassis/turret/gun/engine/radio/fuelTank），与研发图统计
     （client-research-tech-tree-loadout.md §3.2）同构；`cost`/`costRaw` 均保留原值。
     """
     edges: list[dict] = []
 
-    def scan(module_el: ET.Element, shared: ET.Element | None, src_kind: str, module_stem: str) -> None:
+    def scan(module_el: ET.Element, src_kind: str, module_stem: str) -> None:
         u = module_el.find("unlocks")
         if u is None:
             return
@@ -1433,27 +1461,24 @@ def collect_vehicle_edges(nation: str, stem: str, root: ET.Element, comp: Compon
                 "sourceKind": src_kind,
             })
 
-    # turrets 容器标签是字面 "turrets0"（与 export_module_kind 同一事实）；
-    # radios/fuelTanks 的共享定义不在 Components 内，由调用方传入。
-    containers = (("chassis", "chassis", None, None), ("turrets", "turrets0", None, None),
-                  ("engines", "engines", None, None),
-                  ("radios", "radios", "radios", radio_shared),
-                  ("fuelTanks", "fuelTanks", "fuelTanks", fuel_shared))
-    for comp_kind, container_tag, map_kind, shared_map in containers:
+    # turrets 容器标签是字面 "turrets0"（与 export_module_kind 同一事实）。
+    containers = (("chassis", "chassis"), ("turrets", "turrets0"), ("engines", "engines"),
+                  ("radios", "radios"), ("fuelTanks", "fuelTanks"))
+    for comp_kind, container_tag in containers:
         container = last_child(root, container_tag)
         if container is None:
             continue
+        src_kind = comp_kind.rstrip("s") if comp_kind != "chassis" else "chassis"
         for entry in container:
             if not isinstance(entry.tag, str):
                 continue
-            shared = shared_map.get(entry.tag) if shared_map is not None else comp.shared_def(comp_kind, entry.tag)
-            scan(entry, shared, comp_kind.rstrip("s") if comp_kind != "chassis" else "chassis", entry.tag)
+            scan(entry, src_kind, entry.tag)
             if comp_kind == "turrets":
                 guns_el = entry.find("guns")
                 if guns_el is not None:
                     for g in guns_el:
                         if isinstance(g.tag, str):
-                            scan(g, comp.shared_def("guns", g.tag), "gun", g.tag)
+                            scan(g, "gun", g.tag)
     return edges
 
 
@@ -1473,7 +1498,7 @@ def parse_list_facts(list_root: ET.Element) -> dict[str, dict]:
 
 
 def export_tech_tree(game_data: pathlib.Path, write, version: str, by_key: dict,
-                     extra: dict | None, langs_unused: None = None) -> dict:
+                     extra: dict | None) -> dict:
     """科技树布局 + 车辆研发边（--with-research-graph）。
 
     数据源（每国）：
@@ -1490,8 +1515,6 @@ def export_tech_tree(game_data: pathlib.Path, write, version: str, by_key: dict,
 
     输出 `tech_tree/{nation}.json`：{meta, nodes, pending, edges}。
     """
-    import yaml as _yaml
-
     extra_trees = (extra or {}).get("trees") or {}
     extra_lists = (extra or {}).get("list") or {}
     extra_version = (extra or {}).get("meta", {}).get("gameVersion")
@@ -1501,7 +1524,7 @@ def export_tech_tree(game_data: pathlib.Path, write, version: str, by_key: dict,
 
     for nation in NATIONS:
         tree_p = game_data / f"Configs/TechTree/{nation}_tree.yaml.dvpl"
-        tree = _yaml.safe_load(decode_dvpl(tree_p.read_bytes()).decode("utf-8")) or {}
+        tree = yaml.safe_load(decode_dvpl(tree_p.read_bytes()).decode("utf-8")) or {}
         positions: dict[str, list[int]] = {}
         for stem, v in (tree.get("tanks") or {}).items():
             position = v.get("position") if isinstance(v, dict) else None
@@ -1659,8 +1682,7 @@ def main() -> None:
     en_names = names_by_lang[langs[0]]
     tables_by_lang = {}
     for lang in langs:
-        import yaml as _y
-        tables_by_lang[lang] = _y.safe_load(decode_dvpl(
+        tables_by_lang[lang] = yaml.safe_load(decode_dvpl(
             (game_data / f"Strings/{lang}.yaml.dvpl").read_bytes()).decode("utf-8")) or {}
         # 基础 Strings 之后补运行时覆盖层（只补缺键，基础表优先）
         for key, value in load_localization_overlay(lang).items():
@@ -1679,7 +1701,6 @@ def main() -> None:
     ex = Extractor(game_data)
     bridge = json.loads(bridge_path.read_text(encoding="utf-8"))
     by_key = {(v["nation"], v["stem"]): int(tid) for tid, v in bridge.items()}
-    skipped_not_in_bridge: dict[str, int] = {}
     tank_counts = {}
     total_tanks = 0
     exported_keys: set[tuple[str, str]] = set()
@@ -1704,16 +1725,13 @@ def main() -> None:
         else:
             tanks = {}
         exported_here = 0
-        skipped = 0
         for v in list_root:
             stem = v.tag
             tid = by_key.get((nation, stem))
             if tid is None:
-                skipped += 1
                 continue
             p = game_data / f"XML/item_defs/vehicles/{nation}/{stem}.xml.dvpl"
             if not p.exists():
-                skipped += 1
                 continue
             xml_raw, root = load_dvpl_xml_bytes(p)
             hull = root.find("hull")
@@ -1765,17 +1783,6 @@ def main() -> None:
                 if abilities:
                     tank["vehicleAbilities"] = abilities
                     tank.setdefault("gameVersion", version)
-            if tank["radios"] is not None:
-                for m in tank["radios"]:
-                    sh = radio_shared.get(m["stem"])
-                    if sh is not None:
-                        m["stats"]["distance"] = m["stats"]["distance"] if m["stats"]["distance"] is not None else ffloat(sh, "distance")
-                        m["stats"]["weight"] = m["stats"]["weight"] if m["stats"]["weight"] is not None else ffloat(sh, "weight")
-            if tank["fuelTanks"] is not None:
-                for m in tank["fuelTanks"]:
-                    sh = fuel_shared.get(m["stem"])
-                    if sh is not None and m["stats"]["weight"] is None:
-                        m["stats"]["weight"] = ffloat(sh, "weight")
             # XI 升级树（客户端 <upgradeProgression>）：节点/备选组/属性定义 + 来源
             # provenance。WotbTools 的 projectTankUpgrades 以此投影顶级配置；没有该块
             # 的普通车不写字段，保持原模块 JSON 形状。
@@ -1806,7 +1813,7 @@ def main() -> None:
             # （随所选炮塔变）。turretOrigin 是 XML <turretPositions> 的 [x, 上, 前]，
             # 与包围盒坐标 [x, 前, 上] 的换算在前端 compute 中完成（见 §5 公式表）。
             try:
-                model = ex.extract_model(nation, stem)
+                model = ex.extract_model(nation, stem, root=root)
             except Exception as exc:  # noqa: BLE001 - 单辆车缺模型不应中断整国导出
                 model = None
                 print(f"   [bbox] {nation}/{stem} 跳过：{type(exc).__name__}: {exc}")
@@ -1832,7 +1839,6 @@ def main() -> None:
             tanks[stem] = tank
             exported_here += 1
             exported_keys.add((nation, stem))
-        skipped_not_in_bridge[nation] = skipped
         tank_counts[nation] = len(tanks)
         total_tanks += len(tanks)
         preview_ids = sorted(
@@ -1924,14 +1930,7 @@ def main() -> None:
                     preview.append({"tankId": tank["tankId"], "nation": mp.stem,
                                     "gameVersion": gv})
         meta["preview"] = sorted(preview, key=lambda x: x["tankId"])
-        files = {}
-        for p in sorted(out_root.rglob("*")):
-            if not p.is_file() or p.name == "meta.json":
-                continue
-            rel = p.relative_to(out_root).as_posix()
-            files[rel] = {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
-                          "bytes": p.stat().st_size}
-        meta["files"] = files
+        meta["files"] = _hash_research_files(out_root)
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
                              encoding="utf-8")
         print(f"game={version} modules-only preview tanks={len(preview)}")
@@ -1942,18 +1941,8 @@ def main() -> None:
 
     # ---------- 装备 / 物品 / 默认表 / 参数 ----------
     devices = export_devices(game_data, names_by_lang, tables_by_lang)
-    consumables = export_items(game_data, "consumables", tables_by_lang)
-    provisions = export_items(game_data, "provisions", tables_by_lang)
-
-    import yaml as _yaml
-    defaults_raw = _yaml.safe_load(decode_dvpl(
-        (game_data / "XML/item_defs/vehicles/common/consumablesDefault.yaml.dvpl").read_bytes()).decode("utf-8"))
-    by_tier, overrides = {}, {}
-    for k, v in (defaults_raw or {}).items():
-        if isinstance(k, int) or (isinstance(k, str) and k.isdigit()):
-            by_tier[int(k)] = v
-        else:
-            overrides[str(k)] = v
+    item_catalogs, consumables, provisions = _build_item_catalog_payloads(
+        game_data, version, tables_by_lang, require_defaults=True)
 
     structure, fmt = export_params(game_data)
     param_keys = sorted(fmt.keys())
@@ -1969,8 +1958,6 @@ def main() -> None:
     icons["missing"].extend(shell_icons["missing"])
 
     # ---------- 可选：研发图 / 科技树 ----------
-    files: dict[str, dict] = {}
-
     def write(rel: str, obj) -> None:
         p = out_root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1985,10 +1972,8 @@ def main() -> None:
 
     write("devices.json", {"meta": {"gameVersion": version, "count": len(devices["devices"]),
                                     "presets": len(devices["presets"])}, **devices})
-    write("consumables.json", {"meta": {"gameVersion": version, "count": len(consumables)}, "items": consumables})
-    write("provisions.json", {"meta": {"gameVersion": version, "count": len(provisions)}, "items": provisions})
-    write("consumables_default.json", {"meta": {"gameVersion": version},
-                                       "byTier": by_tier, "overrides": overrides})
+    for rel, payload in item_catalogs.items():
+        write(rel, payload)
     write("params/structure.json", {"meta": {"gameVersion": version}, **structure})
     write("params/format.json", {"meta": {"gameVersion": version}, "params": fmt})
     for lang in langs:
@@ -2000,11 +1985,7 @@ def main() -> None:
     write("icons/manifest.json", {"meta": {"gameVersion": version}, **icons})
 
     # 逐文件 sha256：覆盖全部产出的数据与图标（meta.json 自身除外）
-    for p in sorted(out_root.rglob("*")):
-        if not p.is_file() or p.name == "meta.json":
-            continue
-        rel = p.relative_to(out_root).as_posix()
-        files[rel] = {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "bytes": p.stat().st_size}
+    files = _hash_research_files(out_root)
 
     counts = {
         "tanks": total_tanks,

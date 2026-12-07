@@ -6,24 +6,20 @@
 //! 列值恒定。同场另一条 type=10 流没有 Type5 class
 //! （回放相机实体，位置随后跳到 0,0,0）——旧 `st10` 退化口径会把它当第二辆车，现口径不收录。
 
+mod common;
+
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use wotb_replay_core::replay::combat::GunPitchLimits;
-use wotb_replay_core::replay::packets::read_raw_packets;
+use wotb_replay_core::replay::packets::packet_tuples;
 use wotb_replay_core::replay::playback::{build_playback_data, PlaybackInput, PlaybackPlayer};
 
 #[test]
 fn training_room_without_any_turret_stream_keeps_the_real_vehicle_only() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join("20261010_1212__Anonyme_R132_T100LT_579650759449754426.wotbreplay");
-    let bytes = std::fs::read(&path).expect("样本必须在库内");
-    let raw = read_raw_packets(&bytes).expect("分帧");
-    let tuples: Vec<(u32, f32, &[u8])> = raw
-        .iter()
-        .map(|pk| (pk.packet_type, pk.clock_secs, pk.payload.as_slice()))
-        .collect();
+    let raw = common::load_raw_packets(&common::fixture(
+        "20261010_1212__Anonyme_R132_T100LT_579650759449754426.wotbreplay",
+    ));
+    let tuples = packet_tuples(&raw);
     // 前提自证：本场确有 type=10、确无 type=7（否则用例空转）
     assert!(tuples.iter().any(|(t, _, _)| *t == 10), "样本应有 type=10 位姿流");
     assert!(!tuples.iter().any(|(t, _, _)| *t == 7), "样本应无 type=7 炮塔流");

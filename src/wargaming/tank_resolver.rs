@@ -102,41 +102,9 @@ pub struct ShellData {
     pub damage_top: Option<u32>,
 }
 
-/// 归一化名称索引项：坦克名预归一结果，避免每次模糊查询对全部坦克重新归一。
-#[derive(Debug, Clone)]
-pub(crate) struct NameIndexEntry {
-    /// 归一名（'-'/'·'/'.'/'_' → 空格 + 小写）
-    pub(crate) norm: String,
-    /// 归一名去空白形态（"e100"↔"E 100"）
-    pub(crate) norm_ns: String,
-    pub(crate) id: u32,
-}
-
 #[derive(Debug, Clone)]
 pub struct TankResolver {
     cache: HashMap<u32, TankInfo>,
-    /// 与 cache 同步维护的归一化名称索引（模糊匹配用）
-    name_index: Vec<NameIndexEntry>,
-}
-
-/// 名称归一：'-'/'·'/'.'/'_' 全部视为空格并转小写，使 "E 100" 与 "E-100"、"IS-7" 与 "IS 7" 等可互相命中。
-pub(crate) fn norm_name(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c == '-' || c == '·' || c == '.' || c == '_' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect::<String>()
-        .to_lowercase()
-}
-
-/// 去空格形态：归一后再剥掉全部空白——"hori"↔"Ho-Ri"、"e100"↔"E 100"，
-/// 否则此类名无法命中。
-pub(crate) fn strip_ws(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// 核心库的坦克名最小接口：核心库不绑定 IO，本实现读 tank_cache.json。
@@ -150,7 +118,6 @@ impl TankResolver {
     pub fn new() -> Self {
         Self {
             cache: HashMap::new(),
-            name_index: Vec::new(),
         }
     }
 
@@ -221,13 +188,9 @@ impl TankResolver {
         let pl = comp
             .and_then(|(tl, gl)| pitch_of(tl as u32, gl as u32))
             .or_else(|| {
-                let top_gun_module =
-                    crate::wargaming::blitzkit::tank_full(tank_id).and_then(|tank| {
-                        tank.turrets
-                            .last()
-                            .and_then(|t| t.guns.last())
-                            .map(|g| g.module_id)
-                    })?;
+                let top_gun_module = crate::wargaming::blitzkit::tank_full(tank_id)
+                    .and_then(|tank| tank.top_gun())
+                    .map(|g| g.module_id)?;
                 mi.turrets
                     .iter()
                     .flat_map(|t| t.guns.iter())
@@ -252,18 +215,14 @@ impl TankResolver {
     }
 
     pub fn add(&mut self, tank_id: u32, info: TankInfo) {
-        let norm = norm_name(&info.name);
-        self.name_index.push(NameIndexEntry {
-            norm_ns: strip_ws(&norm),
-            norm,
-            id: tank_id,
-        });
         self.cache.insert(tank_id, info);
     }
 
-    /// 归一化名称索引（模糊匹配用，与 cache 同步维护）。
-    pub(crate) fn name_index(&self) -> &[NameIndexEntry] {
-        &self.name_index
+    /// 已缓存的全部坦克 ID（升序）。
+    pub fn ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.cache.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub fn len(&self) -> usize {
@@ -279,19 +238,7 @@ impl TankResolver {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read tank cache: {}", path.display()))?;
         let cache: HashMap<u32, TankInfo> = serde_json::from_str(&content)?;
-        // 预计算归一化名称索引（按 cache 迭代序构建，与直接遍历 cache 的顺序一致）
-        let name_index = cache
-            .iter()
-            .map(|(id, info)| {
-                let norm = norm_name(&info.name);
-                NameIndexEntry {
-                    norm_ns: strip_ws(&norm),
-                    norm,
-                    id: *id,
-                }
-            })
-            .collect();
-        Ok(Self { cache, name_index })
+        Ok(Self { cache })
     }
 
     /// 把坦克缓存写为 JSON 文件（`fetch-tanks` 命令用）。
@@ -306,10 +253,15 @@ impl TankResolver {
         Ok(())
     }
 
-    /// 从本地 BlitzKit 数据文件构建完整解析器（无需 WG API）。
-    /// 数据源：tanks.pb（唯一数据源，运行时解析）、models.pb（俯仰角）、
-    /// game_data/{id}.json（装甲模型）；装甲摘要回退 BlitzKit models.pb。
+    /// 从本地 pb 数据文件构建完整解析器（无需 WG API）。
+    /// 数据源：tanks.pb（本地客户端编码或 BlitzKit 兜底，运行时解析）、models.pb（俯仰角/装甲回退）、
+    /// game_data/{id}.json（装甲模型）；装甲摘要缺失/损坏时回退 models.pb。
     pub fn from_blitzkit() -> Result<Self> {
+        Self::from_blitzkit_with_game_data(&crate::data::data_path("game_data"))
+    }
+
+    /// 同 [`Self::from_blitzkit`]，允许指定自定义 `game_data` 目录（供 `update-data --game-data` 透传）。
+    pub fn from_blitzkit_with_game_data(game_data_dir: &Path) -> Result<Self> {
         let mut resolver = Self::new();
 
         let tanks = crate::wargaming::blitzkit::load_tanks();
@@ -321,9 +273,8 @@ impl TankResolver {
             let nation = tank.nation.clone();
             let tank_type = tank.tank_type.clone();
             let tier = tank.tier as u8;
-            // 血量 = 车体 health（TankDefinition.health）+ 炮塔 health（TurretDefinition.health）
-            // ——取顶级炮塔（turrets.at(-1)，对齐 BlitzKit 默认配置），百科显示的总血量
-            let hp = Some(tank.hp + tank.turrets.last().map(|t| t.health).unwrap_or(0));
+            // 血量 = 车体 health（TankDefinition.health）+ 顶级炮塔 health（TurretDefinition.health）
+            let hp = Some(tank.total_base_hp());
             let is_premium = tank.is_premium;
             let is_collector = tank.is_collector;
             let speed_forward = if tank.speed_forward > 0.0 {
@@ -336,20 +287,12 @@ impl TankResolver {
             } else {
                 None
             };
-            // 车体转向速度（deg/s）：取**顶级履带**的 traverse_speed（与下方 turrets.last()
-            // 同口径）。旧实现读 tanks.pb field27 并 ×180/π——field27 实为 camouflage_still
-            // （静止迷彩系数 0~1 的分数），被误当弧度换算成"转速"透出给消费方；
-            // BlitzKit `tank_definitions.proto:37` + 生成器（取 XML `invisibility.still`）
-            // 双重确认，已更正为履带真值（T-34 顶级履带 = 46 deg/s）。
-            let hull_traverse = tank.tracks.last().map(|t| t.traverse_speed as f32);
+            // 车体转向速度（deg/s）：取**顶级履带**的 traverse_speed（与下方 top_turret 同口径）。
+            let hull_traverse = tank.top_track().map(|t| t.traverse_speed as f32);
 
-            // 弹种：取**顶级炮塔的顶级主炮**的 shells——与详情页 `configs[]`（按炮逐项展开）
-            // 和 models.pb 的 `turrets.last() × guns.last()` 同档。
-            // 口径/转正角/跳弹角随弹透出：消费方（装甲查看器）按弹算等效厚度与击穿判定，
-            // 缺这三项时转正按 0° 兜底——同一发弹的判定会明显偏保守（曾致"切换射击方后
-            // 同一点由可击穿变挡弹"，2026-10-10）。
+            // 弹种：取**顶级炮塔的顶级主炮**的 shells——与详情页 `configs[]` 和 models.pb 同档。
             let mut shells = Vec::new();
-            if let Some(gun) = tank.turrets.last().and_then(|t| t.guns.last()) {
+            if let Some(gun) = tank.top_gun() {
                 for s in &gun.shells {
                     shells.push(ShellData {
                         shell_type: s.shell_type.clone(),
@@ -374,7 +317,7 @@ impl TankResolver {
             }
 
             // 视野 / 炮塔旋转速度：同样取**顶级炮塔**。
-            let top_turret = tank.turrets.last();
+            let top_turret = tank.top_turret();
             let view_range = top_turret.map(|t| t.view_range as f32);
             let turret_traverse_speed = top_turret.map(|t| t.traverse_speed as f32);
 
@@ -383,7 +326,7 @@ impl TankResolver {
                 .map(|r| (Some(r.dep), Some(r.ele)))
                 .unwrap_or((None, None));
 
-            let armor = extract_armor_summary(*id);
+            let armor = extract_armor_summary(*id, game_data_dir);
 
             resolver.add(
                 *id,
@@ -520,15 +463,13 @@ fn load_top_shell_bonuses() -> Result<HashMap<u32, Vec<ShellTopBonus>>> {
 }
 
 /// 提取装甲摘要（前/侧/后，mm）：优先用游戏提取的精确装甲模型（game_data/{id}.json，
-/// 按 primary 板 ID 定位各板块厚度）；缺失时回退 BlitzKit models.pb（取每组最大厚度近似）。
-fn extract_armor_summary(tank_id: u32) -> Option<ArmorData> {
-    let game_path = crate::data::data_path(&format!("game_data/{}.json", tank_id));
-    if let Ok(content) = std::fs::read_to_string(&game_path) {
-        let am = serde_json::from_str::<serde_json::Value>(&content).ok()?;
-        let armor_model = am.get("armor_model")?;
-        if let Some(data) = armor_from_model(armor_model) {
-            return Some(data);
-        }
+/// 按 primary 板 ID 定位各板块厚度）；缺失或 JSON 损坏时回退 models.pb（取每组最大厚度近似）。
+fn extract_armor_summary(tank_id: u32, game_data_dir: &Path) -> Option<ArmorData> {
+    if let Some(data) = crate::wargaming::game_extract::load_game_data(tank_id, game_data_dir)
+        .and_then(|gd| gd.armor_model)
+        .and_then(|am| armor_from_model(&am))
+    {
+        return Some(data);
     }
 
     let mi = crate::wargaming::blitzkit::model_info(tank_id)?;
@@ -552,38 +493,35 @@ fn extract_armor_summary(tank_id: u32) -> Option<ArmorData> {
     })
 }
 
-/// 从游戏提取的 armor_model 里按 primary 板引用定位各板块厚度。
-fn armor_from_model(armor_model: &serde_json::Value) -> Option<ArmorData> {
+/// 从游戏提取的 `ArmorModel` 里按 primary 板引用定位各板块厚度。
+fn armor_from_model(armor_model: &crate::wargaming::dvpl::ArmorModel) -> Option<ArmorData> {
     // 每个板块独立提取：某块板缺失（如 TD 炮塔只有 armor_1、或无 sides/rear 板）时
-    // 用同 section 的最大有效厚度兜底，而不是让 `?` 级联失败回退到"取最大值"的粗糙近似。
-    let plate_of = |section: &str, slot: &str| -> Option<u32> {
-        let section_val = armor_model.get(section)?;
-        let plates = section_val.get("plates")?.as_object()?;
-        let primary = section_val.get("primary")?;
-        let plate_ref = primary.get(slot).and_then(|v| v.as_str());
-        let key = plate_ref.and_then(|r| r.rsplit('_').next()).unwrap_or("1");
-        let v = plates.get(key).and_then(|v| v.as_f64());
-        if let Some(v) = v {
-            return Some(v.round() as u32);
+    // 用同 section 的最大有效厚度兜底。
+    let plate_of = |section: &crate::wargaming::dvpl::SectionArmor, plate_ref: &str| -> u32 {
+        let key = plate_ref.rsplit('_').next().unwrap_or("1");
+        if let Some(&v) = section.plates.get(key) {
+            return (v as f64).round() as u32;
         }
-        let maxth = plates
+        let maxth = section
+            .plates
             .values()
-            .filter_map(|v| v.as_f64())
-            .fold(0.0f64, f64::max);
+            .fold(0.0f64, |a, b| a.max(*b as f64));
         if maxth > 0.0 {
-            Some(maxth.round() as u32)
+            maxth.round() as u32
         } else {
-            Some(0)
+            0
         }
     };
 
+    let turret = armor_model.turret.as_ref()?;
+    let hull = &armor_model.hull;
     Some(ArmorData {
-        turret_front: plate_of("turret", "front")?,
-        turret_sides: plate_of("turret", "sides")?,
-        turret_rear: plate_of("turret", "rear")?,
-        hull_front: plate_of("hull", "front")?,
-        hull_sides: plate_of("hull", "sides")?,
-        hull_rear: plate_of("hull", "rear")?,
+        turret_front: plate_of(turret, &turret.primary.front),
+        turret_sides: plate_of(turret, &turret.primary.sides),
+        turret_rear: plate_of(turret, &turret.primary.rear),
+        hull_front: plate_of(hull, &hull.primary.front),
+        hull_sides: plate_of(hull, &hull.primary.sides),
+        hull_rear: plate_of(hull, &hull.primary.rear),
     })
 }
 
@@ -710,5 +648,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn add_overwrites_existing_id() {
+        let mut r = TankResolver::new();
+        let mk = |name: &str| TankInfo {
+            name: name.into(),
+            tier: 10,
+            tank_type: "heavyTank".into(),
+            nation: "ussr".into(),
+            is_premium: false,
+            is_collector: false,
+            armor: None,
+            shells: Vec::new(),
+            hp: None,
+            hp_top: None,
+            speed_forward: None,
+            speed_reverse: None,
+            hull_traverse: None,
+            view_range: None,
+            turret_traverse_speed: None,
+            gun_depression: None,
+            gun_elevation: None,
+            turret_traverse_left: None,
+            turret_traverse_right: None,
+        };
+        r.add(7169, mk("IS-7 Old"));
+        r.add(7169, mk("IS-7"));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r.resolve(7169).as_deref(), Some("IS-7"));
+        assert_eq!(r.ids(), vec![7169]);
+    }
+
+    #[test]
+    fn corrupt_game_data_falls_back_to_models_pb() {
+        let dir = std::env::temp_dir().join(format!(
+            "wotb-corrupt-gd-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("7169.json"), b"{not valid json").unwrap();
+        let armor = extract_armor_summary(7169, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let armor = armor.expect("损坏 game_data 应回退 models.pb");
+        assert!(armor.hull_front > 0 && armor.turret_front > 0);
     }
 }

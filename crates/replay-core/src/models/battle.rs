@@ -176,12 +176,61 @@ pub struct PlayerSummary {
     pub killer_account_id: Option<u32>,
 }
 
+/// 将自 Unix 纪元（1970-01-01）起的整数天数转为公历 `(year, month, day)`。
+///
+/// 采用 Howard Hinnant 纯整数 `civil_from_days` 算法，全 `i128` 运算避免极端时间戳溢出。
+fn civil_from_days(days_since_epoch: i128) -> (i128, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64; // [0, 146_096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = i128::from(yoe) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+/// 将 Unix 秒级时间戳分解为 UTC `(year, month, day, hour, minute, second)`。
+/// 年份超出 `0..=9999` 范围时返回 `None`，由调用方回退为原始数字串。
+fn split_utc_timestamp(timestamp: i64) -> Option<(u32, u32, u32, u32, u32, u32)> {
+    let ts = i128::from(timestamp);
+    let days = ts.div_euclid(86_400);
+    let secs_of_day = ts.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    Some((year as u32, month, day, hour, minute, second))
+}
+
+/// 将 Unix 秒级时间戳格式化为 UTC `"YYYY-MM-DD HH:MM:SS"`。
+/// 年份超出 `0..=9999` 范围时安全回退为 `timestamp.to_string()`。
+pub fn format_utc_datetime(timestamp: i64) -> String {
+    match split_utc_timestamp(timestamp) {
+        Some((y, m, d, hh, mm, ss)) => format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}"),
+        None => timestamp.to_string(),
+    }
+}
+
+/// 将 Unix 秒级时间戳格式化为 UTC RFC3339 `"YYYY-MM-DDTHH:MM:SSZ"`。
+/// 年份超出 `0..=9999` 范围时安全回退为 `timestamp.to_string()`。
+pub fn format_utc_rfc3339(timestamp: i64) -> String {
+    match split_utc_timestamp(timestamp) {
+        Some((y, m, d, hh, mm, ss)) => format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"),
+        None => timestamp.to_string(),
+    }
+}
+
 impl BattleSummary {
     /// 构造全默认值的空战斗汇总，用于缺少回放字段时的占位（模式 Regular / 当前时间）。
     pub fn from_naive(timestamp: i64) -> Self {
-        let dt = chrono::DateTime::from_timestamp(timestamp, 0)
-            .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| timestamp.to_string());
+        let dt = format_utc_datetime(timestamp);
         Self {
             file_name: String::new(),
             timestamp,
@@ -269,5 +318,72 @@ impl PlayerSummary {
             result_id: None,
             killer_account_id: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod utc_format_tests {
+    use super::{format_utc_datetime, format_utc_rfc3339, BattleSummary};
+
+    #[test]
+    fn utc_format_matches_known_timestamps() {
+        let cases: &[(i64, &str, &str)] = &[
+            (0, "1970-01-01 00:00:00", "1970-01-01T00:00:00Z"),
+            (-1, "1969-12-31 23:59:59", "1969-12-31T23:59:59Z"),
+            (-86_400, "1969-12-31 00:00:00", "1969-12-31T00:00:00Z"),
+            // 400 年闰日（2000-02-29）
+            (951_782_400, "2000-02-29 00:00:00", "2000-02-29T00:00:00Z"),
+            (951_868_799, "2000-02-29 23:59:59", "2000-02-29T23:59:59Z"),
+            // 普通闰日（2024-02-29）
+            (1_709_164_800, "2024-02-29 00:00:00", "2024-02-29T00:00:00Z"),
+            // 非闰世纪年（2100 跳过 2 月 29 日）
+            (4_107_542_399, "2100-02-28 23:59:59", "2100-02-28T23:59:59Z"),
+            (4_107_542_400, "2100-03-01 00:00:00", "2100-03-01T00:00:00Z"),
+            // 常规现代时间（2026-12-07 08:00:00 UTC）
+            (1_796_630_400, "2026-12-07 08:00:00", "2026-12-07T08:00:00Z"),
+            // 四位年份边界（含）
+            (-62_167_219_200, "0000-01-01 00:00:00", "0000-01-01T00:00:00Z"),
+            (253_402_300_799, "9999-12-31 23:59:59", "9999-12-31T23:59:59Z"),
+        ];
+
+        for &(ts, expected_dt, expected_rfc) in cases {
+            assert_eq!(
+                format_utc_datetime(ts),
+                expected_dt,
+                "format_utc_datetime failed for timestamp {ts}"
+            );
+            assert_eq!(
+                format_utc_rfc3339(ts),
+                expected_rfc,
+                "format_utc_rfc3339 failed for timestamp {ts}"
+            );
+        }
+    }
+
+    #[test]
+    fn utc_format_out_of_range_falls_back_without_panic() {
+        let out_of_range = [
+            -62_167_219_201, // -0001-12-31 23:59:59
+            253_402_300_800, // 10000-01-01 00:00:00
+            i64::MAX,
+            i64::MIN,
+        ];
+        for ts in out_of_range {
+            let expected = ts.to_string();
+            assert_eq!(format_utc_datetime(ts), expected);
+            assert_eq!(format_utc_rfc3339(ts), expected);
+        }
+    }
+
+    #[test]
+    fn battle_summary_from_naive_formats_datetime() {
+        assert_eq!(
+            BattleSummary::from_naive(1_796_630_400).datetime,
+            "2026-12-07 08:00:00"
+        );
+        assert_eq!(
+            BattleSummary::from_naive(i64::MAX).datetime,
+            i64::MAX.to_string()
+        );
     }
 }

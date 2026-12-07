@@ -72,9 +72,9 @@ pub struct AreaDestructibleEvent {
 /// type=5 class=3 → 区域实体集合（eid → 格子锚点）。
 pub fn collect_destructible_areas(packets: &[(u32, f32, &[u8])]) -> Vec<DestructibleArea> {
     let mut out: Vec<DestructibleArea> = Vec::new();
-    for (_, _, p) in packets {
+    for (ptype, _, p) in packets {
         // 头部 [eid u32][class u16=3][spaceId u32]…，位置 f32 @14/@22（探针 51B 全满足）
-        if p.len() < 26 || u16::from_le_bytes([p[4], p[5]]) != 3 {
+        if *ptype != 5 || p.len() < 26 || u16::from_le_bytes([p[4], p[5]]) != 3 {
             continue;
         }
         let f = |o: usize| f32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
@@ -100,7 +100,10 @@ pub fn collect_area_destructible_events(
     }
     let is_area: std::collections::HashSet<u32> = areas.iter().map(|a| a.eid).collect();
     let mut out: Vec<AreaDestructibleEvent> = Vec::new();
-    for (_, clock, p) in packets {
+    for (ptype, clock, p) in packets {
+        if *ptype != 32 {
+            continue;
+        }
         let Some(eid) = area_envelope(p, &is_area) else {
             continue;
         };
@@ -122,11 +125,7 @@ pub fn collect_area_destructible_events(
             args,
         });
     }
-    out.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     out
 }
 
@@ -235,5 +234,19 @@ mod tests {
         let e = event32(100, &[1, 2, 3, 4, 5]);
         let packets: Vec<(u32, f32, &[u8])> = vec![(32, 1.0, &e)];
         assert!(collect_area_destructible_events(&packets, &[]).is_empty());
+    }
+
+    #[test]
+    fn wrong_packet_types_are_rejected() {
+        let p_area = area_create(100, 10.0, 20.0);
+        // 载荷满足 class=3 布局但包类型不是 5：绝不得误收为区域实体
+        let non_type5: Vec<(u32, f32, &[u8])> = vec![(7, 0.5, &p_area), (8, 0.6, &p_area)];
+        assert!(collect_destructible_areas(&non_type5).is_empty());
+
+        // 载荷满足 area_envelope + bodyLen=5 但包类型不是 32：绝不得误收为破坏事件
+        let areas = collect_destructible_areas(&[(5, 0.5, p_area.as_slice())]);
+        let e = event32(100, &[0xa0, 0x71, 0x7f, 0x2f, 0x26]);
+        let non_type32: Vec<(u32, f32, &[u8])> = vec![(8, 1.0, &e), (7, 2.0, &e)];
+        assert!(collect_area_destructible_events(&non_type32, &areas).is_empty());
     }
 }

@@ -28,7 +28,9 @@ World of Tanks Blitz（坦克世界闪击战）的**回放解析核心**：以 R
   的不可变 release + `current`；COS 仅旧 APK/回滚 legacy）；BlitzKit 仅作对照校验源（见
   [docs/data-inventory.md](docs/data-inventory.md)）。
 - **质量门禁**：切面均为 additive（`PlaybackData` v2 / `AiReviewFacet` v1 版本不变）；
-  CI 门禁 = wasm32 双目标编译 + `cargo test --workspace` + clippy 零告警。
+  CI 门禁覆盖三条链路：`rust`（wasm32 双目标编译 + 默认与 `--all-features` 下的 `cargo test --workspace` 与 clippy 零告警）、
+  `frontend`（ESLint + Vue 构建）与 `python-tests`
+  （全量 `tools/test_*.py`）。
 
 ## 与 WotbTools 的关系
 
@@ -44,12 +46,12 @@ WotbTools 仓库进行**，本仓只出 Rust 核心与 WASM 发行产物。
 - **AI 复盘**：WASM → canonical facts → WotbTools 侧 `ClientAiReviewProjection`，
   parity 由其 required CI 常驻看护；
 - **3D 资产**：地图场景 / 模型等静态资产由本仓管线导出为 `release/asset_pack/`
-  （对象存储分发），WotbTools 前端经 `?assets=` 指向；本机联调用
+  （经 `https://assets.wotbtools.com` 静态 origin 分发），WotbTools 前端经 `?assets=` 指向；本机联调用
   `node scripts/serve_asset_pack.mjs 8123` 伺服；
 - **协议分工**：解析 / 契约问题在本仓先修，WotbTools 再更新其 pin；
   逆向结论冲突时以 [docs/wotbtools-cross-reference.md](docs/wotbtools-cross-reference.md)
   的裁决记录为准；
-- `frontend/` 在本仓已冻结留档（仅本机调试可 `cargo run --release -- web`），
+- `frontend/` 在本仓已冻结留档（仅本机调试可 `cargo run --release --features web-debug -- web`），
   不再维护，3D 回放的视觉验收由用户执行。
 
 ## 仓库结构
@@ -58,10 +60,10 @@ WotbTools 仓库进行**，本仓只出 Rust 核心与 WASM 发行产物。
 |------|------|
 | `crates/replay-core/` | 回放解析核心库（零网络依赖，原生 / WASM 双目标）：协议解码、领域模型、时间线、投影切面 |
 | `crates/replay-wasm/` | 浏览器通道入口：六个独立能力 JSON 入口（入口契约见 `crates/replay-wasm/src/lib.rs` 顶部文档注释；切面 schema 落 WotbTools `contracts/agent/replay-facets-v2.md`，初始位姿契约见 [docs/author-initial-position.md](docs/author-initial-position.md)） |
-| `src/` | 历史应用层（CLI / LLM Agent / Web GUI / 资产管线）：产品面退役后作为数据与资产管线的载体保留 |
+| `src/` | 数据与资产管线 CLI，以及需 `--features web-debug` 启用的本机 Web 调试入口 |
 | `docs/` | [文档索引](docs/index.md)：逆向总集、回放契约 v2、数据来源、WotbTools 交叉引用裁决等 |
 | `tools/`、`scripts/` | 地图 / 坦克 GLB 导出、资产包导出与本机联调伺服脚本 |
-| `data/` | 内置数据（tanks.pb / models.pb / game_data / 版本清单） |
+| `data/` | 内置数据（`tanks.pb` / `models.pb` / `tank_cache.json` / `tank_id_bridge.json` / `game_data/` / `research/` / `tank_mechanics.json` / `armor_states.json` / `shell_kinds.json` / `gun_mask_slices.json` / `tank_image_overrides/` / `data_version.json` / `version_lineage.json`） |
 
 ## 许可证
 

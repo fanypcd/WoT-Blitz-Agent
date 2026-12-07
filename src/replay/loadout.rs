@@ -45,13 +45,27 @@ pub struct ShellKindTable {
 }
 
 /// 弹种表条目（dump-shell-kinds 产物的值形状）。
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub struct ShellTableEntry {
+    #[serde(rename = "type")]
     pub shell_type: String,
+    #[serde(serialize_with = "serialize_compact_f64")]
     pub penetration: f64,
+    #[serde(serialize_with = "serialize_compact_f64")]
     pub damage: f64,
+    #[serde(serialize_with = "serialize_compact_f64")]
     pub module_damage: f64,
+    #[serde(serialize_with = "serialize_compact_f64")]
     pub explosion_radius: f64,
+}
+
+/// f64 → 紧凑 JSON 数字（整数不带小数点，与既有 shell_kinds.json 口径一致）。
+fn serialize_compact_f64<S: serde::Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+    if (*v - v.round()).abs() < f64::EPSILON {
+        s.serialize_i64(v.round() as i64)
+    } else {
+        s.serialize_f64(*v)
+    }
 }
 
 impl ShellKindTable {
@@ -75,18 +89,18 @@ impl ShellKindTable {
         tank_ids.sort_unstable();
         for tid in tank_ids {
             let tank = &tanks[&tid];
-            let Some(base) = nation_base(&tank.nation) else {
-                continue;
-            };
             for turret in &tank.turrets {
                 for gun in &turret.guns {
                     for s in &gun.shells {
                         if s.id == 0 || s.shell_type.is_empty() {
                             continue;
                         }
-                        // field1 = (局部 id << 8) | (国家序×16+1)：剥掉低字节得 shells.xml 局部 id，
-                        // 再按回放基数（国家序×16+10）组全局 id 与回放 shell_id 同域
-                        let gid = ((s.id >> 8) << 8) | base;
+                        // field1 = (局部 id << 8) | (国家序×16+1)：剥掉低字节取局部 id，
+                        // 经统一入口 blitzkit_shell_global_id 组装回放域全局 id
+                        let Some(gid) = blitzkit_shell_global_id(&tank.nation, (s.id >> 8) as u64)
+                        else {
+                            continue;
+                        };
                         by_global.entry(gid).or_insert_with(|| ShellTableEntry {
                             shell_type: s.shell_type.clone(),
                             penetration: s.penetration,
@@ -118,26 +132,9 @@ impl ShellKindTable {
     /// 离线生成入口（`wotb-agent dump-shell-kinds`）——浏览器侧无 tanks.pb，射击复现
     /// 弹种反解（kind + 穿深/伤害）消费该表（与 annotate 同源同域）。
     pub fn to_json(&self) -> String {
-        let mut entries: Vec<(u32, &ShellTableEntry)> =
-            self.by_global.iter().map(|(k, v)| (*k, v)).collect();
-        entries.sort_by_key(|(k, _)| *k);
-        let body: Vec<String> = entries
-            .iter()
-            .map(|(k, e)| format!(
-                "\"{}\":{{\"type\":\"{}\",\"penetration\":{},\"damage\":{},\"module_damage\":{},\"explosion_radius\":{}}}",
-                k, e.shell_type, fmt_f64(e.penetration), fmt_f64(e.damage),
-                fmt_f64(e.module_damage), fmt_f64(e.explosion_radius)))
-            .collect();
-        format!("{{{}}}", body.join(","))
-    }
-}
-
-/// f64 → 紧凑 JSON 数字（整数不带小数点，与 BlitzKit 显示口径一致）
-fn fmt_f64(v: f64) -> String {
-    if (v - v.round()).abs() < f64::EPSILON {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{}", v)
+        let sorted: std::collections::BTreeMap<u32, &ShellTableEntry> =
+            self.by_global.iter().map(|(&k, v)| (k, v)).collect();
+        serde_json::to_string(&sorted).unwrap_or_else(|_| "{}".to_string())
     }
 }
 
@@ -190,7 +187,7 @@ struct EntityHp {
 }
 
 /// 提取全场玩家开局配置：
-/// type=5 数据包（eid=[0..4]、昵称长度前缀串@57、开局血量见 [`initial_hp_from_type5`]）
+/// type=5 数据包（eid=[0..4]、昵称长度前缀串@57、开局血量见 [`EntityHp`] / [`tail_table_hp`]）
 /// 联表 battle_results（昵称→队伍/tank_id）与 tanks.pb（基准 HP/弹种表）。
 /// 未联上花名册的实体（观察者等）跳过；花名册玩家缺 type=5 时按缺数据输出。
 pub fn collect_player_loadouts(
@@ -246,9 +243,7 @@ pub fn collect_player_loadouts(
             continue;
         };
         let tank = tanks.get(&tank_id);
-        let hp_base = tank
-            .map(|t| t.hp + t.turrets.last().map(|tr| tr.health).unwrap_or(0))
-            .unwrap_or(0);
+        let hp_base = tank.map(|t| t.total_base_hp()).unwrap_or(0);
         let hp_bonus_pct = if hp_base > 0 && hp_initial > hp_base {
             Some((hp_initial as f64 / hp_base as f64 - 1.0) * 100.0)
         } else {
@@ -260,25 +255,21 @@ pub fn collect_player_loadouts(
             _ => String::new(),
         };
         let shells = tank
-            .map(|t| {
-                let base = nation_base(&t.nation);
-                let mut v: Vec<ShellEntry> = Vec::new();
-                if let Some(top) = t.turrets.last() {
-                    if let Some(gun) = top.guns.last() {
-                        for s in &gun.shells {
-                            if s.id == 0 {
-                                continue;
-                            }
-                            v.push(ShellEntry {
-                                global_id: ((s.id >> 8) << 8) | base.unwrap_or(0),
-                                kind: s.shell_type.clone(),
-                                damage: s.damage as u32,
-                                penetration: s.penetration as u32,
-                            });
-                        }
-                    }
-                }
-                v
+            .and_then(|t| {
+                let gun = t.top_gun()?;
+                Some(
+                    gun.shells
+                        .iter()
+                        .filter(|s| s.id != 0)
+                        .map(|s| ShellEntry {
+                            global_id: blitzkit_shell_global_id(&t.nation, (s.id >> 8) as u64)
+                                .unwrap_or((s.id >> 8) << 8),
+                            kind: s.shell_type.clone(),
+                            damage: s.damage as u32,
+                            penetration: s.penetration as u32,
+                        })
+                        .collect(),
+                )
             })
             .unwrap_or_default();
         out.push(PlayerLoadout {

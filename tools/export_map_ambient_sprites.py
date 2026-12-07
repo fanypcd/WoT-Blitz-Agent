@@ -139,32 +139,22 @@ def _curve(line):
     """Client particle curves are PropertyLineKeyframes: linear between [t, value]
     keys, clamped outside the key range (Particles/ParticlePropertyLine.h).
     Over-life curves are normalized to 0..1; velocity curves run in layer seconds."""
-    if not (isinstance(line, (list, tuple)) and len(line) == 2 and line[0] == 2
-            and isinstance(line[1], (list, tuple)) and line[1]):
+    if not (isinstance(line, (list, tuple)) and len(line) == 2 and line[0] == 2):
         return None
-    keys = []
-    for key in line[1]:
-        if not (isinstance(key, (list, tuple)) and len(key) in (3, 5)
-                and key[0] in (1, 2) and _finite(key[1]) and _finite(key[2])):
-            return None
-        keys.append([float(key[2]), float(key[1])])
-    keys.sort()
-    if keys[0][0] < 0.0 or any(next[0] <= prev[0] for prev, next in zip(keys, keys[1:])):
-        return None
-    return keys
+    return _curve_keys(line[1])
 
 
 def _velocity_at(line, t=0.0):
     keys = _curve(line)
     if keys is None:
         return None
-    value = keys[0][1]
+    if t <= keys[0][0]:
+        return keys[0][1]
     for (key_t, key_v), (next_t, next_v) in zip(keys, keys[1:]):
         if t <= next_t:
             share = 0.0 if next_t == key_t else (t - key_t) / (next_t - key_t)
             return key_v + (next_v - key_v) * share
-        value = next_v
-    return value
+    return keys[-1][1]
 
 
 def _value_at(value, t=0.0):

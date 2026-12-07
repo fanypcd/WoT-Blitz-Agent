@@ -172,7 +172,7 @@ def test_pvr3_single_channel_l8_a8_decodes():
             d = _dd(p.read_bytes())
         except Exception:
             continue
-        if d[:4] != b"PVR" or tuple(d[12:16]) != (8, 0, 0, 0):
+        if d[:4] != b"PVR\x03" or tuple(d[12:16]) != (8, 0, 0, 0):
             continue
         img = _M.decode_pvr3(d)
         assert img is not None, f"单通道 PVR 应解出: {p}"

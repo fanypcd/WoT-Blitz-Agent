@@ -363,26 +363,69 @@ def test_build_pair_preserves_config_only_change() -> None:
         assert change == {"path": "reload_time", "category": "firepower", "old": 8.3, "new": 9.0}
 
 
+def scenery_glb(count: int, extra_names: tuple[str, ...] = ()) -> bytes:
+    """最小合法 GLB：每个实例对应一个带 mesh 的节点，节点名 = 来源 sc2 物件名。"""
+    nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
+    nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
+    doc = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes,
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
+        "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [0, 0, 0]}],
+        "buffers": [{"byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+    }
+    # GLB 布局：magic/version/total → chunk length/type("JSON")/data
+    payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
+              + struct.pack("<I", len(payload)) + b"JSON")
+    return header + payload
+
+
+def _write_live_catalog(root: pathlib.Path, specs: list[dict]) -> pathlib.Path:
+    """按 specs 写入一组已 stamp 的数据集及 `versions.json`，返回 datasets 目录。"""
+    datasets = root / "datasets"
+    entries = []
+    for spec in specs:
+        dataset = spec["dataset"]
+        pack = datasets / dataset
+        cache = spec.get("caches") if "caches" in spec else base_cache()
+        if "hp" in spec:
+            cache["1"]["hp"] = spec["hp"]
+        write_pack(
+            pack,
+            dataset=dataset,
+            release=spec.get("release", f"{dataset}-r1"),
+            caches=cache,
+            tanks=spec.get("tanks", {"1": base_tank()}),
+            maps=spec.get("maps", {}),
+            extra_files=spec.get("extra_files"),
+        )
+        manifest = vd.load_json(pack / "manifest.json")
+        version = vd.load_json(pack / "version.json")
+        version.update(
+            status="active",
+            generated=manifest["generated"],
+            manifest_sha256=manifest_sha256(pack),
+            content_digest=content_digest(pack, manifest),
+        )
+        if spec.get("variant") is not None:
+            version["variant"] = spec["variant"]
+        _write_json(pack / "version.json", version)
+        entries.append({"id": dataset, **version})
+    _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+    return datasets
+
+
 def test_live_comparison_binds_ordered_dataset_manifests() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        datasets = root / "datasets"
-        entries = []
-        for dataset, hp in (("a", 680), ("b", 700)):
-            pack = datasets / dataset
-            cache = base_cache()
-            cache["1"]["hp"] = hp
-            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
-                       tanks={"1": base_tank()}, maps={})
-            manifest = vd.load_json(pack / "manifest.json")
-            version = vd.load_json(pack / "version.json")
-            version.update(status="active", generated=manifest["generated"],
-                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
-            if dataset == "b":
-                version["variant"] = "test"
-            _write_json(pack / "version.json", version)
-            entries.append({"id": dataset, **version})
-        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        datasets = _write_live_catalog(pathlib.Path(tmp), [
+            {"dataset": "a", "hp": 680},
+            {"dataset": "b", "hp": 700, "variant": "test"},
+        ])
         live = Comparisons(datasets, warm_reverse=False)
         forward = live.compare("a", "a-r1", "b", "b-r1")
         reverse = live.compare("b", "b-r1", "a", "a-r1")
@@ -410,22 +453,9 @@ def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
     # 冷计算一次要 4-15s；结果缓存必须装下全部有序配对（4 个 dataset 即 12 条），
     # 被挤出的配对会整段重算，页面表现为"切一次方向等好几秒"。
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        datasets = root / "datasets"
-        entries = []
-        for dataset in ("a", "b", "c", "d"):
-            pack = datasets / dataset
-            cache = base_cache()
-            cache["1"]["hp"] = 680 + ord(dataset)
-            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
-                       tanks={"1": base_tank()}, maps={})
-            manifest = vd.load_json(pack / "manifest.json")
-            version = vd.load_json(pack / "version.json")
-            version.update(status="active", generated=manifest["generated"],
-                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
-            _write_json(pack / "version.json", version)
-            entries.append({"id": dataset, **version})
-        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        datasets = _write_live_catalog(pathlib.Path(tmp), [
+            {"dataset": d, "hp": 680 + ord(d)} for d in ("a", "b", "c", "d")
+        ])
         live = Comparisons(datasets, warm_reverse=False)
         pairs = [(f, t) for f in ("a", "b", "c", "d") for t in ("a", "b", "c", "d") if f != t]
         assert len(pairs) == 12
@@ -436,20 +466,7 @@ def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
 
 def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        datasets = root / "datasets"
-        entries = []
-        for dataset in ("a", "b", "c"):
-            pack = datasets / dataset
-            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=base_cache(),
-                       tanks={"1": base_tank()}, maps={})
-            manifest = vd.load_json(pack / "manifest.json")
-            version = vd.load_json(pack / "version.json")
-            version.update(status="active", generated=manifest["generated"],
-                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
-            _write_json(pack / "version.json", version)
-            entries.append({"id": dataset, **version})
-        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        datasets = _write_live_catalog(pathlib.Path(tmp), [{"dataset": d} for d in ("a", "b", "c")])
         live = Comparisons(datasets, max_inflight=2, warm_reverse=False)
         release = threading.Event()
         real_compare_pair = svc.compare_pair
@@ -494,22 +511,10 @@ def test_live_comparison_warms_reverse_pair_for_swap() -> None:
     # 正向算完的瞬间后台预热反向（同一条真实计算路径）：
     # 用户切换方向时必须直接命中缓存，而不是再等一次 4-15s 的冷计算。
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        datasets = root / "datasets"
-        entries = []
-        for dataset, hp in (("a", 680), ("b", 700)):
-            pack = datasets / dataset
-            cache = base_cache()
-            cache["1"]["hp"] = hp
-            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
-                       tanks={"1": base_tank()}, maps={})
-            manifest = vd.load_json(pack / "manifest.json")
-            version = vd.load_json(pack / "version.json")
-            version.update(status="active", generated=manifest["generated"],
-                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
-            _write_json(pack / "version.json", version)
-            entries.append({"id": dataset, **version})
-        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        datasets = _write_live_catalog(pathlib.Path(tmp), [
+            {"dataset": "a", "hp": 680},
+            {"dataset": "b", "hp": 700},
+        ])
         live = Comparisons(datasets)
         real_compare_pair = svc.compare_pair
         calls: list[tuple[str, str]] = []
@@ -546,26 +551,6 @@ def test_live_comparison_warms_reverse_pair_for_swap() -> None:
 def test_lazy_maps_defers_deep_detail_to_map_detail():
     # 懒加载：summary 只按 manifest 哈希标注"哪张图变了"（毫秒级），
     # GLB/grass/destructibles 深比对推迟到 map_detail；两条路径的详情逐字段一致。
-    def scenery_glb(count, extra_names=()):
-        nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
-        nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
-        doc = {
-            "asset": {"version": "2.0"},
-            "scene": 0,
-            "scenes": [{"nodes": list(range(len(nodes)))}],
-            "nodes": nodes,
-            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
-            "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
-                           "min": [0, 0, 0], "max": [0, 0, 0]}],
-            "buffers": [{"byteLength": 36}],
-            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
-        }
-        # GLB 布局：magic/version/total → chunk length/type("JSON")/data
-        payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
-        header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
-                  + struct.pack("<I", len(payload)) + b"JSON")
-        return header + payload
-
     destructibles_old = {"instances": [{"id": 1, "name": "old", "collision": {"health": 5, "collision_type": 3},
                                         "type": {"health": 5, "file": "a"}, "pos": [0, 0, 0]}]}
     destructibles_new = {"instances": [{"id": 1, "name": "old", "collision": {"health": 150, "collision_type": 3},
@@ -611,42 +596,14 @@ def test_lazy_maps_defers_deep_detail_to_map_detail():
 def test_live_comparison_serves_map_detail_on_demand():
     # 服务默认懒加载：summary 不含地图详情资源；maps/<id>.json 按需计算并缓存；
     # 不在配对里的地图 fail-closed 404。
-    def scenery_glb(count, extra_names=()):
-        nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
-        nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
-        doc = {
-            "asset": {"version": "2.0"},
-            "scene": 0,
-            "scenes": [{"nodes": list(range(len(nodes)))}],
-            "nodes": nodes,
-            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
-            "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
-                           "min": [0, 0, 0], "max": [0, 0, 0]}],
-            "buffers": [{"byteLength": 36}],
-            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
-        }
-        payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
-        header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
-                  + struct.pack("<I", len(payload)) + b"JSON")
-        return header + payload
-
     with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        datasets = root / "datasets"
-        entries = []
         maps_fixture = {1: {"key": "karelia", "display": "Karelia", "space": "karelia"}}
-        for dataset, scenery in (("a", scenery_glb(3)), ("b", scenery_glb(3, ("bush02.sc2",)))):
-            pack = datasets / dataset
-            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=base_cache(),
-                       tanks={"1": base_tank()}, maps=maps_fixture,
-                       extra_files={"map/karelia/scenery.glb": scenery})
-            manifest = vd.load_json(pack / "manifest.json")
-            version = vd.load_json(pack / "version.json")
-            version.update(status="active", generated=manifest["generated"],
-                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
-            _write_json(pack / "version.json", version)
-            entries.append({"id": dataset, **version})
-        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        datasets = _write_live_catalog(pathlib.Path(tmp), [
+            {"dataset": "a", "maps": maps_fixture,
+             "extra_files": {"map/karelia/scenery.glb": scenery_glb(3)}},
+            {"dataset": "b", "maps": maps_fixture,
+             "extra_files": {"map/karelia/scenery.glb": scenery_glb(3, ("bush02.sc2",))}},
+        ])
         live = Comparisons(datasets)
         resources = live.compare("a", "a-r1", "b", "b-r1")
         assert "maps/1.json" not in resources
@@ -796,26 +753,6 @@ def test_map_scenery_instance_counts():
         old = root / "old"
         new = root / "new"
         out = root / "out"
-
-        def scenery_glb(count, extra_names=()):
-            nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
-            nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
-            doc = {
-                "asset": {"version": "2.0"},
-                "scene": 0,
-                "scenes": [{"nodes": list(range(len(nodes)))}],
-                "nodes": nodes,
-                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
-                "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
-                               "min": [0, 0, 0], "max": [0, 0, 0]}],
-                "buffers": [{"byteLength": 36}],
-                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
-            }
-            # GLB 布局：magic/version/total → chunk length/type("JSON")/data
-            payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
-            header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
-                      + struct.pack("<I", len(payload)) + b"JSON")
-            return header + payload
 
         maps_fixture = {1: {"key": "karelia", "display": "Karelia", "space": "karelia"}}
         write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
@@ -1334,51 +1271,8 @@ def test_build_pair_emits_gun_health_contract() -> None:
 
 
 def main() -> int:
-    tests = [
-        test_config_pairing_by_local_id,
-        test_config_duplicate_is_unpaired,
-        test_shell_global_ids_only_is_ignored,
-        test_armor_plate_changes,
-        test_mechanics_is_schema_only,
-        test_research_clip_is_schema_only,
-        test_live_comparison_keeps_full_pair_matrix_cached,
-        test_live_comparison_rejects_when_inflight_cap_is_saturated,
-        test_live_comparison_warms_reverse_pair_for_swap,
-        test_lazy_maps_defers_deep_detail_to_map_detail,
-        test_live_comparison_serves_map_detail_on_demand,
-        test_research_stem_rename_and_unlock_resolution,
-        test_items_lobby_icon_is_schema_only,
-        test_map_variant_self_key_is_not_new_map,
-        test_destructibles_health_vs_rename,
-        test_lineage_validation,
-        test_build_pair_added_and_changed,
-        test_build_pair_preserves_config_only_change,
-        test_live_comparison_binds_ordered_dataset_manifests,
-        test_build_pair_compares_each_vehicle_loadout,
-        test_item_details_preserve_values_and_name_filter_membership,
-        test_voiceover_tag_is_not_a_research_change,
-        test_flat_cache_armor_reaches_tank_summary,
-        test_gun_health_exports_and_reaches_tank_summary,
-        test_config_chip_carries_structured_path_and_identity,
-        test_config_added_produces_changed_tank,
-        test_map_scenery_instance_counts,
-        test_attachment_mounts_are_keyed_by_module_and_slot,
-        test_attachment_duplicate_mount_fails_closed,
-        test_attachment_preview_generation_and_partial_coverage_are_not_client_changes,
-        test_attachment_effects_compare_client_payloads_and_not_shared_materials,
-        test_camouflage_tiles_resolve_through_patterns,
-        test_camouflage_preview_states_hash_each_variant,
-        test_camouflage_missing_pattern_binding_fails_closed,
-        test_camouflage_duplicate_registration_fails_closed,
-        test_camouflage_excludes_customization_registrations,
-        test_camouflage_resource_tables_report_texture_changes,
-        test_garage_default_lighting_and_media,
-        test_appearance_single_side_baseline_is_unavailable,
-        test_appearance_self_compare_is_empty,
-        test_build_pair_emits_appearance_contract,
-        test_cosmetic_vehicle_attribution_uses_bindings_and_eligibility,
-        test_build_pair_emits_gun_health_contract,
-    ]
+    tests = [fn for name, fn in globals().items()
+             if name.startswith("test_") and callable(fn)]
     for test in tests:
         test()
         print(f"PASS {test.__name__}")

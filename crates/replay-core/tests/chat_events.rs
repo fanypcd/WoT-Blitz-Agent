@@ -3,51 +3,21 @@
 //! 证据边界：本测试锁定**当前跟踪语料**上的收集器行为（形状门禁零漏报/零误报）；
 //! 语料外回放按 fail-closed 静默跳过未过门禁的包（不产出事件），不在此断言。
 
-use std::path::PathBuf;
+mod common;
 
 use wotb_replay_core::replay::combat::{
     collect_chat_channels, collect_chat_events, collect_chat_messages,
     collect_module_damage_events, collect_notifications, ChatEventKind, ModuleDamageState,
 };
-use wotb_replay_core::replay::packets::read_raw_packets;
-
-fn all_fixtures() -> Vec<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/replay_samples");
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "wotbreplay"))
-        .collect();
-    v.sort();
-    v
-}
-
-fn tuples(path: &PathBuf) -> Vec<(u32, f32, Vec<u8>)> {
-    let raw = std::fs::read(path).expect("read fixture");
-    read_raw_packets(&raw)
-        .expect("frame packets")
-        .into_iter()
-        .map(|p| (p.packet_type, p.clock_secs, p.payload))
-        .collect()
-}
-
-fn refs(packets: &[(u32, f32, Vec<u8>)]) -> Vec<(u32, f32, &[u8])> {
-    packets
-        .iter()
-        .map(|(t, c, p)| (*t, *c, p.as_slice()))
-        .collect()
-}
+use wotb_replay_core::replay::packets::packet_tuples;
 
 /// 每场恰两条频道（team + common），channelName 形如 `#chat:channels/battle/<后缀>`。
 #[test]
 fn chat_channels_two_per_battle() {
     let mut battles = 0;
-    for f in all_fixtures() {
-        let packets = tuples(&f);
-        let channels = collect_chat_channels(&refs(&packets));
+    for f in common::all_fixtures() {
+        let raw = common::load_raw_packets(&f);
+        let channels = collect_chat_channels(&packet_tuples(&raw));
         battles += 1;
         assert_eq!(channels.len(), 2, "{}: expected 2 channels", f.display());
         let mut names: Vec<&str> = channels.iter().map(|c| c.channel_name.as_str()).collect();
@@ -89,9 +59,9 @@ fn chat_channels_two_per_battle() {
 #[test]
 fn notifications_corpus_baseline() {
     let mut total = 0usize;
-    for f in all_fixtures() {
-        let packets = tuples(&f);
-        for n in collect_notifications(&refs(&packets)) {
+    for f in common::all_fixtures() {
+        let raw = common::load_raw_packets(&f);
+        for n in collect_notifications(&packet_tuples(&raw)) {
             assert_ne!(
                 n.code,
                 0,
@@ -110,9 +80,9 @@ fn notifications_corpus_baseline() {
 #[test]
 fn chat_messages_corpus_baseline() {
     let mut msgs = Vec::new();
-    for f in all_fixtures() {
-        let packets = tuples(&f);
-        msgs.extend(collect_chat_messages(&refs(&packets)));
+    for f in common::all_fixtures() {
+        let raw = common::load_raw_packets(&f);
+        msgs.extend(collect_chat_messages(&packet_tuples(&raw)));
     }
     assert_eq!(msgs.len(), 1, "chat message count drifted");
     assert_eq!(msgs[0].tag, 0x01);
@@ -127,10 +97,10 @@ fn chat_action_messages_corpus() {
     let mut commands = 0usize;
     let mut joins = 0usize;
     let mut leaves = 0usize;
-    for f in all_fixtures() {
-        let packets = tuples(&f);
-        for raw in collect_chat_events(&refs(&packets)) {
-            let ev = wotb_replay_core::replay::combat::chat_event_from_raw(&raw);
+    for f in common::all_fixtures() {
+        let raw = common::load_raw_packets(&f);
+        for raw_ev in collect_chat_events(&packet_tuples(&raw)) {
+            let ev = wotb_replay_core::replay::combat::chat_event_from_raw(&raw_ev);
             match ev.kind {
                 ChatEventKind::Message => {
                     messages.push((f.file_name().unwrap().to_string_lossy().to_string(), ev))
@@ -177,9 +147,9 @@ fn module_damage_events_corpus() {
     let mut total = 0usize;
     let mut critical = 0usize;
     let mut damaged = 0usize;
-    for f in all_fixtures() {
-        let packets = tuples(&f);
-        for ev in collect_module_damage_events(&refs(&packets)) {
+    for f in common::all_fixtures() {
+        let raw = common::load_raw_packets(&f);
+        for ev in collect_module_damage_events(&packet_tuples(&raw)) {
             total += 1;
             assert!(ev.victim_eid != 0, "{}: victim must be set", f.display());
             assert!(

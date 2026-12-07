@@ -3,30 +3,12 @@
 //! 证据边界：本测试只断言 **replay 观测到的首条可信世界位姿**，不涉及地图
 //! spawn 语义 / NORTH/SOUTH / WOTBTOOLS 坐标转换。
 
-use std::path::PathBuf;
+mod common;
+
+use std::path::Path;
 
 use wotb_replay_core::replay::author;
 use wotb_replay_core::replay::packets::{read_raw_packets, RawPacket};
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join(name)
-}
-
-fn all_fixtures() -> Vec<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/replay_samples");
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "wotbreplay"))
-        .collect();
-    v.sort();
-    v
-}
 
 /// 同场 Type5 战斗车辆物化位姿（世界系；offset 14..26）——与 type=10 独立的
 /// 初始位姿证据源，用于交叉验证本能力取到的样本确实是作者车辆的世界坐标。
@@ -52,7 +34,7 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// 去掉 battle_results.dat 的副本（模拟未结算/截断回放）：只剩 meta + 包流。
 /// 身份必须退回 meta 昵称 → Type5 精确匹配；仍应返回首条作者世界位姿。
-fn copy_without_battle_results(path: &PathBuf) -> Option<Vec<u8>> {
+fn copy_without_battle_results(path: &Path) -> Option<Vec<u8>> {
     use std::io::{Read, Write};
 
     let raw = std::fs::read(path).ok()?;
@@ -81,7 +63,7 @@ fn copy_without_battle_results(path: &PathBuf) -> Option<Vec<u8>> {
 
 #[test]
 fn real_fixture_established_author_initial_position() {
-    let path = fixture("2.wotbreplay");
+    let path = common::fixture("2.wotbreplay");
     if !path.exists() {
         eprintln!("无 2.wotbreplay 样本，跳过");
         return;
@@ -121,7 +103,7 @@ fn real_fixture_established_author_initial_position() {
 
 #[test]
 fn returns_position_without_battle_results() {
-    let path = fixture("2.wotbreplay");
+    let path = common::fixture("2.wotbreplay");
     let Some(bytes) = copy_without_battle_results(&path) else {
         eprintln!("无法构造无结算副本，跳过");
         return;
@@ -137,7 +119,7 @@ fn returns_position_without_battle_results() {
 #[test]
 fn all_fixtures_author_position_is_finite_and_cross_source_consistent() {
     let mut checked = 0;
-    for path in all_fixtures() {
+    for path in common::all_fixtures() {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(_) => continue,

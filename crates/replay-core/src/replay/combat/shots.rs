@@ -327,15 +327,10 @@ pub fn attach_shot_armor_states(
         let Some(eid) = s.target_eid else { continue };
         let Some(track) = tracks.iter().find(|t| t.eid == eid) else { continue };
         let flight = if s.leg_secs.is_empty() {
-            let d2 = (s.ball_b[0] - s.ball_a[0]).powi(2)
-                + (s.ball_b[1] - s.ball_a[1]).powi(2)
-                + (s.ball_b[2] - s.ball_a[2]).powi(2);
-            let v2 = s.launch_velocity[0] * s.launch_velocity[0]
-                + s.launch_velocity[1] * s.launch_velocity[1]
-                + s.launch_velocity[2] * s.launch_velocity[2];
-            let v = v2.sqrt();
+            let d = dist3(s.ball_a, s.ball_b);
+            let v = dist3([0.0; 3], s.launch_velocity);
             if v > 0.0 {
-                ((d2.sqrt()) / v).clamp(0.02, 8.0)
+                (d / v).clamp(0.02, 8.0)
             } else {
                 0.5
             }
@@ -399,18 +394,14 @@ pub struct AimSnapshot {
 /// args = [len u8][protobuf]；布局不合法的包 fail-soft 跳过。
 pub fn collect_aim_snapshots(packets: &[(u32, f32, &[u8])]) -> Vec<(f32, AimSnapshot)> {
     let mut out = Vec::new();
-    for (_, clock, p) in packets {
-        if p.len() < 14 {
+    for (ptype, clock, p) in packets {
+        let Some((_eid, args)) = method_args(*ptype, p, 0x24) else {
+            continue;
+        };
+        if args.len() < 2 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x24 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 2 || 12 + args_len > p.len() {
-            continue;
-        }
-        let snap = parse_method36(&p[12..12 + args_len]);
+        let snap = parse_method36(args);
         if snap.turret_rel_yaw.is_some() && snap.bloom.is_some() {
             out.push((*clock, snap));
         }
@@ -471,7 +462,6 @@ pub(crate) struct HitFeedback {
     flags: u32,
     crit_modules: u32,
     destroyed_modules: u32,
-    components: Vec<(u8, u8)>,
     modifiers: Vec<u32>,
 }
 
@@ -500,8 +490,8 @@ pub(crate) struct ShotScanShared {
     pub terrain_impacts: HashMap<u32, (u32, TerrainImpactData)>,
     /// type=5 昵称表（eid → 昵称）
     pub names: HashMap<u32, String>,
-    /// Type5 物化 9 字节配件选择
-    pub vehicle_equipment: HashMap<u32, [u8; 9]>,
+    /// Type5 物化完整开局 loadout（配件串 + 消耗品/给养/能力；`model.rs` 直接复用，避免二次扫描）
+    pub vehicle_loadouts: HashMap<u32, VehicleLoadout>,
     /// type=35 tick 计数器（保持包序）
     pub tick_timeline: Vec<(f32, u8)>,
     /// type=36 会话十分秒计数全值 (clock, value)——[`tick_at_anchored`] 的绝对刻度锚
@@ -550,7 +540,7 @@ pub(crate) fn build_shot_scan_shared(
     let warnings32 = collect_warnings32(packets);
     let terrain_impacts = collect_terrain_impacts(packets);
     let names = extract_entity_names(packets);
-    let vehicle_equipment = collect_vehicle_equipment(packets);
+    let vehicle_loadouts = collect_vehicle_loadout(packets);
     let tick_timeline = collect_tick_timeline(packets);
     let session_tick = collect_session_tick(packets);
     let (mut st10, mut prop2) = build_entity_indexes(packets);
@@ -567,29 +557,26 @@ pub(crate) fn build_shot_scan_shared(
 
     // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈）
     let mut hit_results: Vec<HitFeedback> = Vec::new();
-    for (_, clock, p) in packets {
-        if p.len() < 12 + 9 {
+    for (ptype, clock, p) in packets {
+        let Some((_eid, a)) = method_args(*ptype, p, 0x26) else {
+            continue;
+        };
+        if a.len() < 9 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x26 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 9 || 12 + args_len > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + args_len];
+        let args_len = a.len();
         let mut crit_modules = 0u32;
         let mut destroyed_modules = 0u32;
-        let mut components: Vec<(u8, u8)> = Vec::new();
         let mut off = 9usize;
         for _ in 0..a[8] {
             if off + 2 > args_len {
                 break;
             }
             let (tok, state) = (a[off], a[off + 1]);
-            components.push((tok, state));
-            let bit = (tok as u32).checked_sub(31).map(|b| 1u32 << b).unwrap_or(0);
+            let bit = (tok as u32)
+                .checked_sub(31)
+                .and_then(|b| 1u32.checked_shl(b))
+                .unwrap_or(0);
             match state {
                 1 => crit_modules |= bit,
                 2 => destroyed_modules |= bit,
@@ -621,13 +608,12 @@ pub(crate) fn build_shot_scan_shared(
             flags: u32::from_le_bytes([a[4], a[5], a[6], a[7]]),
             crit_modules,
             destroyed_modules,
-            components,
             modifiers,
         });
     }
-    hit_results.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+    hit_results.sort_by(|x, y| x.t.total_cmp(&y.t));
     // ③' 同钟同受击者合并：一发命中可产生多条结果消息（多次装甲交互，同钟重复计为一次命中事件）；
-    // 位图取并集；组件按 token 取最大 state；modifiers 去重合并。
+    // 位图取并集；modifiers 去重合并。
     let mut merged38: Vec<HitFeedback> = Vec::new();
     for h in hit_results {
         if let Some(last) = merged38.last_mut() {
@@ -635,12 +621,6 @@ pub(crate) fn build_shot_scan_shared(
                 last.flags |= h.flags;
                 last.crit_modules |= h.crit_modules;
                 last.destroyed_modules |= h.destroyed_modules;
-                for (tok, st) in h.components {
-                    match last.components.iter_mut().find(|(t, _)| *t == tok) {
-                        Some(e) => e.1 = e.1.max(st),
-                        None => last.components.push((tok, st)),
-                    }
-                }
                 for m in h.modifiers {
                     if !last.modifiers.contains(&m) {
                         last.modifiers.push(m);
@@ -660,33 +640,26 @@ pub(crate) fn build_shot_scan_shared(
         }
         ammo_selects.push((*clock, u32::from_le_bytes([p[0], p[1], p[2], p[3]])));
     }
-    ammo_selects.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    ammo_selects.sort_by(|x, y| x.0.total_cmp(&y.0));
 
     // ⑤'' Avatar method 0x07 弹种广播时间线：args(5) = [a0 u8][shell_global_id u32 LE]。
     // 命中通知未转发时（含脱靶弹）以此兜底。
     let mut shell_broadcasts: Vec<(f32, u32)> = Vec::new();
-    for (_, clock, p) in packets {
-        if p.len() < 17 {
+    for (ptype, clock, p) in packets {
+        let Some((_eid, a)) = method_args(*ptype, p, 0x07) else {
+            continue;
+        };
+        if a.len() < 5 || (a[0] != 0 && a[0] != 1) {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x07 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 5 || 12 + args_len > p.len() {
-            continue;
-        }
-        if p[12] != 0 && p[12] != 1 {
-            continue;
-        }
-        shell_broadcasts.push((*clock, u32::from_le_bytes([p[13], p[14], p[15], p[16]])));
+        shell_broadcasts.push((*clock, u32::from_le_bytes([a[1], a[2], a[3], a[4]])));
     }
-    shell_broadcasts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    shell_broadcasts.sort_by(|x, y| x.0.total_cmp(&y.0));
 
     // ⑤'''' Avatar method36 (0x24) 瞄准快照时间线（envelope = avatar = 录像者本人）；
     // args = [len u8][protobuf]，开火时刻成对；布局不合法的包 fail-soft 跳过（解码见 AimSnapshot）。
     let mut aim_snapshots = collect_aim_snapshots(packets);
-    aim_snapshots.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    aim_snapshots.sort_by(|x, y| x.0.total_cmp(&y.0));
     let aim_pitch_series: Vec<(f32, f32)> = aim_snapshots
         .iter()
         .filter_map(|(c, s)| s.gun_pitch.map(|p| (*c, p as f32)))
@@ -702,7 +675,7 @@ pub(crate) fn build_shot_scan_shared(
         })
         .map(|e| e.clock)
         .collect();
-    non_shell_ticks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    non_shell_ticks.sort_by(f32::total_cmp);
     let mut dc_increments: Vec<(f32, u32)> = Vec::new();
     {
         let mut last_cum: u32 = 0;
@@ -743,7 +716,7 @@ pub(crate) fn build_shot_scan_shared(
         warnings32,
         terrain_impacts,
         names,
-        vehicle_equipment,
+        vehicle_loadouts,
         tick_timeline,
         session_tick,
         st10,
@@ -769,7 +742,97 @@ fn is_zero_u32(v: &u32) -> bool {
 
 /// hash6 令牌的 hex 串形式（method8 ↔ type=32 配对日志与 quality 标注共用）。
 fn hash6_hex(hash6: &[u8; 6]) -> String {
-    hash6.iter().map(|b| format!("{:02x}", b)).collect()
+    encode_hex(hash6)
+}
+
+/// 同事件 method8 重发去重（同刻、同 hash6）：先按 `(hash6, t, !settled, !damage)` 聚合，
+/// 保证 `<1e-6` 窗口内的同 hash6 条目必定相邻（不被同刻其他目标的 hash6 隔开），
+/// 去重双向优先保留 `settled` 与更大 `damage`，去重后再按 `(t, hash6)` 恢复时间序。
+fn dedup_direct_hits(evs: &mut Vec<&DirectHit8>) {
+    evs.sort_by(|a, b| {
+        a.hash6
+            .cmp(&b.hash6)
+            .then_with(|| a.t.total_cmp(&b.t))
+            .then_with(|| b.settled.cmp(&a.settled))
+            .then_with(|| b.damage.cmp(&a.damage))
+    });
+    evs.dedup_by(|rem, kept| {
+        if rem.hash6 == kept.hash6 && (rem.t - kept.t).abs() < 1e-6 {
+            if (rem.settled, rem.damage) > (kept.settled, kept.damage) {
+                *kept = *rem;
+            }
+            true
+        } else {
+            false
+        }
+    });
+    evs.sort_by(|a, b| a.t.total_cmp(&b.t).then_with(|| a.hash6.cmp(&b.hash6)));
+}
+
+/// method8 主交互排序：已结算优先 → 伤害大者优先 → 时刻早者优先（确定性，无阈值）。
+fn cmp_primary_direct_hit(a: &DirectHit8, b: &DirectHit8) -> std::cmp::Ordering {
+    b.settled
+        .cmp(&a.settled)
+        .then_with(|| b.damage.cmp(&a.damage))
+        .then_with(|| a.t.total_cmp(&b.t))
+}
+
+/// 按实体昵称 + 实际配件串（含 122 改进型垂直稳定器）计算有效俯仰极限。
+fn effective_limits_for<'a>(
+    pitch_limits: &'a GunPitchLimits,
+    vehicle_loadouts: &HashMap<u32, VehicleLoadout>,
+    name: &str,
+    eid: Option<u32>,
+) -> Option<std::borrow::Cow<'a, GunPitchRange>> {
+    pitch_limits.get(name).map(|base| {
+        effective_pitch_limits(
+            base,
+            eid.and_then(|e| vehicle_loadouts.get(&e).map(|l| &l.equipment)),
+        )
+    })
+}
+
+/// 受击方炮管俯仰（作者/他人两路同构）：prop2 frac 比例解码优先，缺失回退车体 pitch 并记降级。
+#[allow(clippy::too_many_arguments)]
+fn target_gun_pitch(
+    hit: bool,
+    target_eid: Option<u32>,
+    d8_prop2: Option<(f32, u16)>,
+    prop2: &Prop2Index,
+    state_time: f32,
+    target_limits: Option<&GunPitchRange>,
+    hull_pitch: f32,
+    pitch_frozen: &mut Vec<String>,
+    gun_pitch_degraded: &mut Vec<String>,
+) -> f32 {
+    if !hit {
+        return hull_pitch;
+    }
+    let Some(teid) = target_eid else {
+        return hull_pitch;
+    };
+    pitch_from_prop2(
+        d8_prop2,
+        prop2.get(&teid),
+        state_time,
+        target_limits,
+        pitch_frozen,
+        "target",
+    )
+    .unwrap_or_else(|| {
+        gun_pitch_degraded.push("target".into());
+        hull_pitch
+    })
+}
+
+/// 从发射速度向量反解俯仰角（他人路径 prop2/状态缺失兜底）。
+fn pitch_from_velocity(vel: [f32; 3]) -> f32 {
+    let horiz = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+    if horiz > 1e-6 {
+        vel[1].atan2(horiz)
+    } else {
+        0.0
+    }
 }
 
 /// 本发区间内**全部**命中事件的统一列表（[`ShotReplayData::hits`]）：
@@ -796,8 +859,7 @@ fn collect_shot_hits(
         .filter(|d| d.shooter == shooter && d.t >= win_lo && d.t < win_hi)
         .collect();
     // 同事件重发合并（同刻、同 hash6）——保留 settled 的那条
-    evs.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.hash6.cmp(&b.hash6)));
-    evs.dedup_by(|a, b| a.hash6 == b.hash6 && (a.t - b.t).abs() < 1e-6);
+    dedup_direct_hits(&mut evs);
     // **额外受击者必须与主事件同一服务器批次（同一包钟）**：一次开火的多目标命中（HE 溅射 /
     // 穿透后击中后车）由服务器在同一批结算；晚于主事件的通知属于**别的射击**（其发射/终点
     // 未录入 = AoI），贪心收进本发会错绑（语料实测 4 例：被收进来的"第二目标"距终点
@@ -1008,8 +1070,7 @@ pub(crate) fn collect_unattached_hits_from_shared(shared: &ShotScanShared) -> Ve
                 .unwrap_or(false)
         })
         .collect();
-    evs.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.hash6.cmp(&b.hash6)));
-    evs.dedup_by(|a, b| a.hash6 == b.hash6 && (a.t - b.t).abs() < 1e-6);
+    dedup_direct_hits(&mut evs);
     evs.into_iter()
         .map(|d| {
             // 段包：同 hash6 的 type=32（同事件令牌；与时间无关）
@@ -1038,11 +1099,8 @@ pub(crate) fn collect_unattached_hits_from_shared(shared: &ShotScanShared) -> Ve
                 victim_pos: d.victim_state.map(|(p, _, _)| p),
                 victim_ang: d.victim_state.map(|(_, a, _)| a),
                 victim_turret_yaw: d.victim_state.and_then(|(_, ang, _)| {
-                    d.victim_prop2.map(|(_, raw)| {
-                        let yaw = decode_prop2_u16(raw).0 + ang[0];
-                        (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                            - std::f32::consts::PI
-                    })
+                    d.victim_prop2
+                        .map(|(_, raw)| wrap_pi(decode_prop2_u16(raw).0 + ang[0]))
                 }),
                 victim_prop2: d.victim_prop2.map(|(_, raw)| raw),
                 reason: "no_shot_interval".into(),
@@ -1081,11 +1139,7 @@ fn select_author_warning32<'a>(
                 && d.t < win_hi
         })
         .collect();
-    hashes.sort_by(|a, b| {
-        (b.settled as u8, b.damage)
-            .cmp(&(a.settled as u8, a.damage))
-            .then(a.t.total_cmp(&b.t))
-    });
+    hashes.sort_by(|a, b| cmp_primary_direct_hit(a, b));
     for d in &hashes {
         if let Some(w) = window.iter().copied().find(|w| w.hash6 == d.hash6) {
             return Ok(Some(w));
@@ -1313,7 +1367,9 @@ fn tick_window_samples(
 ) -> Vec<TickSample> {
     let mut out = Vec::new();
     if let Some(samples) = st10.get(&eid) {
-        for s in samples {
+        let lo = samples.partition_point(|s| s.clock < base_t - 1.001);
+        let hi = lo + samples[lo..].partition_point(|s| s.clock <= base_t + 0.091);
+        for s in &samples[lo..hi] {
             let dt = s.clock - base_t;
             if !(-1.0..=0.09).contains(&dt) {
                 continue;
@@ -1416,13 +1472,13 @@ pub(crate) fn extract_shot_replays_from_shared(
     let endpoints = &shared.endpoints;
 
     // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈；共享收集 + 同钟同受击者合并，
-    // 布局见 ShotScanShared.hit_results38 文档）
-    let mut hit_results = shared.hit_results38.clone();
+    // 布局见 ShotScanShared.hit_results38 文档；只读借用，不整表克隆）
+    let hit_results = &shared.hit_results38;
 
     // ③'' type=32 来袭炮弹警告/命中通知（eid = 受击者，AoI 广播含他人命中）；segment u64 低字节 = 命中结果枚举（与 method8 b9 同域）。
     // 共享表保持包序，此处按时钟排序供时间窗扫描（filter 保序）
     let mut warnings32 = shared.warnings32.clone();
-    warnings32.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+    warnings32.sort_by(|x, y| x.t.total_cmp(&y.t));
 
     // ③''' Vehicle method8 直击通知（全局广播，envelope eid = 受击者）
     let direct_hits8 = &shared.direct_hits8;
@@ -1442,9 +1498,13 @@ pub(crate) fn extract_shot_replays_from_shared(
     // 射手（作者）俯仰解码锚定：昵称 → 基础 models.pb 极限；本实体实际携带 122 时
     // 叠加 +4°仰/+3°俯（证据 = 同 eid 的 Type5 `0B` 配件串）。无锚定时俯仰回退 method36 field2
     let author_name = names.get(&author_player_eid).cloned().unwrap_or_default();
-    let shooter_limits = pitch_limits.get(&author_name).map(|base| {
-        effective_pitch_limits(base, shared.vehicle_equipment.get(&author_player_eid))
-    });
+    let vehicle_loadouts = &shared.vehicle_loadouts;
+    let shooter_limits = effective_limits_for(
+        pitch_limits,
+        vehicle_loadouts,
+        &author_name,
+        Some(author_player_eid),
+    );
     let shooter_limits = shooter_limits.as_deref();
 
     // ⑤' 弹药选择时间线（type=28，payload=u32 LE 槽位；录像者本人的选择状态）
@@ -1464,8 +1524,6 @@ pub(crate) fn extract_shot_replays_from_shared(
     let type39_frames = &shared.type39_frames;
 
     // method1 血量事件（全实体、按时钟排序）——降幅推导输入
-    // Type5 物化 9 字节配件选择：射击双方搭载注入（viewer 自动穿深/厚度系数）
-    let vehicle_equipment = &shared.vehicle_equipment;
     // ⑥' 确定性伤害降幅区间（WotbTools deriveLosses 同款；仅作者造成的 cause=0 炮弹直击降幅）
     // type=5 满血锚点补链：受害者首个 method1 已是掉血后血量时，首刀降幅才可归属
     let dmg_losses = derive_dmg_losses(
@@ -1536,14 +1594,11 @@ pub(crate) fn extract_shot_replays_from_shared(
         let fire_tick = tick_at_anchored(tick_timeline, session_tick, fire_time);
 
         // ⑦' 弹药槽位：发射时刻的最后选择（type=28 时间线 ≤ fire_time 的最新值）
-        let mut shell_slot: u32 = 0;
-        for (t_sel, slot) in ammo_selects.iter() {
-            if *t_sel <= fire_time {
-                shell_slot = *slot;
-            } else {
-                break;
-            }
-        }
+        let shell_slot: u32 = ammo_selects
+            .partition_point(|(t_sel, _)| *t_sel <= fire_time)
+            .checked_sub(1)
+            .map(|k| ammo_selects[k].1)
+            .unwrap_or(0);
 
         // ⑧ 目标实体：method38 victimVehicleId（服务器权威，确定性）
         let mut target_eid: Option<u32> = None;
@@ -1578,13 +1633,12 @@ pub(crate) fn extract_shot_replays_from_shared(
             );
         }
         if let Some(j) = matched {
-            let hr = &mut hit_results[j];
+            let hr = &hit_results[j];
             target_eid = Some(hr.victim);
             hit_flags = hr.flags;
             crit_modules = hr.crit_modules;
             destroyed_modules = hr.destroyed_modules;
-            // HitFeedback 恰被消费一次（hr_cursor 单调前进），modifiers 直接移走避免克隆
-            modifiers = std::mem::take(&mut hr.modifiers);
+            modifiers = hr.modifiers.clone();
             hit = true;
             hr_cursor = j + 1;
         }
@@ -1650,11 +1704,7 @@ pub(crate) fn extract_shot_replays_from_shared(
                                 && in_notice_window(d.t)
                         })
                         .collect();
-                    r8.sort_by(|a, b| {
-                        (b.settled as u8, b.damage)
-                            .cmp(&(a.settled as u8, a.damage))
-                            .then(a.t.total_cmp(&b.t))
-                    });
+                    r8.sort_by(|a, b| cmp_primary_direct_hit(a, b));
                     if let Some(first) = r8.first() {
                         game_hit_result = first.result;
                         hit_token = Some(hash6_hex(&first.hash6));
@@ -1677,13 +1727,13 @@ pub(crate) fn extract_shot_replays_from_shared(
         let mut shell_from_terrain = false;
         let terrain_hit = terrain_impacts.get(&shot_id);
         if shell_id == 0 {
-            for (t_sel, sh) in shell_broadcasts.iter() {
-                if *t_sel <= fire_time {
-                    shell_id = *sh;
-                    shell_from_broadcast = true;
-                } else {
-                    break;
-                }
+            if let Some(&(_, sh)) = shell_broadcasts
+                .partition_point(|(t_sel, _)| *t_sel <= fire_time)
+                .checked_sub(1)
+                .and_then(|k| shell_broadcasts.get(k))
+            {
+                shell_id = sh;
+                shell_from_broadcast = true;
             }
             if shell_id == 0 {
                 if let Some((gid, _)) = terrain_hit {
@@ -1696,7 +1746,9 @@ pub(crate) fn extract_shot_replays_from_shared(
 
         // ⑧''' 开火时刻瞄准快照（method36 成对，|dt|≤0.05）：前=射击前，后=射击后。
         let shooter_aim = {
-            let cands: Vec<&AimSnapshot> = aim_snapshots
+            let lo = aim_snapshots.partition_point(|(t2, _)| *t2 < fire_time - 0.051);
+            let hi = lo + aim_snapshots[lo..].partition_point(|(t2, _)| *t2 <= fire_time + 0.051);
+            let cands: Vec<&AimSnapshot> = aim_snapshots[lo..hi]
                 .iter()
                 .filter(|(t2, _)| (*t2 - fire_time).abs() <= 0.05)
                 .map(|(_, s)| s)
@@ -1826,12 +1878,8 @@ pub(crate) fn extract_shot_replays_from_shared(
         // ⑨' 渲染层锚点 + 时间线（窗口语义与实现见 shot_render_pack，两路径共用；
         // 射手炮管俯仰时间线的无锚定回退 = method36 field2 车体系俯仰序列）。
         // 受击方有效极限同样按该 eid 的实际配件（122）叠加，与 ⑪' 的开火帧解码同口径。
-        let target_limits = pitch_limits.get(&target_name).map(|base| {
-            effective_pitch_limits(
-                base,
-                target_eid.and_then(|e| shared.vehicle_equipment.get(&e)),
-            )
-        });
+        let target_limits =
+            effective_limits_for(pitch_limits, vehicle_loadouts, &target_name, target_eid);
         let target_limits = target_limits.as_deref();
         let ShotRenderPack {
             shooter_render,
@@ -1931,23 +1979,17 @@ pub(crate) fn extract_shot_replays_from_shared(
         // → 回退车体 pitch（type10，语义不同仅兜底，质量标记 "target"）
         let mut gun_pitch_degraded: Vec<String> = Vec::new();
         let mut pitch_frozen: Vec<String> = Vec::new();
-        let target_gun_pitch_val = if hit {
-            let teid = target_eid.unwrap();
-            pitch_from_prop2(
-                d8_prop2,
-                prop2.get(&teid),
-                state_time,
-                target_limits,
-                &mut pitch_frozen,
-                "target",
-            )
-            .unwrap_or_else(|| {
-                gun_pitch_degraded.push("target".into());
-                ta[1]
-            })
-        } else {
-            ta[1]
-        };
+        let target_gun_pitch_val = target_gun_pitch(
+            hit,
+            target_eid,
+            d8_prop2,
+            prop2,
+            state_time,
+            target_limits,
+            ta[1],
+            &mut pitch_frozen,
+            &mut gun_pitch_degraded,
+        );
 
         // ⑫ 射手炮管俯仰 = prop2 frac 比例解码 @ 开火时刻（与受击方同源同锚定；method29 流序快照优先）；
         // prop2/锚定缺失 → 回退 method36 field2（车体系炮管俯仰，WotbTools PROVEN），仍缺则 fail-fast
@@ -2021,7 +2063,7 @@ pub(crate) fn extract_shot_replays_from_shared(
             game_hit_result,
             direct_hits8,
             &warnings32,
-            &hit_results,
+            hit_results,
             names,
         );
 
@@ -2035,7 +2077,7 @@ pub(crate) fn extract_shot_replays_from_shared(
             target_armor_state: None, // 原始包证据：attach_shot_armor_states 持 packets 回填
             is_kill,
             shooter_eid: author_player_eid,
-            shooter_name: names.get(&author_player_eid).cloned().unwrap_or_default(),
+            shooter_name: author_name.clone(),
             is_author: true,
             shooter_pos: sp,
             shooter_ang: sa,
@@ -2075,12 +2117,12 @@ pub(crate) fn extract_shot_replays_from_shared(
             fire_tick,
             terrain_impact,
             shooter_aim,
-            shooter_equipment: vehicle_equipment
+            shooter_equipment: vehicle_loadouts
                 .get(&author_player_eid)
-                .map(VehicleEquipment::from_ids),
+                .map(|l| VehicleEquipment::from_ids(&l.equipment)),
             target_equipment: target_eid
-                .and_then(|t| vehicle_equipment.get(&t))
-                .map(VehicleEquipment::from_ids),
+                .and_then(|t| vehicle_loadouts.get(&t))
+                .map(|l| VehicleEquipment::from_ids(&l.equipment)),
             quality: Some(ShotQuality {
                 shooter_state_dt_ms: (sp_dt * 1000.0).round() as i32,
                 shooter_pos_from_muzzle: false,
@@ -2294,7 +2336,6 @@ fn select_dhit_by_inc_yaw<'a>(
     launch_point: [f32; 3],
     launch_vel: [f32; 3],
 ) -> Option<&'a DirectHit8> {
-    let tau = std::f32::consts::TAU;
     let mut scored: Vec<(&'a DirectHit8, f32)> = Vec::with_capacity(cands.len());
     for d in cands {
         let Some(vp) = victim_pos_at(d.victim) else {
@@ -2304,8 +2345,7 @@ fn select_dhit_by_inc_yaw<'a>(
         let bearing = (launch_point[0] - vp[0]).atan2(launch_point[2] - vp[2]);
         let inc = (u16::from_le_bytes([d.hash6[2], d.hash6[3]]) as f32 - 32768.0) / 32768.0
             * std::f32::consts::PI;
-        let yaw_err =
-            ((bearing - inc + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI).abs();
+        let yaw_err = wrap_pi(bearing - inc).abs();
         if yaw_err > INC_YAW_TOL {
             continue;
         }
@@ -2326,7 +2366,7 @@ fn select_dhit_by_inc_yaw<'a>(
     if scored.is_empty() {
         return None;
     }
-    scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    scored.sort_by(|a, b| a.1.total_cmp(&b.1));
     let lead = scored
         .get(1)
         .map(|(_, e)| e - scored[0].1)
@@ -2393,22 +2433,6 @@ fn match_launch_fingerprint(
     }
 }
 
-/// 弹种指纹回填统计（诊断；他人路径写日志）。
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct ShellFillStats {
-    pub(crate) filled_by_code: usize,
-    pub(crate) filled_by_code_velocity: usize,
-    pub(crate) filled_by_velocity: usize,
-    /// 有指纹数据但无法唯一化（同键多弹种）→ 保持未知
-    pub(crate) unresolved: usize,
-}
-
-impl ShellFillStats {
-    pub(crate) fn total(&self) -> usize {
-        self.filled_by_code + self.filled_by_code_velocity + self.filled_by_velocity
-    }
-}
-
 /// 弹种指纹回填：对 `shell_id == 0` 的射击，用**同场同射手**已判定发次（段包/0x07/0x1b，
 /// 均为服务器权威数据）现建两套映射——"弹种编码 → 弹种"（method29 args[8]，每发必携）与
 /// "弹速 → 弹种"——按 **编码优先、弹速去重/兜底** 回填并置质量标记（`shell_from_launch_code` /
@@ -2418,7 +2442,7 @@ impl ShellFillStats {
 pub(crate) fn fill_shells_from_launch_fingerprints(
     shots: &mut [ShotReplayData],
     launches: &[LaunchEntry],
-) -> ShellFillStats {
+) {
     // 发次头 = 同 (shooter, shotId) 首条（发射段）；续段的速度/编码不参与指纹。
     let mut heads: HashMap<(u32, u32), &LaunchEntry> = HashMap::new();
     for l in launches {
@@ -2439,7 +2463,6 @@ pub(crate) fn fill_shells_from_launch_fingerprints(
             .or_default()
             .insert(s.shell_id);
     }
-    let mut stats = ShellFillStats::default();
     for s in shots.iter_mut().filter(|s| s.shell_id == 0) {
         let Some(l) = heads.get(&(s.shooter_eid, s.shot_id)) else {
             continue;
@@ -2447,29 +2470,19 @@ pub(crate) fn fill_shells_from_launch_fingerprints(
         let code_set = by_code.get(&(s.shooter_eid, l.shell_code));
         let speed_set = by_speed.get(&(s.shooter_eid, launch_speed_key(l.vel)));
         let Some((sid, src)) = match_launch_fingerprint(code_set, speed_set) else {
-            if code_set.is_some() || speed_set.is_some() {
-                stats.unresolved += 1;
-            }
             continue;
         };
         s.shell_id = sid;
         let q = s.quality.get_or_insert_with(ShotQuality::default);
         match src {
-            ShellFillSource::Code => {
-                stats.filled_by_code += 1;
-                q.shell_from_launch_code = true;
-            }
-            ShellFillSource::CodeVelocity => {
-                stats.filled_by_code_velocity += 1;
+            ShellFillSource::Code | ShellFillSource::CodeVelocity => {
                 q.shell_from_launch_code = true;
             }
             ShellFillSource::Velocity => {
-                stats.filled_by_velocity += 1;
                 q.shell_from_velocity = true;
             }
         }
     }
-    stats
 }
 
 /// 其他玩家（队友/敌方）射击的宽松提取：与作者路径（[`extract_shot_replays_with_limits`]）同源数据，但 Avatar 专属包不可得，对应字段降级：
@@ -2553,8 +2566,8 @@ pub(crate) fn extract_other_shot_replays_from_shared(
 
     let names = &shared.names;
 
-    // Type5 物化 9 字节配件选择（作者路径同款）：他人射击双方搭载注入
-    let vehicle_equipment = &shared.vehicle_equipment;
+    // Type5 物化完整开局 loadout（作者路径同款）：他人射击双方搭载注入
+    let vehicle_loadouts = &shared.vehicle_loadouts;
 
     // ④ type=35 tick 计数器展开（与作者路径同构）
     let tick_timeline = &shared.tick_timeline;
@@ -2589,18 +2602,10 @@ pub(crate) fn extract_other_shot_replays_from_shared(
                     .iter()
                     .copied()
                     .filter(|d| d.settled)
-                    .min_by(|x, y| {
-                        (x.t - end_time)
-                            .abs()
-                            .partial_cmp(&(y.t - end_time).abs())
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
+                    .min_by(|x, y| (x.t - end_time).abs().total_cmp(&(y.t - end_time).abs()))
                     .or_else(|| {
                         cands.iter().copied().min_by(|x, y| {
-                            (x.t - end_time)
-                                .abs()
-                                .partial_cmp(&(y.t - end_time).abs())
-                                .unwrap_or(std::cmp::Ordering::Equal)
+                            (x.t - end_time).abs().total_cmp(&(y.t - end_time).abs())
                         })
                     })?;
                 Some((d.t, l.shooter, d.victim))
@@ -2625,20 +2630,12 @@ pub(crate) fn extract_other_shot_replays_from_shared(
     let mut ambiguous_time_fallback = 0usize;
     let mut skipped_dead_target = 0usize;
     for (li, l) in launches.iter().enumerate() {
-        // ctx 仅在跳过/兜底打印时格式化（避免逐发无条件分配）
-        let ctx = || {
-            format!(
-                "shotId={} shooter={:08x} t={:.2}s",
-                l.shot_id, l.shooter, l.t
-            )
-        };
         let ball_a = l.point;
         // 终点 = method20（服务器最终停止点）；续段链给出折线的中间点与各段时长（与作者路径同构）
         let (end_time, ball_b) = match endpoints.get(&l.shot_id).copied() {
             Some(x) => x,
             None => {
                 skipped_no_endpoint += 1;
-                eprintln!("[replay_others] 跳过 {}: method20 终点缺失", ctx());
                 continue;
             }
         };
@@ -2659,19 +2656,8 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             Some((pos, ang, dt, src)) => (pos, ang, dt, src, false),
             None => {
                 let yaw = l.vel[2].atan2(l.vel[0]);
-                let pitch = {
-                    let horiz = (l.vel[0] * l.vel[0] + l.vel[2] * l.vel[2]).sqrt();
-                    if horiz > 1e-6 {
-                        l.vel[1].atan2(horiz)
-                    } else {
-                        0.0
-                    }
-                };
+                let pitch = pitch_from_velocity(l.vel);
                 muzzle_fallback += 1;
-                eprintln!(
-                    "[replay_others] {}: 射手 type=10 状态缺失，用炮口坐标兜底",
-                    ctx()
-                );
                 (ball_a, [yaw, pitch, 0.0], 0.0, "nearest", true)
             }
         };
@@ -2700,10 +2686,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
                 None => {
                     ambiguous_time_fallback += 1;
                     cand_dhits.iter().copied().min_by(|x, y| {
-                        (x.t - end_time)
-                            .abs()
-                            .partial_cmp(&(y.t - end_time).abs())
-                            .unwrap_or(std::cmp::Ordering::Equal)
+                        (x.t - end_time).abs().total_cmp(&(y.t - end_time).abs())
                     })
                 }
             },
@@ -2717,7 +2700,6 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             Some(d) if victim_dead_before(&shared.hp_events, d.victim, l.t) => {
                 skipped_dead_target += 1;
                 target_dead = true;
-                eprintln!("[replay_others] 剔除 {}: 受击方在开火前已死亡", ctx());
                 None
             }
             other => other,
@@ -2795,10 +2777,6 @@ pub(crate) fn extract_other_shot_replays_from_shared(
                     Some(x) => x,
                     None => {
                         skipped_no_target_state += 1;
-                        eprintln!(
-                            "[replay_others] 跳过 {}: 命中时刻目标 type=10 状态缺失",
-                            ctx()
-                        );
                         continue;
                     }
                 },
@@ -2811,16 +2789,15 @@ pub(crate) fn extract_other_shot_replays_from_shared(
         // 射手侧渲染数据，炮管俯仰时间线无锚定回退 = 空）。
         // 双方有效极限按各自 eid 的实际配件（122）叠加，与开火帧解码同口径。
         let shooter_name_val = names.get(&l.shooter).cloned().unwrap_or_default();
-        let shooter_limits = pitch_limits
-            .get(&shooter_name_val)
-            .map(|base| effective_pitch_limits(base, shared.vehicle_equipment.get(&l.shooter)));
+        let shooter_limits = effective_limits_for(
+            pitch_limits,
+            vehicle_loadouts,
+            &shooter_name_val,
+            Some(l.shooter),
+        );
         let shooter_limits = shooter_limits.as_deref();
-        let target_limits = pitch_limits.get(&target_name).map(|base| {
-            effective_pitch_limits(
-                base,
-                target_eid.and_then(|e| shared.vehicle_equipment.get(&e)),
-            )
-        });
+        let target_limits =
+            effective_limits_for(pitch_limits, vehicle_loadouts, &target_name, target_eid);
         let target_limits = target_limits.as_deref();
         let ShotRenderPack {
             shooter_render,
@@ -2902,31 +2879,20 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             Some(p) => p,
             None => {
                 gun_pitch_degraded.push("shooter".into());
-                let horiz = (l.vel[0] * l.vel[0] + l.vel[2] * l.vel[2]).sqrt();
-                if horiz > 1e-6 {
-                    l.vel[1].atan2(horiz)
-                } else {
-                    0.0
-                }
+                pitch_from_velocity(l.vel)
             }
         };
-        let target_gun_pitch_val = if hit {
-            let teid = target_eid.unwrap();
-            pitch_from_prop2(
-                d8_prop2,
-                prop2.get(&teid),
-                end_time,
-                target_limits,
-                &mut pitch_frozen,
-                "target",
-            )
-            .unwrap_or_else(|| {
-                gun_pitch_degraded.push("target".into());
-                ta[1]
-            })
-        } else {
-            ta[1]
-        };
+        let target_gun_pitch_val = target_gun_pitch(
+            hit,
+            target_eid,
+            d8_prop2,
+            prop2,
+            end_time,
+            target_limits,
+            ta[1],
+            &mut pitch_frozen,
+            &mut gun_pitch_degraded,
+        );
 
         // aim_point / launch_point_rel = 相对命中通知状态目标位置的偏移（与作者路径同式）
         let (aim_point_val, launch_point_rel) =
@@ -2969,7 +2935,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             game_hit_result,
             direct_hits8,
             warnings32,
-            &shared.hit_results38,
+            &[],
             names,
         );
 
@@ -2983,7 +2949,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             target_armor_state: None, // 原始包证据：attach_shot_armor_states 持 packets 回填
             is_kill,
             shooter_eid: l.shooter,
-            shooter_name: names.get(&l.shooter).cloned().unwrap_or_default(),
+            shooter_name: shooter_name_val,
             is_author: false,
             shooter_pos: sp,
             shooter_ang: sa,
@@ -3023,12 +2989,12 @@ pub(crate) fn extract_other_shot_replays_from_shared(
             fire_tick,
             terrain_impact,    // 0x1b 全局广播：他人脱靶弹同样有精确落点
             shooter_aim: None, // method36 瞄准快照 = 作者 Avatar 专属
-            shooter_equipment: vehicle_equipment
+            shooter_equipment: vehicle_loadouts
                 .get(&l.shooter)
-                .map(VehicleEquipment::from_ids),
+                .map(|l| VehicleEquipment::from_ids(&l.equipment)),
             target_equipment: target_eid
-                .and_then(|t| vehicle_equipment.get(&t))
-                .map(VehicleEquipment::from_ids),
+                .and_then(|t| vehicle_loadouts.get(&t))
+                .map(|l| VehicleEquipment::from_ids(&l.equipment)),
             quality: Some(ShotQuality {
                 shooter_state_dt_ms: (sp_dt * 1000.0).round() as i32,
                 shooter_pos_from_muzzle: pos_from_muzzle,
@@ -3072,10 +3038,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
     }
     // ⑯' 弹种指纹回填（发射包自带 method29 args[8] 编码 + 弹速）：段包/0x1b 之外的弹种来源
     // （典型 = cmpIndex=0 底盘/履带命中无 26/27B 段包）；同场同射手自校准，只补弹种。
-    let fill = fill_shells_from_launch_fingerprints(&mut out, &launches);
-    eprintln!("[replay_others] 其他玩家射击提取: {} 发（终点缺失跳过 {}、受击方状态缺失跳过 {}、受击方开火前已死亡剔除 {}、射手状态炮口兜底 {}、多目标歧义回退时间最近 {}、弹种指纹回填 {} = 编码 {} / 编码+弹速 {} / 弹速 {}、指纹未唯一 {}）",
-        out.len(), skipped_no_endpoint, skipped_no_target_state, skipped_dead_target, muzzle_fallback, ambiguous_time_fallback,
-        fill.total(), fill.filled_by_code, fill.filled_by_code_velocity, fill.filled_by_velocity, fill.unresolved);
+    fill_shells_from_launch_fingerprints(&mut out, &launches);
     Ok(OtherShotsExtraction {
         shots: out,
         total_launches: launches.len(),
@@ -3567,6 +3530,180 @@ mod notice_window_tests {
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].damage, 440);
+    }
+
+    /// 回归：非主目标与 unattached_hits 同刻同 hash6（未结算在前、已结算在后）必须保留 settled 伤害。
+    #[test]
+    fn dedup_preserves_settled_damage_for_secondary_and_unattached_hits() {
+        let hash_a = [1, 2, 3, 4, 5, 6];
+        let hash_b = [7, 8, 9, 10, 11, 12];
+        let d8 = vec![
+            m8(0.5, VICTIM_A, hash_a, true, 500),
+            // 非主目标 VICTIM_B：0.5f32 的 ULP ≈ 6e-8 < 1e-6，确保两包时间严格不同但在 1e-6 去重窗内，
+            // 未结算包时间更早（排序靠前）且伪伤害更高，dedup_by 必须以 settled 包覆盖保留真实伤害
+            m8(0.5, VICTIM_B, hash_b, false, 999),
+            m8(0.5 + 5e-7, VICTIM_B, hash_b, true, 320),
+        ];
+        let hits = collect_shot_hits(
+            SHOOTER,
+            0.2,
+            10.0,
+            Some(VICTIM_A),
+            500,
+            3,
+            &d8,
+            &[],
+            &[],
+            &names(),
+        );
+        assert_eq!(hits.len(), 2);
+        let secondary = hits.iter().find(|h| h.target_eid == VICTIM_B).unwrap();
+        assert_eq!(
+            secondary.damage, 320,
+            "非主目标去重后必须保留 settled 伤害，不可被 unsettled 覆盖成 0"
+        );
+
+        // 交叉用例：当 hash_b < hash_a 且同刻含另一目标时，若先按 t 排序会把两条 hash_b 隔开导致漏去重；
+        // 按 hash6 聚合去重后必须仍合并为 2 条且保留 settled 伤害。
+        let d8_interleaved = vec![
+            m8(0.5, VICTIM_B, hash_a, false, 999),
+            m8(0.5, VICTIM_A, hash_b, true, 500),
+            m8(0.5 + 5e-7, VICTIM_B, hash_a, true, 320),
+        ];
+        let hits_interleaved = collect_shot_hits(
+            SHOOTER,
+            0.2,
+            10.0,
+            Some(VICTIM_A),
+            500,
+            3,
+            &d8_interleaved,
+            &[],
+            &[],
+            &names(),
+        );
+        assert_eq!(hits_interleaved.len(), 2);
+        let sec2 = hits_interleaved
+            .iter()
+            .find(|h| h.target_eid == VICTIM_B)
+            .unwrap();
+        assert_eq!(sec2.damage, 320);
+
+        // unattached_hits 同款场景（使用真实 method8 载荷走 collect_unattached_hits）
+        let mk_m8 = |shooter: u32, victim: u32, hash: [u8; 6], dmg: u16, trailer: u8| {
+            let mut args = vec![0u8; 21];
+            args[0..4].copy_from_slice(&shooter.to_le_bytes());
+            args[4..8].copy_from_slice(&victim.to_le_bytes());
+            args[8] = 1;
+            args[9] = 3;
+            args[10] = 1;
+            args[11..17].copy_from_slice(&hash);
+            args[18..20].copy_from_slice(&dmg.to_le_bytes());
+            args[20] = trailer;
+            let mut p = Vec::with_capacity(12 + args.len());
+            p.extend_from_slice(&victim.to_le_bytes());
+            p.extend_from_slice(&0x08u32.to_le_bytes());
+            p.extend_from_slice(&(args.len() as u32).to_le_bytes());
+            p.extend_from_slice(&args);
+            p
+        };
+        let p_unsettled = mk_m8(SHOOTER, VICTIM_B, hash_b, 999, 0x00);
+        let p_settled = mk_m8(SHOOTER, VICTIM_B, hash_b, 410, 0x01);
+        let packets: Vec<(u32, f32, &[u8])> = vec![
+            (8, 0.5, p_unsettled.as_slice()),
+            (8, 0.5 + 5e-7, p_settled.as_slice()),
+        ];
+        let unattached = collect_unattached_hits(&packets);
+        assert_eq!(unattached.len(), 1);
+        assert_eq!(
+            unattached[0].damage, 410,
+            "unattached_hits 去重必须保留 settled 伤害"
+        );
+    }
+
+    /// 回归：method38 component token >= 63（b >= 32）不得触发 1u32 << b 移位溢出，
+    /// 且他人路径不得把作者专属 method38 的模块位图串绑到他人 ShotHit 上。
+    #[test]
+    fn method38_high_token_safe_and_not_leaked_to_other_shots() {
+        let author_eid = 100u32;
+        let other_eid = 200u32;
+        let victim_eid = 300u32;
+
+        let mk_method = |eid: u32, method: u32, args: &[u8]| {
+            let mut p = Vec::with_capacity(12 + args.len());
+            p.extend_from_slice(&eid.to_le_bytes());
+            p.extend_from_slice(&method.to_le_bytes());
+            p.extend_from_slice(&(args.len() as u32).to_le_bytes());
+            p.extend_from_slice(args);
+            p
+        };
+        let mk_st10 = |eid: u32, pos: [f32; 3]| {
+            let mut p = vec![0u8; 48];
+            p[0..4].copy_from_slice(&eid.to_le_bytes());
+            for (i, v) in pos.iter().enumerate() {
+                p[12 + i * 4..16 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            p
+        };
+        // method38：含正常 tok=33(state=1) + 越界 tok=63(state=1) + tok=255(state=2)
+        let mut m38_args = vec![0u8; 9];
+        m38_args[0..4].copy_from_slice(&victim_eid.to_le_bytes());
+        m38_args[4..8].copy_from_slice(&0x0010u32.to_le_bytes());
+        m38_args[8] = 3;
+        m38_args.extend_from_slice(&[33, 1, 63, 1, 255, 2]);
+        let p_m38 = mk_method(author_eid, 0x26, &m38_args);
+
+        // 他人发射 method29 + 终点 method20 + 命中 method8
+        let mut m29_args = vec![0u8; 37];
+        m29_args[0..4].copy_from_slice(&other_eid.to_le_bytes());
+        m29_args[4..8].copy_from_slice(&77u32.to_le_bytes());
+        m29_args[21..25].copy_from_slice(&500.0f32.to_le_bytes());
+        let p_m29 = mk_method(author_eid, 0x1d, &m29_args);
+
+        let mut m20_args = vec![0u8; 16];
+        m20_args[0..4].copy_from_slice(&77u32.to_le_bytes());
+        m20_args[4..8].copy_from_slice(&100.0f32.to_le_bytes());
+        let p_m20 = mk_method(author_eid, 0x14, &m20_args);
+
+        let mut m8_args = vec![0u8; 21];
+        m8_args[0..4].copy_from_slice(&other_eid.to_le_bytes());
+        m8_args[4..8].copy_from_slice(&victim_eid.to_le_bytes());
+        m8_args[8] = 1;
+        m8_args[9] = 3;
+        m8_args[10] = 1;
+        m8_args[11..17].copy_from_slice(&[0x55; 6]);
+        m8_args[18..20].copy_from_slice(&350u16.to_le_bytes());
+        m8_args[20] = 1;
+        let p_m8 = mk_method(victim_eid, 0x08, &m8_args);
+
+        let p_s10 = mk_st10(other_eid, [0.0, 0.0, 0.0]);
+        let p_v10 = mk_st10(victim_eid, [100.0, 0.0, 0.0]);
+        let packets: Vec<(u32, f32, &[u8])> = vec![
+            (10, 9.9, p_s10.as_slice()),
+            (10, 9.9, p_v10.as_slice()),
+            (8, 10.0, p_m29.as_slice()),
+            (8, 10.2, p_m20.as_slice()),
+            (8, 10.2, p_m8.as_slice()),
+            (8, 10.2, p_m38.as_slice()),
+        ];
+
+        // 验证 tok=63/255 不溢出，仅 tok=33 → bit 2 (0x04) 置位
+        let shared = build_shot_scan_shared(&packets, author_eid);
+        assert_eq!(shared.hit_results38.len(), 1);
+        assert_eq!(shared.hit_results38[0].crit_modules, 1u32 << (33 - 31));
+        assert_eq!(shared.hit_results38[0].destroyed_modules, 0);
+
+        // 验证他人射击的 ShotHit 绝不继承作者的 method38 模块位图
+        let others = extract_other_shot_replays_with_limits(
+            &packets,
+            author_eid,
+            &GunPitchLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(others.shots.len(), 1);
+        assert_eq!(others.shots[0].hits.len(), 1);
+        assert_eq!(others.shots[0].hits[0].crit_modules, None);
+        assert_eq!(others.shots[0].hits[0].destroyed_modules, None);
     }
 }
 

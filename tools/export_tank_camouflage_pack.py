@@ -155,9 +155,9 @@ class SourceExport:
 
 
 def vehicle_data(root: Path, resources: SourceExport, tank_id: str,
-                 tank: dict, needs_skin: bool) -> dict:
+                 tank: dict, needs_skin: bool, *, model: Path | None = None) -> dict:
     nation, stem = tank["nation"], tank["stem"]
-    model = scene_path(root, tank)
+    model = scene_path(root, tank) if model is None else model
     scene = scene_at(model)
     xml = ET.fromstring(decoded(root, f"XML/item_defs/vehicles/{nation}/{stem}.xml"))
     tiling = [{"owner": node.tag, "values": node.findtext("camouflage/tiling").split()}
@@ -177,11 +177,15 @@ def vehicle_data(root: Path, resources: SourceExport, tank_id: str,
                              "decalTileCoordScale": list(
                                  prop_floats(material, "decalTileCoordScale", (1.0, 1.0))[:2])})
     slots = []
-    for node, components, _ in visit(scene):
-        if component := components.get("NewSlotComponent"):
-            slots.extend({"node": node["name"], **slot} for slot in component.get("slots", {}).values())
-        if component := components.get("SlotComponent"):
-            slots.append({"node": node["name"], **component})
+    for node, _components, _ in visit(scene):
+        for component in (node.get("components") or {}).values():
+            if not isinstance(component, dict):
+                continue
+            typename = component.get("comp.typename")
+            if typename == "NewSlotComponent":
+                slots.extend({"node": node["name"], **slot} for slot in component.get("slots", {}).values())
+            elif typename == "SlotComponent":
+                slots.append({"node": node["name"], **component})
     return {"tankId": int(tank_id), "vehicle": f"{nation}:{stem}", "model": resources.relative(model),
             "baseAsset": f"glb/{tank_id}/model.glb", "vehicleTiling": tiling,
             "textureTransform": texture_transform(root, tank),
@@ -208,7 +212,9 @@ def consolidate_previews(items: list, out: Path) -> dict:
     groups: dict[str, list[Path]] = {}
     previews = [p["preview"] for item in items for p in item.get("presets", {}).values()
                 if p["preview"].get("file")]
+    by_rel: dict[str, list[dict]] = {}
     for preview in previews:
+        by_rel.setdefault(preview["file"], []).append(preview)
         file = out / preview["file"]
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
         groups.setdefault(digest, []).append(file)
@@ -217,12 +223,15 @@ def consolidate_previews(items: list, out: Path) -> dict:
         if len(files) < 2:
             continue
         canonical = min(files)
+        canonical_rel = canonical.relative_to(out).as_posix()
         for file in files:
             if file == canonical:
                 continue
-            for preview in previews:
-                if preview["file"] == file.relative_to(out).as_posix():
-                    preview["file"] = canonical.relative_to(out).as_posix()
+            rel = file.relative_to(out).as_posix()
+            for preview in by_rel.get(rel, ()):
+                preview["file"] = canonical_rel
+            if not file.exists():
+                continue
             saved += file.stat().st_size
             file.unlink()
             (file.parent / "model.json").unlink(missing_ok=True)
@@ -293,6 +302,13 @@ def export_all(root: Path, out: Path, catalog: dict, rows: dict, looks: dict,
     parts = catalog["parts"]
     items = []
     skin_tanks = set()
+    scene_paths: dict[str, Path] = {}
+
+    def tank_scene_path(tank_id: str) -> Path:
+        if tank_id not in scene_paths:
+            scene_paths[tank_id] = scene_path(root, by_id[tank_id])
+        return scene_paths[tank_id]
+
     (out / "covers").mkdir()
     part_paths = {}
     for entry in catalog["items"]:
@@ -319,7 +335,7 @@ def export_all(root: Path, out: Path, catalog: dict, rows: dict, looks: dict,
                 if preset := appearance.get("preset"):
                     skin_tanks.add(tank_id)
                     presets[tank_id] = {"preset": preset}
-                    tasks.append((root, out, scene_path(root, tank), tank_id, key, appearance, parts))
+                    tasks.append((root, out, tank_scene_path(tank_id), tank_id, key, appearance, parts))
             if presets:
                 item["presets"] = presets
         for value in sorted(set(attachment_names(look))):
@@ -335,7 +351,8 @@ def export_all(root: Path, out: Path, catalog: dict, rows: dict, looks: dict,
     vehicle_errors = {}
     for tank_id, tank in by_id.items():
         try:
-            info = vehicle_data(root, resources, tank_id, tank, tank_id in skin_tanks)
+            info = vehicle_data(root, resources, tank_id, tank, tank_id in skin_tanks,
+                                model=tank_scene_path(tank_id))
         except (KeyError, ValueError, OSError) as exc:
             vehicle_errors[tank_id] = f"{type(exc).__name__}: {exc}"
             continue

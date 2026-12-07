@@ -80,11 +80,9 @@ def test_flat_tint_applied_without_decal():
 
 def test_mask_channel_values_ssot():
     """mask_channel_values 与烘焙同口径（SSOT）：单通道取亮度、RGBA 取 A。"""
-    v = np.linspace(0, 255, N).astype(np.uint8)
-    row = np.tile(v, (N, 1))
     got1 = mask_channel_values(_gradient_mask_1ch())
     got2 = mask_channel_values(_gradient_mask_rgba())
-    for got, img in ((got1, None), (got2, None)):
+    for got in (got1, got2):
         assert got.min() < 0.05 and got.max() > 0.95
         assert np.all(np.diff(got[N // 2]) > 0), '应随梯度单调递增'
     assert np.allclose(got1, got2, atol=1e-6), '两种掩码应得同一取值'

@@ -22,28 +22,32 @@ from export_tank_glb import decode_dds, decode_dvpl, decode_pvr
 from pack_incremental import sha256_file
 
 
-def export_pattern_mipmaps(root: Path, out: Path, catalog: dict, patterns: dict) -> int:
-    """Preserve authored DDS mip levels for client-declared animated projections."""
-    references = set()
+def _iter_appearance_layers(catalog: dict):
     for item in catalog["items"]:
         look = item.get("appearance") or {}
         for nation in ({}, *look.get("override", {}).values()):
             for vehicle in ({}, *nation.get("override", {}).values()):
                 layers = (look, nation, vehicle)
                 fields = {key: value for layer in layers for key, value in layer.items()}
-                general = fields.get("general", {})
-                for part in ("hull", "turret", "gun", "mask"):
-                    part_fields = fields.get(part, {})
-                    animation = {key: value for layer in (*layers, general, part_fields)
-                                 for key, value in layer.get("animation", {}).items()}
-                    if animation.get("isAnimated") is not True:
-                        continue
-                    effective = {**fields, **general, **part_fields}
-                    for key in ("texture", "textureGun", "textureTurret", "textureMask",
-                                "colorMap", "colorMapGun", "colorMapTurret", "colorMapMask",
-                                "normalMap", "rmMap"):
-                        if isinstance(effective.get(key), str):
-                            references.add(effective[key])
+                yield layers, fields, fields.get("general", {})
+
+
+def export_pattern_mipmaps(root: Path, out: Path, catalog: dict, patterns: dict) -> int:
+    """Preserve authored DDS mip levels for client-declared animated projections."""
+    references = set()
+    for layers, fields, general in _iter_appearance_layers(catalog):
+        for part in ("hull", "turret", "gun", "mask"):
+            part_fields = fields.get(part, {})
+            animation = {key: value for layer in (*layers, general, part_fields)
+                         for key, value in layer.get("animation", {}).items()}
+            if animation.get("isAnimated") is not True:
+                continue
+            effective = {**fields, **general, **part_fields}
+            for key in ("texture", "textureGun", "textureTurret", "textureMask",
+                        "colorMap", "colorMapGun", "colorMapTurret", "colorMapMask",
+                        "normalMap", "rmMap"):
+                if isinstance(effective.get(key), str):
+                    references.add(effective[key])
     count = 0
     for reference in sorted(references):
         entry = patterns[reference]
@@ -101,19 +105,14 @@ def projection_image(path: Path):
 def export_animation_mask_previews(out: Path, catalog: dict, patterns: dict) -> int:
     """Write opaque picker swatches where the client uses alpha for its pulse."""
     references = set()
-    for item in catalog["items"]:
-        look = item.get("appearance") or {}
-        for nation in ({}, *look.get("override", {}).values()):
-            for vehicle in ({}, *nation.get("override", {}).values()):
-                layers = (look, nation, vehicle)
-                general = {**look, **nation, **vehicle}.get("general", {})
-                animation = {key: value for layer in (*layers, general)
-                             for key, value in layer.get("animation", {}).items()}
-                if animation.get("isAnimated") is True and animation.get("aniMask") is True:
-                    fields = {**look, **nation, **vehicle, **general}
-                    reference = fields.get("colorMap") or fields.get("texture")
-                    if reference:
-                        references.add(reference)
+    for layers, fields, general in _iter_appearance_layers(catalog):
+        animation = {key: value for layer in (*layers, general)
+                     for key, value in layer.get("animation", {}).items()}
+        if animation.get("isAnimated") is True and animation.get("aniMask") is True:
+            effective = {**fields, **general}
+            reference = effective.get("colorMap") or effective.get("texture")
+            if reference:
+                references.add(reference)
     for reference in sorted(references):
         entry = patterns[reference]
         file = PurePosixPath(entry["file"])

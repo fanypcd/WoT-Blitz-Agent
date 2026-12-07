@@ -125,7 +125,6 @@ pub struct FramePose {
 pub struct AvatarFilter {
     inputs: [StoredInput; NUM_STORED_INPUTS],
     current_input_index: usize,
-    input_count: u32,
     next_waypoint: Waypoint,
     previous_waypoint: Waypoint,
     latency: f32,
@@ -151,7 +150,6 @@ impl AvatarFilter {
         Self {
             inputs: [StoredInput::zero(); NUM_STORED_INPUTS],
             current_input_index: 0,
-            input_count: 0,
             next_waypoint: Waypoint::zero(),
             previous_waypoint: Waypoint::zero(),
             latency: 0.0,
@@ -166,13 +164,6 @@ impl AvatarFilter {
     /// index 0 = 最新（OSS getStoredInput 语义）
     fn input_at(&self, index: usize) -> &StoredInput {
         &self.inputs[(self.current_input_index + index) % NUM_STORED_INPUTS]
-    }
-
-    /// OSS reset(time)：只置标志，实际清史推迟到下一输入（reset StoredInputs 按 [`SeedMode`]
-    /// 重填 8 份：客户端 0.01s / 显示重建 10Hz 标称间隔）。
-    #[allow(dead_code)] // OSS 接口完整性；当前时间线构建从首个输入隐式 reset
-    pub fn reset(&mut self, _time: f64) {
-        self.reset_flag = true;
     }
 
     /// OSS input()：乱序样本（time ≤ 最新）直接丢弃；reset 后首输入整批重填。
@@ -194,7 +185,6 @@ impl AvatarFilter {
         si.yaw = yaw;
         si.pitch = pitch;
         self.got_new_input = true;
-        self.input_count += 1;
     }
 
     /// OSS resetStoredInputs：全部 8 槽重填为同一状态（时间按 [`SeedMode`] 错开防零除）。
@@ -207,7 +197,6 @@ impl AvatarFilter {
         pitch: f32,
     ) {
         self.current_input_index = 0;
-        self.input_count = 0;
         self.got_new_input = true;
         self.time_of_last_output = time;
         let seed_dt = self.seed.dt();
@@ -287,17 +276,10 @@ impl AvatarFilter {
         };
         let prev = &self.previous_waypoint;
         let next = &self.next_waypoint;
-        let pos = [
-            prev.pos[0] + (next.pos[0] - prev.pos[0]) * proportion,
-            prev.pos[1] + (next.pos[1] - prev.pos[1]) * proportion,
-            prev.pos[2] + (next.pos[2] - prev.pos[2]) * proportion,
-        ];
+        let pos = lerp3(prev.pos, next.pos, proportion);
         let velocity = if span > 0.0 {
-            [
-                (next.pos[0] - prev.pos[0]) / span,
-                (next.pos[1] - prev.pos[1]) / span,
-                (next.pos[2] - prev.pos[2]) / span,
-            ]
+            let d = sub3(next.pos, prev.pos);
+            [d[0] / span, d[1] / span, d[2] / span]
         } else {
             [0.0; 3]
         };
@@ -351,11 +333,7 @@ impl AvatarFilter {
             0.0
         };
         let prev_pos = self.previous_waypoint.pos;
-        let mut look_ahead_pos = [
-            prev_pos[0] + (cur.pos[0] - prev_pos[0]) * la_rdit,
-            prev_pos[1] + (cur.pos[1] - prev_pos[1]) * la_rdit,
-            prev_pos[2] + (cur.pos[2] - prev_pos[2]) * la_rdit,
-        ];
+        let mut look_ahead_pos = lerp3(prev_pos, cur.pos, la_rdit);
         clamp_box(&mut look_ahead_pos, look_ahead.pos, look_ahead.pos_error);
 
         // 误差盒重叠（纯误差调整）→ 保持原地；否则沿运动方向推进
@@ -369,35 +347,19 @@ impl AvatarFilter {
             } else {
                 0.0
             };
-            new_wp.pos = [
-                cur.pos[0] + (look_ahead_pos[0] - cur.pos[0]) * prop,
-                cur.pos[1] + (look_ahead_pos[1] - cur.pos[1]) * prop,
-                cur.pos[2] + (look_ahead_pos[2] - cur.pos[2]) * prop,
-            ];
+            new_wp.pos = lerp3(cur.pos, look_ahead_pos, prop);
         }
 
         // 约束新路径点进入 nextInput 误差盒：越界时把位移投影回运动方向再钳位
         if !box_contains(new_box, new_wp.pos) {
             let mut clamped = new_wp.pos;
             clamp_box(&mut clamped, next_input.pos, next_input.pos_error);
-            let look_ahead_vector = [
-                new_wp.pos[0] - cur.pos[0],
-                new_wp.pos[1] - cur.pos[1],
-                new_wp.pos[2] - cur.pos[2],
-            ];
-            let clamped_vector = [
-                clamped[0] - cur.pos[0],
-                clamped[1] - cur.pos[1],
-                clamped[2] - cur.pos[2],
-            ];
+            let look_ahead_vector = sub3(new_wp.pos, cur.pos);
+            let clamped_vector = sub3(clamped, cur.pos);
             let lsq = dot(look_ahead_vector, look_ahead_vector);
             if lsq > 0.0 {
                 let t = dot(clamped_vector, look_ahead_vector) / lsq;
-                new_wp.pos = [
-                    cur.pos[0] + look_ahead_vector[0] * t,
-                    cur.pos[1] + look_ahead_vector[1] * t,
-                    cur.pos[2] + look_ahead_vector[2] * t,
-                ];
+                new_wp.pos = lerp3(cur.pos, new_wp.pos, t);
             } else {
                 new_wp.pos = cur.pos;
             }
@@ -437,11 +399,7 @@ pub const ST10_NOMINAL_DT: f32 = 0.1;
 /// `clock[k] = T − (n−1−k)·0.1`。fail-closed 护栏：回填后首个采样必须仍晚于前一个采样
 /// 的 clock（否则整段放弃、保持原值——不猜时序）。输入按文件序（该流 clock 单调不减）。
 pub fn respace_same_clock_bursts(samples: &mut [St10Sample]) {
-    let mut clocks: Vec<f32> = samples.iter().map(|s| s.clock).collect();
-    respace_clock_runs(&mut clocks);
-    for (s, c) in samples.iter_mut().zip(clocks) {
-        s.clock = c;
-    }
+    respace_clock_runs(samples, |s| &mut s.clock);
 }
 
 /// [`respace_same_clock_bursts`] 的 prop2 版（`(clock, rel_yaw, frac)` 元组流，规则一致）。
@@ -451,34 +409,30 @@ pub fn respace_same_clock_bursts(samples: &mut [St10Sample]) {
 /// 会把首末角之间的全部旋转压缩成单格跳变（神了 Kranvagn 实测 57.07°/0.1s）。
 /// 判定锚点（`prop2_at_arrived`）不走重建副本，保持原始到达时序。
 pub fn respace_same_clock_bursts_prop2(series: &mut [(f32, f32, u16)]) {
-    let mut clocks: Vec<f32> = series.iter().map(|s| s.0).collect();
-    respace_clock_runs(&mut clocks);
-    for (s, c) in series.iter_mut().zip(clocks) {
-        s.0 = c;
-    }
+    respace_clock_runs(series, |s| &mut s.0);
 }
 
-/// 同 clock 连包回填核心：对升序 clock 切片就地重排（规则见 [`respace_same_clock_bursts`]）。
-fn respace_clock_runs(clocks: &mut [f32]) {
-    let n = clocks.len();
+/// 同 clock 连包回填核心：对升序切片就地重排时钟（规则见 [`respace_same_clock_bursts`]）。
+fn respace_clock_runs<T>(items: &mut [T], mut clock_of: impl FnMut(&mut T) -> &mut f32) {
+    let n = items.len();
     let mut i = 0usize;
     while i < n {
+        let t = *clock_of(&mut items[i]);
         let mut j = i + 1;
-        while j < n && clocks[j] == clocks[i] {
+        while j < n && *clock_of(&mut items[j]) == t {
             j += 1;
         }
         let run = j - i;
         if run >= 2 {
-            let t = clocks[i];
             let first = t - (run as f32 - 1.0) * ST10_NOMINAL_DT;
             let ok = if i == 0 {
                 first > 0.0
             } else {
-                first > clocks[i - 1]
+                first > *clock_of(&mut items[i - 1])
             };
             if ok {
-                for (k, c) in clocks[i..j].iter_mut().enumerate() {
-                    *c = t - (run as f32 - 1.0 - k as f32) * ST10_NOMINAL_DT;
+                for (k, item) in items[i..j].iter_mut().enumerate() {
+                    *clock_of(item) = t - (run as f32 - 1.0 - k as f32) * ST10_NOMINAL_DT;
                 }
             }
         }
@@ -508,7 +462,7 @@ impl FilteredTimeline {
             return None;
         }
         let mut sorted: Vec<&St10Sample> = samples.iter().collect();
-        sorted.sort_by(|a, b| a.clock.partial_cmp(&b.clock).unwrap());
+        sorted.sort_by(|a, b| a.clock.total_cmp(&b.clock));
         let start = sorted[0].clock as f64;
         let end = sorted[sorted.len() - 1].clock as f64 + 0.5;
         let frames_cap = ((end - start) / FRAME_DT).ceil() as usize + 1;
@@ -543,7 +497,6 @@ impl FilteredTimeline {
         Some(self.frames[i])
     }
 
-    #[allow(dead_code)]
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -705,6 +658,18 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
 /// 分量级钳位进 pos±err 误差盒
 fn clamp_box(v: &mut [f32; 3], center: [f32; 3], err: [f32; 3]) {
     for i in 0..3 {
@@ -726,14 +691,7 @@ fn boxes_overlap(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> bool {
 
 /// 角度最短弧插值（OSS Angle::lerp：差值归一化到 [−π, π]）
 fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
-    let mut d = b - a;
-    while d > std::f32::consts::PI {
-        d -= std::f32::consts::TAU;
-    }
-    while d < -std::f32::consts::PI {
-        d += std::f32::consts::TAU;
-    }
-    a + d * t
+    a + super::combat::wrap_pi(b - a) * t
 }
 
 // ---------- 裁判探针（逆向文档 §7.4 三层判定协议的第二层：真实回放分布证据） ----------
@@ -754,7 +712,7 @@ mod referee {
     use std::collections::HashMap;
     use std::path::Path;
 
-    fn collect_replay_files(root: &Path) -> Vec<std::path::PathBuf> {
+    pub(super) fn collect_replay_files(root: &Path) -> Vec<std::path::PathBuf> {
         if root.is_file() {
             return vec![root.to_path_buf()];
         }
@@ -774,16 +732,16 @@ mod referee {
         out
     }
 
-    fn median(v: &mut [f32]) -> f32 {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    pub(super) fn median(v: &mut [f32]) -> f32 {
+        v.sort_by(f32::total_cmp);
         if v.is_empty() {
             0.0
         } else {
             v[v.len() / 2]
         }
     }
-    fn percentile(v: &mut [f32], p: usize) -> f32 {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    pub(super) fn percentile(v: &mut [f32], p: usize) -> f32 {
+        v.sort_by(f32::total_cmp);
         if v.is_empty() {
             0.0
         } else {
@@ -926,7 +884,7 @@ mod referee {
             // 都会产生合法的高帧速，速度上限判据会误杀保真行为。
             for (eid, tl) in &timelines {
                 let mut v: Vec<&St10Sample> = st10.get(eid).unwrap().iter().collect();
-                v.sort_by(|a, b| a.clock.partial_cmp(&b.clock).unwrap());
+                v.sort_by(|a, b| a.clock.total_cmp(&b.clock));
                 let clocks: Vec<f64> = v.iter().map(|s| s.clock as f64).collect();
                 for fr in tl.frames.iter().step_by(10) {
                     // raw 真值参照 = 距 output_time 时间最近（非距离）的输入采样；>0.3s 视为数据间隙跳过
@@ -1375,38 +1333,10 @@ mod segmented_tests {
 //   旧行为基线（整场单滤波器）：med 29.4m / p90 192m（追赶滑移）
 #[cfg(test)]
 mod aoi_reentry {
+    use super::referee::{collect_replay_files, median, percentile};
     use super::*;
     use crate::replay::combat;
     use std::path::{Path, PathBuf};
-
-    fn collect_replay_files(root: &Path) -> Vec<std::path::PathBuf> {
-        if root.is_file() {
-            return vec![root.to_path_buf()];
-        }
-        let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(root) {
-            for e in rd.flatten() {
-                if e.path()
-                    .extension()
-                    .map(|x| x == "wotbreplay")
-                    .unwrap_or(false)
-                {
-                    out.push(e.path());
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    fn median(v: &mut [f32]) -> f32 {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        if v.is_empty() {
-            0.0
-        } else {
-            v[v.len() / 2]
-        }
-    }
 
     fn straight_line_samples() -> Vec<St10Sample> {
         // 100.0 物化，100.1..103.0 每 0.1s 向 +x 移动 1m（10 m/s）
@@ -1511,7 +1441,7 @@ mod aoi_reentry {
             let presence = combat::collect_aoi_lifecycle(&packets);
             let (mut st10, _) = combat::build_entity_indexes(&packets);
             for v in st10.values_mut() {
-                v.sort_by(|a, b| a.clock.partial_cmp(&b.clock).unwrap());
+                v.sort_by(|a, b| a.clock.total_cmp(&b.clock));
             }
             // 按 eid 分组段；第 2+ 段 = 重入
             let mut by_eid: std::collections::BTreeMap<u32, Vec<&combat::AoiPresence>> =
@@ -1537,7 +1467,11 @@ mod aoi_reentry {
                     // 真值 = 该时刻 ±0.05s 内最近原始采样
                     let Some(truth) = samples
                         .iter()
-                        .min_by_key(|s| (s.clock as f64 - t).abs() as u64)
+                        .min_by(|a, b| {
+                            (a.clock as f64 - t)
+                                .abs()
+                                .total_cmp(&(b.clock as f64 - t).abs())
+                        })
                         .filter(|s| (s.clock as f64 - t).abs() <= 0.05)
                     else {
                         continue;
@@ -1566,31 +1500,19 @@ mod aoi_reentry {
             reentries
         );
         assert!(reentries >= 5, "重入样本过少：{reentries}");
-        let (mut n, mut o) = (errs_new.clone(), errs_old.clone());
+        let (mut n, mut o) = (errs_new, errs_old);
+        let n_med = median(&mut n);
+        let n_p90 = percentile(&mut n, 90);
+        let o_med = median(&mut o);
+        let o_p90 = percentile(&mut o, 90);
         println!(
             "AoI 重入帧偏差（渲染 vs 真值，{reentries} 次重入，{} 场）：",
             files.len()
         );
-        println!(
-            "  修复后（段化+种子）：med {:.1}m / p90 {:.1}m",
-            median(&mut n),
-            errs_new
-                .clone()
-                .get(errs_new.len() * 9 / 10)
-                .copied()
-                .unwrap_or(0.0)
-        );
-        println!(
-            "  旧行为（整场单滤波器）：med {:.1}m / p90 {:.1}m",
-            median(&mut o),
-            errs_old
-                .get(errs_old.len() * 9 / 10)
-                .copied()
-                .unwrap_or(0.0)
-        );
-        let mut n2 = n.clone();
+        println!("  修复后（段化+种子）：med {n_med:.1}m / p90 {n_p90:.1}m");
+        println!("  旧行为（整场单滤波器）：med {o_med:.1}m / p90 {o_p90:.1}m");
         assert!(
-            median(&mut n2) <= 2.0,
+            n_med <= 2.0,
             "修复后重入帧偏差中位数超判据（应 ≤2m，渲染滞后内吸附）"
         );
     }

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use super::decode_type5_nickname;
+use super::{decode_type5_nickname, method_args};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CombatEvent {
@@ -85,6 +85,7 @@ impl CombatTimeline {
             .collect();
         let mut events = Vec::new();
         let mut death_entities = std::collections::HashSet::new();
+        let mut total_damage_tracked = 0u32;
 
         for (pkt_type, clock, payload) in packets {
             if *pkt_type != 7 || payload.len() < 8 {
@@ -98,16 +99,10 @@ impl CombatTimeline {
                 .cloned()
                 .unwrap_or_else(|| format!("0x{:08x}", entity_id));
 
-            let event = match sub_type {
+            let (event_type, value) = match sub_type {
                 1 => {
                     death_entities.insert(entity_id);
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::Death,
-                        value: 0,
-                    }
+                    (CombatEventType::Death, 0)
                 }
                 3 => {
                     let health = if payload.len() >= 14 {
@@ -118,16 +113,13 @@ impl CombatTimeline {
                     let prev = entity_health.get(&entity_id).copied().unwrap_or(health);
                     let damage_taken = prev.saturating_sub(health);
                     entity_health.insert(entity_id, health);
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::HealthUpdate {
+                    (
+                        CombatEventType::HealthUpdate {
                             health,
                             damage_taken,
                         },
-                        value: damage_taken as u32,
-                    }
+                        damage_taken as u32,
+                    )
                 }
                 10 => {
                     let cum_dmg = if payload.len() >= 16 {
@@ -135,15 +127,13 @@ impl CombatTimeline {
                     } else {
                         0
                     };
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::DamageCounter {
+                    total_damage_tracked = total_damage_tracked.max(cum_dmg);
+                    (
+                        CombatEventType::DamageCounter {
                             cumulative_damage: cum_dmg,
                         },
-                        value: cum_dmg,
-                    }
+                        cum_dmg,
+                    )
                 }
                 9 => {
                     let progress = if payload.len() >= 16 {
@@ -151,13 +141,7 @@ impl CombatTimeline {
                     } else {
                         0.0
                     };
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::GameClock { progress },
-                        value: 0,
-                    }
+                    (CombatEventType::GameClock { progress }, 0)
                 }
                 4 => {
                     let (state, data) = if payload.len() >= 14 {
@@ -165,13 +149,7 @@ impl CombatTimeline {
                     } else {
                         (0, 0)
                     };
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::StateUpdate { state, data },
-                        value: 0,
-                    }
+                    (CombatEventType::StateUpdate { state, data }, 0)
                 }
                 2 => {
                     let data = if payload.len() >= 14 {
@@ -179,33 +157,18 @@ impl CombatTimeline {
                     } else {
                         0
                     };
-                    CombatEvent {
-                        timestamp: *clock,
-                        entity_id,
-                        entity_name,
-                        event_type: CombatEventType::GenericUpdate { data },
-                        value: 0,
-                    }
+                    (CombatEventType::GenericUpdate { data }, 0)
                 }
-                _ => CombatEvent {
-                    timestamp: *clock,
-                    entity_id,
-                    entity_name,
-                    event_type: CombatEventType::Unknown { sub_type },
-                    value: 0,
-                },
+                _ => (CombatEventType::Unknown { sub_type }, 0),
             };
-            events.push(event);
+            events.push(CombatEvent {
+                timestamp: *clock,
+                entity_id,
+                entity_name,
+                event_type,
+                value,
+            });
         }
-
-        let total_damage_tracked = events
-            .iter()
-            .filter_map(|e| match &e.event_type {
-                CombatEventType::DamageCounter { cumulative_damage } => Some(*cumulative_damage),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
 
         let entity_count = entity_health.len();
 
@@ -400,35 +363,28 @@ pub fn collect_prop3_health(packets: &[(u32, f32, &[u8])]) -> Vec<Prop3Health> {
             hp_raw: u16::from_le_bytes([p[12], p[13]]),
         });
     }
-    out.sort_by(|x, y| x.clock.partial_cmp(&y.clock).unwrap());
+    out.sort_by(|x, y| x.clock.total_cmp(&y.clock));
     out
 }
 
 /// 解析全部 method1 血量事件（全实体、全来源），按时钟排序。
 pub fn parse_hp_events(packets: &[(u32, f32, &[u8])]) -> Vec<HpEvent> {
     let mut out: Vec<HpEvent> = Vec::new();
-    for (_, clock, p) in packets {
-        if p.len() < 12 + 7 {
+    for (ptype, clock, p) in packets {
+        let Some((victim, a)) = method_args(*ptype, p, 0x01) else {
+            continue;
+        };
+        if a.len() != 7 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x01 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len != 7 || 12 + args_len > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + args_len];
         out.push(HpEvent {
             clock: *clock,
-            victim: u32::from_le_bytes([p[0], p[1], p[2], p[3]]),
+            victim,
             hp: u16::from_le_bytes([a[0], a[1]]),
             source: u32::from_le_bytes([a[2], a[3], a[4], a[5]]),
             cause: a[6],
         });
     }
-    out.sort_by(|x, y| x.clock.partial_cmp(&y.clock).unwrap());
+    out.sort_by(|x, y| x.clock.total_cmp(&y.clock));
     out
 }
-
-// ===== 作者/他人射击路径共用的收集阶段（按 author 过滤参数化） =====

@@ -43,7 +43,7 @@ parseRecorderCamera(bytes) -> JSON object | null
 
 ## 3. `BackwardZoom`
 
-method49 的选项按设备形态分段（`Desktop` / `Tablet` / `Phone` / `MiniTablet`），回放里没有「本场生效分段」的标记。因此只在所有含该键的分段取值一致时输出 bool；分段不一致、键缺失或没有 method49 时输出 `null`。
+method49 的选项按设备形态分段（`Desktop` / `Tablet` / `Phone` / `MiniTablet`），回放里没有「本场生效分段」的标记。因此只在所有含该键的分段取值一致时输出 bool；分段不一致、键缺失或没有 method49 时输出 `null`。出现多条 method49 时亦 fail-closed 返回 `null`。
 
 ## 4. 结构校验
 

@@ -76,7 +76,9 @@ Type39 = 作者 Avatar 瞄准/炮线帧（28B = 7×f32）：f0=世界系 yaw、f
 f2..4=世界系射线一点、f5=相对偏航族（PARTIAL，死亡/观战后失效）、f6=车体系俯仰。
 
 - **原始帧（`Type39Frame` / `collect_type39_frames`）保留**：射击复现（`ShotReplayData`）
-  用它在开火时刻锚定世界系炮线（|dt|≤0.05s，326/326 三明治保证开火帧存在）。
+  用它在开火时刻锚定世界系炮线（|dt|≤0.05s，326/326 三明治保证开火帧存在）；独立 WASM
+  能力 `parseRecorderCamera` 亦直接消费它输出抽稀后的 `aim.{t,yaw,pitch,ray_*}` 轨道（见
+  [recorder-camera.md](recorder-camera.md)）。
 - **`PlaybackData.aim_frames` 已删除**（连同 `AimFrame` contract 投影）：该字段零消费方
   （实测占回放 JSON 的 57.6%），代价只有序列化与传输。版本**保持 2**：该字段自始为可选
   （`skip_serializing_if`）且无消费方读取，删除不改变任何必需形状；若将来需要作者瞄准线，
@@ -176,7 +178,7 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
   `PlaybackData` v2 / `AiReviewFacet` v1 不变。
 - **fail-closed 边界（如实声明）**：语料库无一含复活类子类型、无一血量归零回升——
   「复活模式下血量重置经 method1/prop3 绝对快照广播」这一前提**尚无真实样本验证**
-  （探针工具 `src/bin/probe_respawn.rs` 待样本；子类型 19/20/21 载荷布局仍未解码，不猜）。
+  （待后续获取真实复活样本验证；子类型 19/20/21 载荷布局仍未解码，不猜）。
   若该前提不成立，新字段保持缺省、行为与既往一致（不产生错误复活）。
 - 消费侧（WotbTools）：scene fallback 与 canonical `lifeTransitions` 消费
   `death_times` + `resurrection_times` 允许 DESTROYED→ALIVE 回转（字段缺省 = 现状行为，
@@ -200,7 +202,7 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
   "未证明哨兵"（消费方不得在缺省路径上把全族放宽为终态——全族语义**只能**经字段获得）。
 - **动因**：消费方只认 {0x0000, 0xFFFD} 会把 −1/−2 档死亡判成存活（血量冻在最后正值、
   装填条继续外播）——分歧实例、证据与消费方义务见
-  [wotbtools-cross-reference.md §七](wotbtools-cross-reference.md)（含迁移清单 §七.1）。
+  [wotbtools-cross-reference.md §七](wotbtools-cross-reference.md)（含消费方约束与验收样本 §七.1）。
 - `PlaybackData` v2 / `AiReviewFacet` v1 形状不变（additive 字段；旧产物字段缺省即旧口径）。
 
 ## 10. 开局战斗装载（additive，2026-10-30）
@@ -215,10 +217,11 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
 - `provisions`：其余条目中 payload 尾 `f32 -1.0`（`00 00 80 BF`）者；
 - `abilities`：其余无静态尾标记的条目（模式额外能力，如 GravityMode `0x67`；**不是给养**）。
 
-每条 `LoadoutItem` 携带 `index/kind/wire_code/state/payload_raw/logical_id`；`logical_id`
+每条 `LoadoutItem` 携带 `index/kind/wire_code/state/payload_raw/logical_id/family`；`logical_id`
 只在已证线码上出现（WotbTools 11.19 生产映射 + 本仓 11.20/11.21 补给块扩展 + 客户端坦克
-百科目录），未闭合线码 `None`（raw 保留）。`consumables[].logical_item_id`（Type32 生命周期）
-共用同一张消耗品表。
+百科目录），未闭合线码 `None`（raw 保留）；`family` 仅对 `kind=Provision` 食物族有值（补给系别族，
+供消费方按 `(family, logical_id)` 选图标与名称，其余 `None`）。`consumables[].logical_item_id`
+（Type32 生命周期）共用同一张消耗品表。
 
 **兼容面**：`loadout_items`（raw）与 `equipment`（9B）字段保持原形状/原值；新字段 additive，
 旧消费方忽略即可。**消费方注意**：WotbTools 现有 `toLoadout` 以 `loadout_items.length === 6`
@@ -249,3 +252,22 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
 （state1/255、param=-1）原样透传，消费方按 `slot`/`logical_item_id` 过滤；未知线码仍 raw 保留。旧字段 `state`/`param`/
 `logical_item_id` 不变，新字段 additive；WotbTools canonical DTO 需在 pin bump 时携带
 `endsAt`/`duration`/`everActivated`/`slot` 才能显示倒计时。
+
+## 12. 模块损伤、乘员状态与模块维修进度（Additive）
+
+`PlaybackData.version` 保持 **2**，以四个可选数组（空则省略，additive）承载模块损伤、全车模块/乘员状态及自动维修生命周期；底层协议字节布局与验证依据见 [回放与射击逆向总集.md](回放与射击逆向总集.md) 第一篇 §3.3 / §3.10 / §5.3：
+
+- **`module_damage_events`**（`collect_module_damage_events`，来源 `method38` 尾部组件表，仅作者射击；他人路径无此包）：
+  每条记录 `{ clock, victim_eid, component_code, component, state_code, state }`。
+  - `component_code` → `component`：`31` 引擎 / `32` 弹药架 / `33` 油箱 / **`34` 左履带 / `35` 右履带** / `36` 火炮 / `37` 炮塔旋转机 / `38` 观察装置 / `39` 车长 / `40` 驾驶员 / `41` 炮手 / `43` 装填手；`42` 与未知值保持 `unknown`（禁猜）；
+  - `state_code` → `state`：`0`=`no_change`（命中但无新持久负面）/ `1`=`damaged`（受损或乘员受伤）/ `2`=`critical`（禁用族）/ 其余=`unknown`；token 区截断整包跳过（fail-closed）。
+- **`module_crew_states`**（`collect_module_crew_states`，来源 Avatar `method16` 恒 22B）：
+  覆盖全车模块/乘员状态事件，每条 `{ clock, vehicle_eid, state_code, component_code, component, state, related_eid }`（codeA 4=受损 / 5=禁用 / 8=油箱点火（仅 codeB=33）/ 18=自动自修→受损 / 19=完全修复 / 10=乘员震荡 / 22=乘员治愈）。
+- **`module_repair_events`**（`collect_module_repairs`，来源车辆 11B Type32 `0xa4`/`0x9c`/`0xa0` + `prop7`/`prop9` 空数组清除，并排除区间内修理箱/多功能恢复包激活）：
+  保留已确认的模块失效及自动恢复到受损的时刻，每条 `{ vehicle_eid, component_code, broken_at, clock, state }`（默认 `auto_repaired_to_damaged`）。
+  - 履带（34/35）：需同实体同钟同侧 `0xa4`+`0x9c` 标失效，后续同侧 `0xa0` 与 `prop7`、`prop9` 空数组清除同钟确认恢复；
+  - 观察装置（38）：`0xa4` 标失效，后续 `0xa0` 与 `prop9` 空数组清除同钟确认恢复（与 method16 state 5/18 同钟互证）；
+  - `0xa0` 亦可表示新受损，必须匹配前置失效与同钟状态清除才输出；其余部件从明确的 method16 与消耗品读取恢复事件。
+- **`module_repair_progress`**（`collect_module_repair_progress`，来源 Avatar `method19` 恒 25B，状态码 `7`）：
+  记录禁用模块的维修倒计时采样，每条 `{ vehicle_eid, component_code, clock, progress_pct, remaining_s }`，仅接受已确认机械模块编号 `31..=38` 且 `progress_pct <= 100`、`remaining_s >= 0` 有限值。
+- **键名与兼容边界**：`module_repair_events` 与 `module_repair_progress` 为唯一规范输出键名；历史履带专用名 `track_repair_events` / `track_repair_progress` 仅作为 serde **反序列化 `alias`** 兼容旧产物读取，**新产物不再输出**。录制端无对应通知时两数组均缺省省略。

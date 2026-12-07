@@ -2,16 +2,12 @@
 //!
 //! 计数来自独立于本实现的原始包分帧脚本，用于防止采集或校验静默丢样本。
 
+mod common;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
 use wotb_replay_core::replay::recorder_camera::{self, RecorderCamera};
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join(name)
-}
 
 fn scoped_sessions(camera: &RecorderCamera) -> usize {
     camera.mode.raw.iter().filter(|raw| **raw != 1).count()
@@ -28,7 +24,7 @@ const ORACLE: [(&str, usize, usize, usize); 4] = [
 #[test]
 fn tracked_samples_match_independent_packet_counts() {
     for (name, mode_packets, sessions, zoom_samples) in ORACLE {
-        let path = fixture(name);
+        let path = common::fixture(name);
         if !path.exists() {
             eprintln!("无样本 {name}，跳过");
             continue;

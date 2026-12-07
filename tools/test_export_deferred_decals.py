@@ -6,7 +6,9 @@
   - atlas 槽解析不到实体文件 ⇒ fail-closed 丢弃该贴花（不猜 dec_N 兜底）；
   - blending 枚举名与客户端 blending.slh 逐字对齐。
 """
+import atexit
 import pathlib
+import shutil
 import sys
 import tempfile
 
@@ -17,6 +19,7 @@ from export_map_glb import collect_deferred_decals, DECAL_BLENDING_NAMES  # noqa
 
 # 存在性判据需要真实文件：桩根目录里预置 atlas0（missing_* 不预置）
 _STUB_ROOT = pathlib.Path(tempfile.mkdtemp(prefix="wotb_decals_test_"))
+atexit.register(shutil.rmtree, _STUB_ROOT, ignore_errors=True)
 (_STUB_ROOT / "decals").mkdir(parents=True)
 (_STUB_ROOT / "decals" / "atlas0.tex").write_bytes(b"stub")
 

@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import pathlib
@@ -128,27 +127,16 @@ def main() -> None:
         work.mkdir(parents=True)
         linked, copied = P.clone_base(base, out)
         print(f"pack clone: linked={linked} copied={copied} -> {out}")
-        ctx = Context(base=base, out=out, game_data=pathlib.Path(args.game_data).resolve(),
-                      plan=plan, bridge=pathlib.Path(args.bridge).resolve(),
-                      map_index=pathlib.Path(args.map_index).resolve(), work=work,
-                      agent_bin=_agent_bin(args.agent_bin), core_online=args.core_online,
-                      render_dir=pathlib.Path(args.render_dir).resolve(),
-                      gun_mask=pathlib.Path(args.gun_mask_slices).resolve()
-                      if args.gun_mask_slices else None,
-                      pb_dir=pathlib.Path(args.pb_dir).resolve()
-                      if args.pb_dir else None,
-                      jobs=max(1, args.jobs), maps_all=args.maps_all)
-    else:
-        ctx = Context(base=base, out=out, game_data=pathlib.Path(args.game_data).resolve(),
-                      plan=plan, bridge=pathlib.Path(args.bridge).resolve(),
-                      map_index=pathlib.Path(args.map_index).resolve(), work=work,
-                      agent_bin=_agent_bin(args.agent_bin), core_online=args.core_online,
-                      render_dir=pathlib.Path(args.render_dir).resolve(),
-                      gun_mask=pathlib.Path(args.gun_mask_slices).resolve()
-                      if args.gun_mask_slices else None,
-                      pb_dir=pathlib.Path(args.pb_dir).resolve()
-                      if args.pb_dir else None,
-                      jobs=max(1, args.jobs), dry_run=True, maps_all=args.maps_all)
+    ctx = Context(base=base, out=out, game_data=pathlib.Path(args.game_data).resolve(),
+                  plan=plan, bridge=pathlib.Path(args.bridge).resolve(),
+                  map_index=pathlib.Path(args.map_index).resolve(), work=work,
+                  agent_bin=_agent_bin(args.agent_bin), core_online=args.core_online,
+                  render_dir=pathlib.Path(args.render_dir).resolve(),
+                  gun_mask=pathlib.Path(args.gun_mask_slices).resolve()
+                  if args.gun_mask_slices else None,
+                  pb_dir=pathlib.Path(args.pb_dir).resolve()
+                  if args.pb_dir else None,
+                  jobs=max(1, args.jobs), dry_run=args.dry_run, maps_all=args.maps_all)
 
     for handler in HANDLERS:
         if not handler.active(ctx):
@@ -211,7 +199,7 @@ def main() -> None:
     dv.update({
         "base_game_version": versions.get("base"),
         "new_game_version": versions.get("new"),
-        "source_plan_sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
+        "source_plan_sha256": P.sha256_file(plan_path),
         "changed_planes": sorted(active),
         "coverage": plan.get("coverage"),
         "scope": {
@@ -227,14 +215,10 @@ def main() -> None:
         dv["client_build"] = build
     P.overlay_bytes(out, "data/data_version.json",
                     (json.dumps(dv, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
-    meta_dir = out.with_name(out.name + ".manifest-data")
-    meta_dir.mkdir(parents=True, exist_ok=True)
-    (meta_dir / "data_version.json").write_text(
-        json.dumps(dv, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print("+ manifest refresh", flush=True)
     subprocess.run([sys.executable, "-X", "utf8", "-I",
                     str(ROOT / "scripts/export_asset_pack.py"),
-                    "--out", str(out), "--refresh-manifest", "--data", str(meta_dir)],
+                    "--out", str(out), "--refresh-manifest", "--data", str(out / "data")],
                    cwd=ROOT, check=True)
 
     report = {

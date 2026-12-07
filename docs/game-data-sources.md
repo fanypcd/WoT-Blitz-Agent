@@ -1,147 +1,8 @@
 # 游戏数据来源与 BlitzKit 依赖评估
 
-## 回放坦克射击和炮管后坐
-
-- `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `gunRecoil.<gun_NN>` 提供 `enabled`、`distance`（米）、`durationBackward` 与 `durationForward`（秒）。客户端 `GunRecoilSystem::OnShoot` 清零计时器（Steam 11.22.0 `wotblitz.exe` RVA `0x421cee`），`0x422d3f–0x422de9` 对相同炮管的两阶段相位取正弦。每发按照回放 `t_fire` 和场上实体号重启。原样保存作者显式写入的零距离。
-- 逐车 XML 和共享炮定义按内联优先解析 `<effects>`。`XML/gun_effects.yaml` 的 `effect` 指向客户端 SC2。查表使用车辆 ID 与炮塔、炮模块的局部 ID，`_mb` 独立方案保留，`customDefaultEffect` 保留资源链接。模型里 `HP_gunFire_NN` 的渲染包围盒中心用于同名 `gun_NN` 的炮口定位，和原生 `0x3444d8–0x3445a0` 查找、变换及中心计算相同。
-- `tools/export_replay_gun_effects.py` 写 `data/replay_gun_effects/`，`scripts/export_asset_pack.py` 登记到 `gun-effects/`。`index.json` schema 1 的 `vehicles` 表存 `guns[炮塔局部ID:炮局部ID]`、`recoil[gun_NN]` 三元组和 `muzzles[gun_NN]` 坐标。`effects` 表按客户端标签引用独立 GLB。GLB 场景 extras 中的 `ambientParticles` 复用场景粒子契约，`gunEffectEnd` 控制有效期，`gunEffectComplete` 决定通用炮口效果是否回退。透明烟层复用场景粒子软深度。短特效以 DAVA 高性能档的时间倍率 1，有限粒子按已有 60 Hz 回放策略重建。
-- 后坐的运行时范围只取精确 `gun_NN`（火炮本体）；`gun_NN_mask` 是炮盾，只跟炮塔和俯仰，不随制退/复进平移；`gun_NN_nc`、`gun_NN_obves`、`gun_NN_mask_cap*` 等节点是两者的子级，按场景层级自然跟随。`ParticleRenderObject.cpp` 的 `isLong` 分支用`速度 × 相机方向`重建四边形基底，面向位掩码不参与选择，因此作者写 `particleOrientation: 0` 的长粒子仍是一张拉伸四边形（Oth50_STT 的 `MuzzleFlash`/`Glow`）。带拖曳的拉伸火星同时导出 `constantForces`（drag）和 `stretchVelocity`，着色器按积分后的速度决定拉伸方向。风力的常量 `turbulenceLine` 与 `windTurbulenceFrequency` 进入 `frequencyWinds`，运行时用同一 59×59 噪声表的三轴值做位移或速度方向扰动；曲线型湍流仍未支持。
-- 11.22.0 的射击与地图场景数据已随线上 dataset 发布：`11.22.0-20261206-map-shot-effects1` 在 `11.22.0-20261205-shot-effects1` 上叠加 24 个 `map/*/scenery.glb`（708,799,260 字节，`delta.json` 24 modified）；后者又在 `11.22.0-20261204-standard2` 上叠加 `gun-effects/` 20 件（`index.json` + 19 个 GLB，49,438,509 字节，20 added）。最终 release 共 18,500 件 / 15,705,414,943 字节，内容摘要 `sha256:0415cc40c0ac8c9f8de33d2a735a8a808f46da4346a026bf8665be62a02e57d3`，full verify 与公网 24/24 场景 + 20/20 射击 SHA-256 回读通过。索引收录 738 辆的 1,557 个炮塔／炮配置与 1,667 个炮口，709 辆的 1,345 条后坐记录，以及 19 个 GLB 的 105 条粒子层。完整本地候选仍为 `11.22.0-20261205-map-and-tank-shot-effects-local-r3`（16,992 件）；候选内 4 个涂装/挂件索引和 2 个 19217/20497 模型是旧基座差异，未覆盖线上较新字节。相关路径、残余缺口和验收用例见 [差异报告](replay-effects-diff-11.22.0.md)。
-
-## 地图动作、事件和动态雾
-
-数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`。诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位。重复数 0 表示循环。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态。地图预览用打开场景的时刻模拟开战。回放开战事件以实际记录的 period 3 为准。
-
-诺曼底坠机的有限动作由 `onBattleStart` 启动。Steam 客户端在 `0xb907c7` 将 `act.event=3` 注册为 Motion Fragment Finish。动作类型 8 和 9 共用 `0xb7bcbe` 分支，经 `0xdc8cb0` 检查并排队切换。反序列化在 `0xb78dc1` 把 `act.stateActivated` 存入描述记录的 +0x0c，在 `0xb78dd9` 把 `act.switchIndex` 存到 +0x28。执行记录的类型和索引分别在 +0x04 和 +0x0c，对应描述记录 +0x20 和 +0x28。输出的目标状态读取 `act.switchIndex`。源动画约 9.700 秒，播放速率 0.8，约开战 12.125 秒切到作者声明的四件残骸网格，保留其贴图、光照图与 UV。 `mapVisibility` 通过 `node, at, before, after` 记录开战相对时间和两侧状态。地面扬尘和碎屑六层在第 11.6 秒启动。包含火星的空爆四层在两个目标上的动作片段结束和第 12.25 秒各触发一次，导出 16 条时间轴记录。DAVA 启动动作先执行 `Stop(true)` 再执行 `Start()`，更早一组由 `stopAt` 在重触发时切断。两层地面火光在第 13 秒启动。这些记录均包含 `startEvent: "battleStart"`。回放的起始状态始终可从时间轴重新求出。重开事件与缺少开战记录的回放没有可靠的触发时基。
-
-同一 SC2动作结构也用于独立骨骼动作和静态场景切换。诺曼底的两架额外飞机各以 0.25 倍速单次播放约 9.7 秒的 DVAF 轨道，播放完成回到首帧。矿山的矿塔在开战 3 秒由完好切到作者指定的两个残骸批次，邻接倒塌网格在第 3.2 秒以 5 倍速单次播放约 15.042 秒的轨道。荷兰的风车在 3.6 秒由完好网格切换到两个破损批次。静态和带骨架的分支均核对全部作者网格批次，分支缺失或骨骼无法绑定时保留初始状态。
-
-荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 和 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 delay 线性推进。导出 `dynamicFog`，累加得到每个绝对键时间。消费端核对 `VERTEX_FOG`、`FOG_LINEAR` 以及逐图颜色和限制，采用 `vp-fog-math.slh` 中的视空间欧氏距离和雾上限。未到开战时沿用地图静态雾参数。当前支持地形、常规布景、光照图、树和草。DAVA 材质键在粒子图层的 `enableFog` 关闭时屏蔽继承的全局顶点雾。导出将该布尔值记录为 `mapFog`。荒原候选的 46 层进场粒子均关闭此开关。渲染器对启用动态雾的粒子按实际混合方式合成，保留全透明像素。荒原无水体材质，半空间和大气分支暂不接入。
-
-荷兰八层固定发光的线性透明度和颜色键保留在 glTF，主相机使用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。贴图和软深度仍各自走原源字段。 `ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移，再应用保持长度的变换。现对同类发射器都按该顺序处理，影响梅德韦德科沃的十层和荷兰发光位置。
-
-诺曼底和矿山的已覆盖一次性速率粒子保留 `birthWindow`。正常停止发射后，已经出生的粒子继续走完各自寿命。回放没有保存客户端全局粒子随机状态，有限窗按可重放的 60 Hz 发射步骤取样。地面扬尘保留原生枢轴和不受外力的速度拉伸，碎屑重力读取 `ovr_prt` 归一化寿命键。矿山共导出 20 个开战速率或固定精灵层。第 2.19 秒的炮口火焰来自 `StartShoot` 动作，保留常量透明度约 0.45、两个朝向位、速度拉伸和原生 Fresnel。DAVA 在每个朝向位内用速度和相机方向替换朝向基底，两个发射项因此覆盖同一四边形并分别贡献加色。Fresnel 使用拉伸后、未归一化的平面叉积。 [DAVA 粒子顶点生成与朝向循环](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.cpp#L235-L374) [Fresnel 公式](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.h)诺曼底的火星保留双风力、出生着色、独立尺寸曲线及随当前速度拉伸。DAVA 的 `ApplyWind` 用粒子寿命百分比采样两倍频的 59 × 59 噪声表，按方向、力量、偏置和两个时间步因子推进速度。浏览器按相同方程采样，游戏的粒子内存地址与全局随机种子在回放中缺失，使用确定性的出生索引。寿命色覆盖出生色，独立透明度曲线覆盖出生透明度。
-
-诺曼底空爆的子发射器记录在 `ambientParticles[].nestedSource`。作者的 `Fire_treil` 父层含有阶段速度曲线、各向拖曳、频率风力和寿命简化力。DAVA 在父粒子出生时创建子组，在后续有效帧更新父源的位置与大小，粒子到寿命上限即跳过该帧，留下上一次有效源。烟在自己的出生点脱离父源，火和 Glow 继续读取随动位置，三类均在出生时乘父源尺寸。子发射朝向与场景实体朝向不同时，父粒子按后者推进行进方向。两次触发在两个目标上各有三类子层，共增加 12 条记录。固定 60 Hz 和可复现的出生种子承担回放缺失的客户端帧次与随机状态。
-
-荷兰五个已覆盖网格流图层使用 `ambientMeshParticles`。保留 SCG 网格、原图集矩形、流速、带符号的流图偏移和原 Clamp 采样器。每层按发射窗口、最大寿命和发射率的关系确定所需网格槽，独立计算出生和透明度。候选文件与哈希见 [本地地图候选](data-inventory.md#本地地图候选)。
-
-矿山九艘船和荷兰两艘船的 `State0` 用 SC2 的 Added 动作从场景进场起循环播放五秒 DVAF，保留各实例的世界变换与骨骼绑定。动作记录的 `destructibleId` 是父状态切换器的 SC2 实体 ID。客户端 `0xb90826` 注册事件 11 为 State Activated，船只的地图 LKA 把同一父 ID 连接到各变体的格子和槽位。回放沿用破坏事件解析，以相同 ID 和回放时钟在完整船体与残骸之间切换。摧毁态 `State1` 同样声明从 Added 开始循环五秒，单独读取 `node-Bone002` 轨道。DAVA 的场景注册给有动作组件的实体触发 Added，Steam `0xb011a0–0xb0128d` 切换原有分支的可见性并发布 State Activated，`0xafee10–0xafee55` 按运动状态推进关节。因此残骸从进场时间取样，收到破坏事件后才可见，倒带到事件前恢复完整船体。撞毁粒子由父实体的 State Activated 动作独立启动。矿山含 18 条尘土层，荷兰含两条。它们采用点发射，独立常量速度向量保留原始方向和长度，点原点不受外部发射方向旋转影响。`singleParticle` 在首个可发射更新出生一次，按原曲线计算角度、自转、透明度、尺寸、位移及外力。均匀正缩放且设置不继承比例时按原版保持向量长度。对象未收到破坏事件时尘土保持隐藏。碎片仍依赖运行期 `destroyDirection` 和 `destroySpeed`，Steam `0x162222d` 和 `0x16223a4` 写入这两个外部输入。现有回放解析能确定对象和时间，尚未证实冲击向量和速度的完整来源。 [DAVA 场景动作注册](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ActionUpdateSystem.cpp)
-
-矿山与荷兰的 `BG_Glow` 使用 Added 动作，延迟来自作者给出的 0 到 5 秒变动范围。循环速率层的第一段由 `startTime/endTime` 决定，之后以 `deltaTime/deltaVariation` 计算停顿、以 `endTime - startTime + loopVariation×rand` 计算发射窗，到 `loopEndTime` 停止出生，已出生粒子保留到寿命结束或效果清理。完整效果在时长过后清理并重启。导出 `layerLoop` 和 `birthWindow`，只接受独立场景启动、会清理重启、无需按局部循环计时计算额外外力的速率层。客户端随机状态缺失，浏览器用 SC2 实体 ID 选定共用启动延迟，使用固定 60 Hz 回放循环中的随机继承参数。 [DAVA 生命周期](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L523-L550) [DAVA 启动动作](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp)
-
-其余开战粒子仍受具体格式和时序限制。诺曼底和其他地图剩余的带湍流粒子及未匹配的其他子发射器类别，矿山的一部分带外力炮击层，以及荷兰和工厂的其他循环网格、混合材质与条带需要相应模拟。荷兰飞艇在开战第 3 秒从完整模型切入十关节蒙皮，第 3.5 秒以 0.04 倍速播放一次。三个同时导出的风车使用同一套关节绑定和按 UID 匹配 DVAF 轨道的规则。SCG 批次 `targetsData` 为顶点索引映射到骨架的表，glTF 保留层级、逆绑定及逐顶点的硬绑定或软权重。飞艇动作结束声明一个给 `Entity` 的 `stop_motion` 转发。Steam `0xb7bd0e–0xb7bd44` 找不到目标时跳过转发，`0xb7fc20` 对当前实体、直接父级及层级路径查找目标。打包的 `16_holland_hl.sc2` 全树没有字面实体名 `Entity`，飞艇直接父级实际是 `env_hl_airship.sc2`。缺少运行期改名、重定向或者原始战斗的状态切换记录，因此暂未给状态 2 的残骸设置触发。
-
-飞艇的 `MassiveSmoke`、`Noise`、`Glow`、`BigFire`、`Mesh` 和后段爆炸层挂在同一个 `pe.attachementToJoint=node-Bone001`。这批图层需要按每次出生采样挂点，依据 `inheritPosition` 决定是否继续跟随，也含网格流图和时变发射率。七组 `TankExplosionNew*` 有作者延时变化，并有第 40 秒的停止命令，回放缺少客户端的每条随机延时抽样。两条船的场景状态切换和附属动作也未接入。大气雾和半空间雾仍待接入。 [候选文件与校验](data-inventory.md)
-
-## 百变魔术箱
-
-11.22.0 客户端 `EmoBox.sc2` 保留六段 DVAF 动画，其中一段负责盒盖。其余五段由 `ActionComponent` 选择。开战弹出手掌，命中弹出拳套，未击穿或跳弹弹出鸭子，受击弹出旗子，击毁、弹药架击毁或撞毁弹出皇冠。车库按 0.05、3、6 秒先后弹出手掌、鸭子、皇冠，每段时长约 2.517 秒。
-
-导出器以各个 `MotionComponent` 的首帧初始化这套挂件的关节，适用于当前事件没有启动的道具。运行时把客户端停止动作（`repeats: 0`）退回收起姿势。道具网格也跟随各自的启动、停止及单次播放结束时间，仅在本次事件的动作期间绘制。原 `joint.invBindPose` 继续作为蒙皮逆绑定，盒盖按源动作与道具联动。装甲查看器的浏览器门禁逐一验证九种状态的道具互斥，也验证了车库演出顺序和重播。
-
-源 `EmoBox_Spring_mtr` 启用了 `AMBIENT_ATTENUATION_BOX`。导出保留材质参数及蒙皮前的模型局部顶点 `_WOTB_AMBIENT_LOCAL`。WotbTools 按 `pbr-fp.sl` 和 `pbr-lighting.slh` 的盒体公式衰减间接漫反射与间接镜面反射。 [本地资产清单](data-inventory.md)
-
-## 魂引者条带
-
-Steam 11.22.0 的 `0xb0ebc0` 从父发射器记录读出变换，`0xb10320` 按源 `stripeVertexSpawnStep` 距离加入条带节点。`0xb10c50` 更新头部变换，已有节点按各自的寿命和速度保留尾迹。双端淡出读取 `stripeFadeDistanceFromFront` 和 `stripeFadeDistanceFromBack`。查看器保留源贴图、UV 滚动、透视映射、宽度和颜色曲线、LOD 及 `depthDifferenceSlope=4`。与坦克外壳相交的部分按场景深度衰减。
-
-Steam 11.22.0 的 `0xf67458–0xf67547` 把较低的 U 放在相机基向量的正侧，横向滚动量直接加在图集端点上。非零的纵向距离偏移会再叠加一次 V 滚动。顶点颜色按原生 `0xa1abf0` 截断到 8 位后插值。
-
-常驻灵魂由球面父粒子驱动。风力使用客户端的 59×59 双倍频 Perlin 表，保留速度湍流、阻力和含随机目标点的点引力。浏览器以固定 60 Hz 步长和可重现的随机序列模拟。击毁时的 `LampSouls` 在源提灯骨架中找不到 `node-Lamp1:joint1_M`。原生 `0xafc0c6` 到 `0xafc162` 跳过骨骼覆盖，继续使用发射器实体变换。导出器区分源 UID 缺失和已经存在的骨骼未成功导出，后者继续报为缺口。该修改保留击毁变体的源位置和点引力击杀范围。
-
-魂引者车库主体还保留原生场景雾和部分动作目标的诊断。战斗和车库条带使用局部深度软化，源资源中没有找到为这组挂件声明的整屏虚化。 [外观版本和资产清单](data-inventory.md)
-
-## 挂件运行时扩展
-
-火焰鱼叉按 `Flametharpoon.sc2` 保留两层火焰和一层烟。方向位掩码让两层火焰共绘制三个固定方向的平面。渲染端使用客户端的简化外力、世界阻力与重力、横纵尺寸曲线、旋转曲线及按视角变化的透明度。运动使用固定 60 Hz 积分。未显式给定发射角的圆形发射器按完整一圈采样，球形使用客户端的完整方位角。
-
-评级指示器在无联赛分支显示两层主投影，保留 RGBA 顶点色、流图或噪声、遮罩和软深度。投影平面另外四层使用同一帧索引驱动 16 帧颜色、遮罩、噪声及顶点位移图集。位移按客户端顶点着色器沿网格法线计算。Steam 11.22.0 标量求值器 `0x8c92bf` 对编码 3 的中心和随机区间宽度分别做线性插值，然后在中心两侧各半个区间内取样。编码 3 的两个宽度均为零时，结果固定为线性插值的中心。Blitz mau5 受击轮廓和闪电使用这一曲线规则，单粒子层跳过连续发射率的随机变化。联赛分支播放各段位事件触发的剑和盾动作。源场景只在联赛分支提供通用击毁事件，三个需要段位上下文的预览未在无联赛菜单中出现。
-
-超立方体的击毁、弹药架击毁、撞毁均在 0 秒切换到击毁方块，4 秒恢复待机方块和待机动画。同一个客户端动画文件可以同时驱动多个骨架。GLB 按各自的触发时间拆分轨道，共用解码后的源动画。雪人 Tanky 击毁时在第 1.38 秒发射雪花，并在第 2.5 秒恢复带帽子光的待机头部。受击时保留胡萝卜动作和第 1.7 秒开始的发光，第 3.4 秒恢复待机。粒子归属对应 GLB 状态节点，遵循该分支的可见性和各自原始启动时间。魂引者独立提灯的黑环保留三个客户端网格层，每层有两个发射粒子，对应滚动遮罩、流图和软深度。聚宝盆三叶草的 18 个精灵跟随有限的父级发射轨迹。
-
-节日加特林的脚本触发、部分子发射器的随机轨迹、条带、部分网格材质组合与无法解析的骨骼挂点仍留在原始场景档案中。特斯拉炮另有四个以 `vehicle_speed` 调制发射率的闪光层，静止预览还没有运动输入。独立的炮口 `Lightning` 层还依赖瞬态发射率、裁切枢轴和每粒子颜色。逐场景诊断文件记录源场景、导出状态、节点、粒子层和缺失原因。 [本地包清单](data-inventory.md)
-
-`r5` 的重导诊断覆盖全部 75 个场景，零导出错误。19 套挂件提供共 101 个可选状态，当时有 32 个标为部分覆盖。`r7` 接通魂引者条带后有 28 个标为部分覆盖。当前余下 3 个场景的未支持子发射器、3 个场景的未支持网格、1 个网格材质组合及 1 个使用场景雾的条带场景。各项按原因分别计数，场景可以重复出现。本地 `r9` 的逐场景复查仍有 28 个部分状态，记录位于 `release/.expanded-r9-attachment-diagnostics.json`。
-
-## 表情符号灯与魂引者
-
-表情符号灯的 `EmoProjector.sc2` 有两块绑在 `node-anim_rotator` 上的投影。它的图集帧率字段为 1，实际序列帧由 `animSpeedOverLife` 乘数决定。普通命中表情先停在首帧，然后以源曲线推进并再次停住。积分保留同一时刻的双键，包括接近 16 倍速率的跳变。车库展示依次在 0、4、8、12 秒触发表情，每 20 秒开始同一轮。战斗待机只有投影网格，命中等事件才播放约 1.33 秒的骨骼动作。
-
-魂引者的 `set_ghost.sc2` 注册为车库限定，车库主体随 26.8 秒的入场动作播放并按源状态关闭。战斗使用独立的 `set_ghost_lamp.sc2`，击毁时只播放一次 4.02 秒的灯架骨骼动作，并在第 1 秒启动闪光和光晕。源 `pe.startFromTime` 是预模拟时间，灯烟已预热 5 秒、常驻光晕已预热 0.5 秒。灯烟保留横纵两个尺寸曲线和旋转曲线。车库灯芯通过源 SCG 网格绑定灯骨骼，按客户端网格粒子着色器的双相位采样扭曲底图。车库主体的两个 `PermanentGlow2` 源节点同名，`PermanentGlow3` 没有目标。重名和缺失的触发目标保留为覆盖缺口。
-
-此次测试包有 84 个可选状态，46 个仍标为部分覆盖。75 份源场景中记录了 79 个网格层、54 个子发射器层、108 个条带层和 42 个场景脚本组件，其中含质量级别和默认关闭的分支。现有运行时支持精灵、速率粒子及若干网格路径。魂引者仍缺灵魂子发射器、灯尾条带，以及同时使用流图、遮罩滚动和软深度的 `MeshBlackCircle_Once`。独立提灯的 `LampSouls` 指向 `node-Lamp1:joint1_M`，该关节在对应骨骼绑定中无法解析。其它部分覆盖包括节庆加特林的子发射器、直升机的受伤电弧和有条件的场景脚本。 [测试包清单](data-inventory.md)
-
-逐场景重跑导出器，75 个场景均可生成。诊断按场景去重后，有 6 个场景遇到未支持的子发射器，6 个遇到未支持的网格层，1 个遇到未支持的条带，1 个遇到无法解析的骨骼挂点。场景可同时命中多个原因。逐状态结果记录在本地 `release/attachment-emo-ghost-acceptance/.coverage-diagnostics.json`，该文件区分重导诊断与本地包已提供的状态。
-
-## 挂件事件与运动网格
-
-11.22.0（Steam `11.22.0.1379_7407169`）挂件导出器从 SC2 的 `ActionComponent` 识别加入场景、用户事件、状态切换及粒子启停。可选事件根据各部件的原始声明生成。目标的 `->` 按层级逐级解析，短名称必须有唯一匹配。有限的粒子动作携带 `repeatCount`，速率发射层同时携带实际出生时间区间。挂件的发射向量基底在渲染端与实体基底组合，环形和球形冲击波使用源层的径向或水平速度模式。地图使用原有的已组合基底。 [本地数据清单](data-inventory.md)
-
-短时运动网格读取原始 SCG、点发射器的方向和圆锥、逐粒子的寿命与旋转、尺寸曲线，以及世界坐标下的无限范围重力和阻力。粒子轨迹按固定 60 Hz 离线积分，运行时按预览时钟插值。初始随机值采用可复现的种子，旋转顺序和缩放位置来自 11.22.0 客户端的网格粒子矩阵。雪炮命中生成 1 个雪球，MG 08 开火生成 6 个弹壳，聚宝盆每个预览状态生成 10 枚金币。
-
-本地候选含 56 套挂件、145 个 GLB、9,579 个有效配对，其中 16 套给出共 84 个预览状态，47 个状态仍标为部分覆盖。延时状态切换、场景脚本、条带、嵌套发射器、流图及空间外力尚未完整复现。评级指示器的其它联赛分支目前展示相应模型，直升机的受伤预览已有状态入口，节庆加特林烟花仍缺子发射器，MG 08 仍缺炮口网格。原始的 75 个场景及粒子和动画依赖由 `attachments/effects` 清单归档。
-
-## 其余挂件粒子覆盖
-
-11.22.0 的源档案有 56 套挂件、75 个部件场景、151 个粒子组件。逐场景运行粒子与挂载导出后，本地候选 `11.22.0-attachment-fx-recheck` 更新六个部件 GLB。 [挂件数据清单](data-inventory.md)
-
-| 挂件 | 接入的图层或状态 |
-| --- | --- |
-| 激光炮 | 四个原生定向精灵，含两面激光和两层光晕。保留超过八键的阶跃透明度、同刻跳变及独立尺寸曲线。 |
-| Blitz mau5 | 五个静止网格层，含闪电底光、眼睛动画与闪光及口部动画。眼睛动画和遮罩的七帧按同一索引采样。 |
-| 雪人 Tanky | 帽子的原生网格及循环亮度曲线。 |
-| 魂引者 | 独立提灯通过源 `TankAliveInBattle` 切换动作进入已声明状态，新增三个速率层。 |
-| 评级指示器 | 按 `VehicleHasNoLeague` 进入无联赛状态，加载模型与带 33 键透明度曲线的投影。原生图层关闭遮罩和噪声时，附属的 UV 标记不生效。 |
-| 聚宝盆 | 三组共六层短时火星，保留出生窗口和长阶跃透明度。位移仍走现有速率粒子近似；源 Drag、Wind、Gravity 组合还待逐帧复现。 |
-
-原始档案还保留未接入的粒子类型和事件。雪炮的翻滚雪球、MG 08 的炮口和弹壳网格、聚宝盆的金币网格需要运动与外力。石像鬼、MG 08、聚宝盆含嵌套发射器。魂引者仍有流图网格、烟雾、条带和事件层，猎人之月的附着烟雾和相机天气依赖流图、重力和点重力。Blitz mau5 的移动闪电和滚动点阵需还原 UV 滚动及采样器，击中状态也另有粒子。直升机、表情符号灯等由伤害事件单次触发，评级指示器的其它联赛状态需相应事件入口。 [源档案及历史覆盖](#全量挂件效果资源)
-
-## 特斯拉炮固定精灵方向
-
-Steam 11.22.0 的 `AppendSimpleParticles` 从 `0xf654d2` 调用基底计算，固定方向的 X、Y、Z 分别用 `(Y,Z)`、`(X,Z)`、`(Y,X)` 作为前两列，第三列取叉乘。网格粒子调用同一个基底函数时选择另一套顺序。固定精灵在裁切后的 UV 位置使用 `((0.5−u+px/2)×width, (0.5−v−py/2)×height)`，然后应用作者旋转和实体方向。原生计算的负 90 度 Z 轴旋转、`0.55×0.80`、枢轴 `(0,0.75)` 的 Z 朝向平面角点中，首末顶点分别是 `(0.275,−0.1,0)`、`(−0.275,0.7,0)`。
-
-战斗待机 `Laser_Ready_battle` 也包含电弧精灵。Z 朝向采用错误的轴顺序时，电弧主要延伸到车体一侧，并离开炮身的网格光柱。车库与战斗另外各有按动作及 LOD 播放的 `Laser_sphere` 精灵。前端按现有源字段计算朝向和枢轴。
-
-固定精灵及网格粒子新增 `sortOrigin`，在与各自图层相同的父节点坐标空间记录发射器实体的原点。DAVA 的透明批次按到发射器原点的距离从远到近排序，精度是毫米。查看器用该距离排序，同时保留画家排序的显式优先级。此前排序用的是投影后的网格中心。枢轴向炮身偏移后，模式 8 的青色圆柱可以在电弧之后绘制并将其盖住。 [DAVA RenderBatchArray](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Render/Highlevel/RenderBatchArray.cpp) · [资产版本](data-inventory.md)
-
-## 特斯拉炮网格粒子
-
-Steam 11.22.0 的 `TeslaGun.sc2` 在 `TankAliveInBattle` 分支使用 `Glow_sphere_battle`、`Glow_cylinder_battle` 和八个 `Glow_3_battle` 发射器。它们引用 SCG 264、267、318 和 319，共产生 20 个网格层。导出器将原生顶点、索引、UV 和图集与 `ambientMeshParticles` 一起写入战斗待机、普通击毁、弹药架击毁及撞毁的 GLB。车库分支的长电弧在 `Laser_sphere_hangar` 下，自身被击毁分支会关闭战斗粒子。
-
-网格变换按 `MeshParticlesGroupIterator::GetCurrentTransform` 使用 Y 朝向的 Z、X、Y 基底，并在粒子角度旋转前应用作者枢轴。发射窗结束后仍保留存活粒子。充能阶段按三次曲线增亮，随后按源事件时间切换为持续发光。`mesh-particle-materials` 使用原贴图 UV、背面剔除和深度测试，模式 8 使用 `One / OneMinusSrcAlpha`。WotbTools 在无车库场景默认播放战斗待机，启用车库时默认播放车库分支，手动状态选择优先。
-
-原始效果索引另保存五个尚未播放的速率层。四个读取外部 `vehicle_speed`，短时 `Lightning` 层同时用到 Drag、随机图集帧和阶跃尺寸曲线。 [本地数据与哈希](data-inventory.md)
-
-## 挂件粒子骨骼挂点
-
-Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼。客户端 `0xafc051–0xafc13a` 依次组合父节点、当前骨骼姿态和发射器实体的局部矩阵，`0xafc16c–0xafc188` 在 `pe.inheritScale` 为假时将供粒子系统使用的比例重置为 `[1,1,1]`。导出器把这些图层写进对应 glTF 骨骼节点的 `extras`，使用局部坐标保留挂点位置。运行时从当前骨骼姿态得到位置和方向，并保留粒子的作者尺寸。
-
-特斯拉炮 `Tesla_anim` 下的六个发射器绑定 `node-TeslaGun_Anim2`。旧包把局部平移误当整个挂件的坐标，中心距挂点原点 28.34–28.80 米。应用客户端绑定矩阵后，静止绑定姿态为 0.54–0.68 米。战斗待机和三个击毁敌车状态各有 24 个平面修正。车库和自身击毁状态采用各自的原始场景绑定。
-
-## 挂件粒子合成
-
-特斯拉炮的 `Glow` 和 `Spark` 原生图集含 alpha 为 1 的黑色边缘。`blending.slh` 对这些层声明 `src=src_alpha dst=one`，黑色给场景 RGB 增加零。此前网页画布透明，粒子的 alpha 让该区域盖住 CSS 底色，因而出现黑框。装甲查看器现在使用同一主题底色清空不透明画布，粒子直接在该底色和场景上混合。自动像素测试读取实际 `Glow` 图集，边缘在透明合成时为 `[0,0,0]`，修复后恢复为邻近底色 `[25,19,4]`，发光中心仍亮于底色。
-
-模式 8 的 `fuseBlendAddEdges` 由 SC2 图层传入，导出为 `fuseBlendEdges`。未声明时使用 `particle-materials-fp.sl` 的默认 `[0.45, 0.55]`。运行时按该区间减小输出 alpha，并用原覆盖率乘入 RGB。特斯拉炮车库的 10 个融合平面、战斗待机和三个击毁敌车状态各 18 个融合平面使用 `[0,1]`。车库、战斗待机、普通击毁、弹药架击毁、撞毁和自身被击毁分别从自身动作组装配。 [网格粒子](#特斯拉炮网格粒子) · [候选包文件和哈希](data-inventory.md)
-
-## 挂件软粒子
-
-11.22.0 的 `softParticles` 源开关为真时，导出器随 `ambientSprites` 和 `ambientParticles` 写入 `softDepthSlope`。该值来自 `depthDifferenceSlope`，缺省为 `particle-materials-fp.sl` 声明的 `2.0`。查看器在装配相关挂件时采集当前相机的场景深度，按 `1 − exp(−slope × separation²)` 衰减粒子靠近遮挡表面的强度。RGB 加色模式衰减 RGBA，其余模式衰减 alpha。没有该字段的旧包沿用原路径。
-
-本地候选 `20261203-attachment-soft-depth` 的 183 个运行时条目分布于特斯拉炮、Blitz MP Corps、石像鬼、魂引者、聚宝盆和猎人之月。特斯拉炮在战斗待机及三个击毁敌车预览中各有 34 个符合条件的精灵平面，车库和自身击毁预览没有此类平面。源效果索引另保留网格、条带和子发射器的声明。 [特斯拉炮后继网格契约](#特斯拉炮网格粒子) · [资产数量与哈希](data-inventory.md)
-
 > 回答两个问题：**每一份数据到底从哪来**，以及**能否摆脱对 BlitzKit 数据源的依赖、
 > 改由解析本机游戏文件自产**。文末附资产 origin（Alibaba；COS 为 legacy）发布流程与
 > 运维陷阱。所有结论均有实测证据。
-
-坦克涂装资产由 `tools/export_tank_camouflage.py --all` 生成。11.22 本地目录含 1,136 项注册、1,699 张投影图案（源 DDS 1,586 张 256²、113 张 512²，无更高精度共享变体）、1,402 张遮罩 PNG、742 份车辆绑定与 **441 个静态 GLB（441/441 预设）**。全量 17,669 个导出文件共 23,966,844,196 字节；运行时包 5,634 件 / 9,763,492,560 字节。打包器校验客户端版本和逐文件 SHA-256，并接入 `camouflage/`。[字段、覆盖范围与发布](tank-camouflage-client-re.md#1122-全量导出)
-
-本地图卡测试集 `11.22.0-camo-card-preview` 增加 62 张 RGB 预览，共 6,901,138 字节。`camouflage/` 现为 5,696 件 / 9,762,432,481 字节（含 `patterns.json` 与 `inventory.json`）。`patterns.json` 用 `opaquePreviewFile` 关联原图与预览，前端按有效 `aniMask` 声明选择预览。[图卡语义](tank-camouflage-client-re.md#图卡预览)
-
-11.22 装甲查看器资产包括 `camouflage/` 运行时版 5,634 件 / 9,763,492,560 字节、`attachments/` 1,052 件 / 242,176,396 字节（`index.json` `sha256:5f61d2ef…`、`inventory.json` `sha256:60fdc703…`），以及 `garage/` 17 件 / 404,025,275 字节（2026-12-01 IBL 响应重导：5 张独立 `environment.webp` 共 1,820,648 字节，`index.json` `sha256:0c0e988a…`、`inventory.json` `sha256:a741342f…`；已 stamp 的 `11.22.0-full` 仍为 12 件 / 402,104,547 字节，新车库现随线上 `11.22.0_1` 发布，本地测试集已于 2026-12-04 清理）。挂件索引含 56 套和 9,012 个可预览的逐车配对（75 GLB；`set_defender` 恢复，`set_ghost` / `set_rating_power_holo` 的发射粒子/固定精灵由 `ambientParticles`/`ambientSprites` 渲染，mesh/superEmitter/条带层仍只保留效果索引；`set_dreams_ny24` 为 state-0/1/2 三变体）。涂装和挂件索引使用客户端库存顺序，补齐简中、英文及俄文名称。查看器展台复用默认车库的方向光与 IBL（几何暂不显示），5 座车库的 GLB、光照、环境全景与预览仍随包提供。另有 `glb/<tank_id>/phase.json` 742 份 / 985,483 字节（19217 / 20497 以当前导出器重导模型后补齐）。本地 `11.22.0` 测试数据集（release `20261202-particle-fix`，15,351 件 / 14,936,311,254 字节，`verify --full` PASS）已于 2026-12-04 清理；`11.22.0-full` 候选（release `11.22.0-20261201-viewer10-full`）14,307 件 / 14,770.0 MB、digest `sha256:84d89b57…` 保留，`11.22.0-attach` 与已发布的 `11.22.0-20261130-viewer10-camo-all` 保持原样。[名称与顺序](tank-camouflage-client-re.md#库存页名称与顺序) · [车库资源](tank-garage-client-re.md)
-
-本地 `11.22.0-cosmetic-motion` 将 75 个挂件 GLB 和 441 个传奇涂装 GLB 接入动效。挂件含 27 个动画模型、6 层发射粒子与 41 层固定精灵粒子，9,269 个逐车配对可加载，310 个配对缺少可播放部件。传奇涂装含 127 个带动效的预设，其中 102 个使用骨骼动画，20 个使用材质动效，22 个使用粒子，共导出 3 层发射粒子与 324 层固定精灵粒子。各类可在同一预设共存。动画投影图案另外保留了 280 张源 DDS 的 2,280 张低级别 mipmap PNG，共 13,796,355 字节。全量涂装导出为 20,011 件 / 24,176,361,366 字节，涂装运行时包为 7,976 件 / 9,973,009,754 字节，挂件导出为 1,052 件 / 242,176,396 字节。测试数据集为 17,631 件 / 15,146,888,527 字节，release `20261202-cosmetic-motion-particles`，content digest `sha256:65318e98…`，manifest SHA-256 `45d64a9b…`，通过完整文件校验。 [传奇涂装与挂件播放](#全量挂件效果资源) · [图案 mipmap](tank-camouflage-client-re.md#动态投影图案的原始-mipmap)
 
 ## 一、结论
 
@@ -173,10 +34,8 @@ Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼
 | `data/game_data/{id}.json` 装甲/碰撞盒 | 本机客户端 DVPL | — | §2.2/§2.3 |
 | `data/tank_cache.json` | `tanks.pb` 派生（纯本地，**不经 WG API**） | ✅ 随 pb | — |
 | 地图资产（底图/地形/小地图/场景；**2026-11-17 起含水体主体/Flora 网格、投影贴花 `decals.json`+图集、`lighting.json` `dynamicLights[]`**） | 本机客户端 | — | `tools/export_map_glb.py` + `tools/export_map_lighting.py` |
-| 玩家战绩 | WG API | 不可（本来就不是本地数据） | — |
 
-`fetch-tanks` 的实现是 `TankResolver::from_blitzkit()` 后落盘，`api_client.rs` 明确
-"坦克百科数据已全部来自 BlitzKit，不走 WG 百科"——WG API 只服务战绩查询。
+`data/tank_cache.json` 直接由本机 `tanks.pb` 派生；本仓已裁撤 WG 战绩查询层，不访问 WG API。
 
 ### 2.2 tanks.pb 的内容 ← 游戏 XML
 
@@ -214,29 +73,7 @@ Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼
      导出器补充（`ITEM_NAME_SUPPLEMENT`），ru 按既有约定回退 en。英文数据不会取中文覆盖层值。
      依赖注记：per-user 运行时缓存（需客户端登录同步过；新装/未同步时会缺）
 
-**SmartDLC packs 持久叠加层（2026-11-13 实证）**：客户端把 SmartDLC 槽内容解包到
-`%LOCALAPPDATA%/wotblitz/packs/`，**以相同相对路径叠加在 `Data/` 之上**（同路径覆盖、
-新路径追加；退出不清除，随 DLC 槽位轮换——2026-10-08 为 Ferdinand 皮肤 45 件，
-2026-11-13 登录同步 `s11.21.0_1` 后为 474 件）。**dvpm 实际含完整车辆数据**：
-`XML/item_defs/vehicles/other/Oth99_Relic.xml.dvpl`（10.8KB 全量车辆 XML）+ other 国
-组件全套覆盖层 + `list.xml` 注册 + `3d/Tanks/Parameters/` + 碰撞体/主模型 sc2/scg +
-贴图 + Big/Small 图标——不只是"贴图/文案"（11-11 条目的定性不完备，BlitzKit 主站
-即消费同一通道）。**客户端还会把"既有路径"的 DLC 文件原地写进 `Data/` 本体**
-（组件/list.xml/根 yaml 等 135 件，mtime=登录时刻；packs/ 则是全量 474 件镜像）——
-以 Data 目录为差异基线会漏掉这批原地覆盖件，**DLC 差异审计必须以 packs 快照为增量根**
-（`plan_data_version.py --base <空> --new <packs快照>`）。路径解析统一走
-`tools/wotbtools/dlc_packs.py::client_path()`（Python 侧）与
-`game_extract.rs::resolve_client_path`（Rust 侧），packs 优先、缺失回退 Data。
-11.21.0_1 的构建流程：packs 快照 → 硬链接合并根 → `--pb-dir` 预构建 739 pb →
-plan(--strict)/apply_data_version 增量应用（详见 [index.md](index.md) 2026-11-14 条目）。
-
-**11.22.0 起：主版本源根 = 纯 `Data/`，不叠 packs。** 11.21 的槽位内容（`s11.21.0_1`，474 件）
-是上一版本产物；11.22 基础包**原生含 Relic D3**（`Oth99_Relic.xml`、`other/list.xml` id 98、
-`Gfx/UI/{BigTankIcons,BattleScreenHUD/SmallTankIcons}/other-Oth99_Relic*`、`3d/Tanks/other`
-模型/参数/皮肤），且同名文件（如 `camouflages.yaml`）与槽位字节不同——叠加会把 11.22 数据
-降级。只有 **同版本** 的 SmartDLC 槽位（客户端登录同步、`s<ver>_<n>.yaml` 存在）才按上一节
-流程作为覆盖层；主版本更新后旧槽位等待客户端轮换，不参与本仓导出（2026-11-26 实测
-`packs/` mtime 停在 11-13、无 `s11.22.0_*` 清单）。
+**SmartDLC `packs/` 持久叠加层**：客户端微更新槽位解包至 `%LOCALAPPDATA%/wotblitz/packs/`，以相同相对路径覆盖 `Data/`（含完整车辆 XML、组件、参数、模型、图标与本地化）；主版本（如 11.22.0）源根为纯 `Data/`，仅同版本 `s<ver>_<n>.yaml` 槽位作覆盖层。统一读取优先级与 DLC 差异审计口径详见 §5.4。
 
 **定位陷阱**：共享弹种定义不在 `vehicles/` 顶层，按文件名搜 `*shell*` 会一无所获；
 正确做法是解码整个 zip 后全文检索弹种名，命中 `components/shells.xml`。
@@ -357,8 +194,8 @@ KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbB
 ### 2.5 封面图 ← 客户端本地
 
 > 现役来源 = 本目录（`tools/export_tank_icons.py` 剥壳裸 webp；**默认 `@2x` 高清档**，
-> 11.22 客户端 742/742；origin `11.22.0-20261126-r3`）→ 同步进 `data/cache/tank_images/`；BlitzKit `fetch-icons` 与运行期
-> 懒下载退为缺失兜底。与 BK 同源同画：alpha 轮廓 100% 一致、RGB 差为 BK 二次重编码噪声
+> 11.22 客户端 742/742；origin `11.22.0-20261126-r3`）→ 同步进 `data/cache/tank_images/`；BlitzKit 运行期
+> 懒下载仅作本机 `web-debug` 缺失兜底。与 BK 同源同画：alpha 轮廓 100% 一致、RGB 差为 BK 二次重编码噪声
 > （mean 1.79 / max 17）。`@2x` 不是 1x 放大：高频细节约为 1x 双三次上采样的 1.3–1.5 倍
 > （2026-11-26 实测 T-34 / PzIV / Type59 / M48A1 / IS-7），展示层在 320×200 与 HiDPI 下
 > 更清晰；代价是 742 张图标 4.0 MB → 11.3 MB（+7.3 MB）。
@@ -383,7 +220,7 @@ KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbB
 模型名及去前缀变体 → stem＋显示名词 → 人工别名表；弱来源加**唯一性护栏**（会撞他车的
 命中被弃），并加"剥编号须留 ≥2 词"约束。**刻意不启用模糊匹配**：实验里模糊匹配会落到
 **别的车**（`PzV_PzIV`→`PzIV`、`GB24_Centurion_Mk3`→`Oth41_Centurion_Mk3_S2`），
-宁可留空也不串车。对照诊断用 `tools/compare_tank_icons.py`。
+宁可留空也不串车。
 
 **展示裁剪**：图标字节保持游戏原始画布（默认 `@2x`：512×256 或 256×256；1x 回退：
 256×128 / 128×128；坦克锚定左上、右下留白），`export_tank_icons.py --emit-crops` 输出
@@ -408,327 +245,48 @@ KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbB
 | 逐车模块与研发边 | `Data/XML/item_defs/vehicles/{nation}/list.xml.dvpl` + `<stem>.xml.dvpl`（`<unlocks>` / `optDevicePreset` / `<crew>` / `<invisibility>`）+ `components/{chassis,turrets,guns,engines,radios,fuelTanks}.xml.dvpl`；**读解包目录**，`Data/XML/item_defs.zip` 是过期快照 |
 | 客户端版本号 | `Data/version.txt.dvpl`（`update-data` 的版本感知依据） |
 
-逐车 yaml 的 `suspension:` 块（逐轮行程数组 + 履带折线 + 弯曲/铺放系数）已由
-`tools/export_tank_suspension.py` 导出为包内 `suspension/<tank_id>.json`（728/738 辆；
-9 辆无 `suspension` 块、1 辆空悬挂按 fail-closed 不产文件）；字节结构、节点绑定契约与
-未定项见 [tank-suspension-client-re.md](tank-suspension-client-re.md)。
+逐车 yaml 的 `suspension:` 块（11.22 起兼容 `physicalWheels` 新载体：逐轮行程数组 + 履带折线 + 弯曲/铺放系数）已由 `tools/export_tank_suspension.py` 导出为包内 `suspension/<tank_id>.json`（11.22 线上 732/742 辆，仓库 11.21 基线 728/738 辆；10 辆无悬挂块或禁用按 fail-closed 不产文件）；字节结构、节点绑定契约与未定项见 [tank-suspension-client-re.md](tank-suspension-client-re.md)。
 
-同文件族的 `treadParameters:` 块（地面履带印：印记条带宽/间距 + `texturePath`）
-与 `Data/3d/Tanks/Common/images/*tread*.dx11.dds.dvpl` 贴图（13 张，256² 软边泥痕条带）
-已由 `tools/export_tank_tread.py` 导出为包内 `tread/`（**738/738 辆**：authored + 国别主
-贴图回落）+ `tread/textures/*.webp`（13 张 DDS 无损转码）+ `tread/textures.json`
-（alpha 归一化表）；`.tex` 引用在数据面的落点规则 = `<stem>.tex` → `<stem>.dx11.dds.dvpl`
-（与坦克贴图同）。定案口径见 [data-inventory.md](data-inventory.md) 履带印行；前端消费 =
-WotbTools `scene/treadMarks.js` 几何贴花。
+同文件族的 `treadParameters:` 块（地面履带印：印记条带宽/间距 + `texturePath`）与 `Data/3d/Tanks/Common/images/*tread*.dx11.dds.dvpl` 贴图（13 张，256² 软边泥痕条带）已由 `tools/export_tank_tread.py` 导出为包内 `tread/`（11.22 线上 743 json：318 authored + 425 国别主贴图回落；11.21 基线 738 json）+ `tread/textures/*.webp`（13 张 DDS 无损转码）+ `tread/textures.json`（alpha 归一化表）；`.tex` 引用落点规则 = `<stem>.tex` → `<stem>.dx11.dds.dvpl`。定案口径见 [data-inventory.md](data-inventory.md) §1b；前端消费 = WotbTools `scene/treadMarks.js` 几何贴花。
 
-配置器数据（`data/research/` 的非图标部分：装备/物品/技能/参数/文案/涂装/meta +
-逐车 `modules/{nation}.json`）由 `scripts/export_asset_pack.py` 导出为包内 `research/**`；
-WotbTools 经 assetProvider 加载，**不进入前端 bundle**。全局图标集留在 WotbTools
-`common/research/icons/`（构建期打 URL）。后续游戏新增坦克/物品时只需重跑研究导出与
-打包、发布新的资产包 release，WotbTools 无需发版。
+配置器数据（`data/research/` 的非图标部分：装备/物品/技能/参数/文案/涂装/meta + 逐车 `modules/{nation}.json` + `tech_tree/{nation}.json`）由 `scripts/export_asset_pack.py` 导出为包内 `research/**`（29 件）；WotbTools 经 assetProvider 加载，不进入前端 bundle。全局图标集留在 WotbTools `common/research/icons/`。后续游戏新增坦克/物品只需重跑研究导出与打包并发布新资产 release，WotbTools 无需发版。
 
 ### 2.7 11.22 tier XI 超测预览 ZIP（非现役源）
 
-XI 级预览车的封面来源是同版客户端的默认外观模型及贴图。对仍为黄鸭的 8 张封面，构建时按源客户端、车型、原图与模型配置摘要应用审定图；收到正式客户端图片后恢复 WG 原图。详见[渲染与打包命令](../data/tank_image_overrides/README.md)。
+XI 级预览车封面来自同版客户端默认外观模型及贴图；仍为黄鸭的 8 张封面在构建时按源客户端、车型、原图与模型配置摘要应用审定图（收到正式客户端图后恢复 WG 原图），详见[覆盖说明](../data/tank_image_overrides/README.md)。
 
-**当前预览源（2026-11-12 起）**：`http://cdn.static.wotb.app/win7/WotBlitz_11.4.0.138_t11r3.zip`
-（20,878,922,119 B ≈ 19.4 GiB，Last-Modified 2026-11-12；`version.txt.dvpl` =
-`11.4.0.138_7408695 11.22_supertest_tier11_6 WOTB_Win7`）。dataset **`11.4.0.138`**
-（label「超测服 11.4.0.138」；2026-11-11 起规范 id 为 `11.4.0.138-r5`，`11.4.0.138` 为
-退役别名）指向该包构建的 release `t11r3-20261113-r1` → 2026-11-13 时点现役
-**`t11r3-20261113-r3`**（**6026 件 / 4482.5 MB / 747 辆 = 738 + 9 XI**，
-`content_digest sha256:634da494…`；r1/r2 保留回滚；**现行 release
-`t11r3-20261114-r7-ballistics`，见 §5.2 release 链**）。上一轮 dataset `11.4.0.130`
-（`t11p2-20261106-r9`）保留作回滚。
+**当前预览源（t11r3，2026-11-12 起）**：`http://cdn.static.wotb.app/win7/WotBlitz_11.4.0.138_t11r3.zip`（20,878,922,119 B ≈ 19.4 GiB；`version.txt.dvpl` = `11.4.0.138_7408695 11.22_supertest_tier11_6 WOTB_Win7`；域名 `cdn.static.wotb.app` 属官方 `server_config_urls.yaml.dvpl` `Location2`）。规范 dataset ID 为 **`11.4.0.138-r5`**（`11.4.0.130`/`11.4.0.138` 为指向同一 release 的退役别名），现行 release 见 [data-inventory.md](data-inventory.md#21-alibaba-asset-origin数据面主力)（747 辆 = 11.21 基线 738 + 9 辆 XI，科技树 312 节点 / 0 pending / 318 边，弹种表 2111，consumables/provisions 67/91）。
 
-**实装范围（t11p2）**：`list.xml` 共 5 辆 level 11：
-
-| 车辆 | 国别 | list id | tank_id | 科技树 | 状态 |
+| 车辆 | 国别 | list id | tank_id | 科技树 | 实装批次 |
 |---|---|---|---|---|---|
-| `Ch67_BZ_79` | china | 59 | 15153 | `[11, 3]` | t11b 已有；t11p2 仅数值 XML 变 |
+| `Ch67_BZ_79` | china | 59 | 15153 | `[11, 3]` | t11b 已有；t11p2/r3 更新 |
 | `R230_Object_432U` | ussr | 109 | 27905 | `[11, 8]` | 同上 |
-| `R228_KR_1` | ussr | 110 | 28161 | `[11, 5]` | **t11p2 新实装** |
-| `A179_Black_Rock` | usa | 118 | 30241 | 无（收藏车，不上树） | **t11p2 新实装** |
-| `A183_XM69_Hacker` | usa | 119 | 30497 | `[11, 6]` | **t11p2 新实装** |
-| `J77_Ho_Ri_4` | japan | 41 | 10593 | `[11, 2]` | **t11r3 实装**（t11p2 时仅登记） |
-| `F135_AS_XX_40_t` | france | 91 | 23361 | `[11, 4]` | **t11r3 实装**（t11p2 时仅登记） |
-| `G187_Taschenratte` | germany | 120 | 30737 | `[11, 7]` | **t11r3 实装**（t11p2 时仅登记） |
-| `G189_Hirschkafer` | germany | 121 | 30993 | `[11, 3]` | **t11r3 实装**（t11p2 时仅登记） |
+| `R228_KR_1` | ussr | 110 | 28161 | `[11, 5]` | t11p2 实装 |
+| `A179_Black_Rock` | usa | 118 | 30241 | 无（收藏车） | t11p2 实装 |
+| `A183_XM69_Hacker` | usa | 119 | 30497 | `[11, 6]` | t11p2 实装 |
+| `J77_Ho_Ri_4` | japan | 41 | 10593 | `[11, 2]` | t11r3 实装 |
+| `F135_AS_XX_40_t` | france | 91 | 23361 | `[11, 4]` | t11r3 实装 |
+| `G187_Taschenratte` | germany | 120 | 30737 | `[11, 7]` | t11r3 实装 |
+| `G189_Hirschkafer` | germany | 121 | 30993 | `[11, 3]` | t11r3 实装 |
 
-`tank_id = (list id << 8) | 国家低位`（ussr=1 / usa=33 / china=49 / france=17 / japan=81 /
-germany=9——数值以各包 `list.xml` 实测 `(id<<8)|低位` 为准）。t11r3（11.4.0.138）
-把这 4 个登记位全部实装，科技树 **0 pending**（312 节点 / 318 边）。注意 t11p2 从客户端
-移除了英系收藏车 `GB144_Cutter`——它不在 11.21 基线里，对本仓无影响。
+`tank_id = (list id << 8) | 国家低位`（ussr=1 / germany=9 / france=17 / usa=33 / china=49 / japan=81）。
 
-**提取纪律（t11p2 起，按 CRC 对比控制范围）**：完整包 20 GB 不做全量下载。先对
-"基线预览 ZIP ↔ 新预览 ZIP" 的 central directory 做 **逐成员 CRC 对比**
-（`fetch_t11_techtree.RangeReader` + CD 解析），只拉真正变化的成员：
+**Range + CRC 提取纪律与防串车教训**：
 
-- t11b→t11p2 实测：车辆定义 XML **94 changed + 3 added**，其余 780+ 辆逐字节相同；
-  组件 7 国有变；`list.xml` 变化来自新 XI 与 `GB144_Cutter` 移除；9 国科技树
-  `{nation}_tree.yaml` 逐字节不变（`prem_tanks.yaml` 变但不在消费链上）。
-- `tools/fetch_t11_preview_assets.py`：按"共享元数据 + 预览车全套 + `--xml-list`
-  变化车辆 XML"物化最小 Data 根（实测 327 文件 / 202 MB，12 并发 Range）。
-- **新坦克复用旧车贴图**（BZ-79→WZ_114 履带、432U→T-60、KR-1→KV、Black_Rock→AEP_1、
-  XM69→G165 履带 + M-6-Y 部件）：直接复用**本机 11.21 客户端**字节（与包内其余 738 辆
-  同源；DVPL 容器级 CRC 与 t11p2 不同但按"11.21 基座 + XI 预览"语义属 11.21 侧），
-  `tex_fail=[]`。
-- ⚠️ 部分根 + 模糊匹配的坑：`extract-game` 的文件名模糊匹配曾把 `M6` 内嵌命中
-  `A183_XM69_Hacker`（xm69 含 "m6"）、`T-43` 命中 `R230_Object_432U`（object432u
-  含 "t43"），装上别人的装甲——匹配器已改为**词缀锚定**（前缀/后缀才允许包含），
-  完整客户端 738 辆 game_data 逐字节无回归。
+- **按需 Range + CD 逐成员 CRC 对比**：不对 20 GB 预览包全量下载，先解析 ZIP64 central directory 做逐成员 CRC 对比（`tools/fetch_t11_techtree.py` 与 `tools/fetch_t11_preview_assets.py`），只拉变更成员与预览车最小子树（`version.txt`、Strings、`vehicles/{nation}/{list,<stem>}.xml`、`components/*.xml`、`Parameters/<nation>/<stem>.yaml` 与新增模型）；新车复用的旧车贴图直接复用本机基线客户端字节（`tex_fail=[]`）。t11r3 中 7 辆既有车 XML 变化经逐字 diff 确认仅为 `<unlocks>` 研发边与升级节点图标，无数值变动，研发边由 `tools/update_t11_techtree.py` 外科重算。
+- **防串车匹配门禁**：`extract-game` 旧文件名模糊匹配曾把 `M6` 误命中 `A183_XM69_Hacker`、`T-43` 误命中 `R230_Object_432U` 导致装错装甲；匹配器已改为**词缀锚定**（仅前缀/后缀允许包含），完整客户端 738 辆零回归。
+- **客户端弹道迁移（`shells.xml` 适配）**：t11p2 起 `piercingPower`/`speed`/`maxDistance` 从 `guns.xml` 的 `<shots>` 迁入 `shells.xml` 弹种条目本身（`<shots>` 变空标签）。`tools/extract_vehicles.py` 改为 `<shots>` 有值优先、为空回落 `shells.xml` 弹种条目（未适配会导致弹种穿深/初速全为 0）；`dump-shell-kinds` 必须随 `tanks.pb` 同批重导。
 
-**t11r3 配置器数据（11.4.0.138）**。对于带有 `isVehicleAbility` 标记和
-`script.params.gun` 的物品，`research/{consumables,provisions}.json` 的 `auxiliaryGun`
-按同版客户端的国别枪械引用解析。`reference` 保留原引用，`reloadTime` 为秒，
-`clip` 与 `burst` 在源中出现时记录 `{count,rate}`（发数及每分钟发数）。
-`shots` 保留原顺序和弹种 stem，提供装甲伤害、初速和客户端定义的加速度。
-车辆模块 `turrets[].guns[].stats.clip` 同样保留内联弹夹的 count/rate。
-两种弹间隔均按各自的 `60/rate` 计算。
+**预览研究同步与 XI 数据契约**：
 
-副武器 shots 逐弹保留 kind 对应的 type_id、piercingPower 两端的 penetration / penetration_far、maxDistance 和适用的 maxSpeed。弹道字段按 gun shot 优先、同版 shell 回退。t11r3 神官为 HEAT、342/342 mm、40 m/s，囊鼠为 AP、276/276 mm、1200 m/s。
+- **统一同步入口 `tools/sync_preview_research.py`**：以现役 `data/research` 为基座（未变文件原样复用），依次运行 `export_research_loadout.py --modules-only --merge`（预览车 modules + `upgradeProgression` + `upgrade_top_hp.json` + `upgrade_top_shells.json`）与 `--items-only`（consumables/provisions/consumables_default，含 tier 11 过滤器与 `<isVehicleAbility>` 识别），随后对 XI 升级树/provenance、`hp_top`、tier-11 物品、`vehicleAbilities` 与 meta 计数做 fail-closed 校验并输出 `<out>.sync.json`。禁止只跑 `--modules-only` 就发布；`export_research_loadout.py` 对已含 `preview` 合并的输出目录直接拒绝全量重导（防冲回主数据集，参见 [data-inventory.md](data-inventory.md) §1b）。bridge 中任一 `(nation, stem)` 未命中即报错；Strings 占位键原样保留，不臆造显示名。
+- **副武器（`auxiliaryGun`）与弹夹**：带 `isVehicleAbility` 和 `script.params.gun` 的物品在 `research/{consumables,provisions}.json` 导出 `auxiliaryGun`（按同版客户端国别枪械解析）：保留 `reference`、`reloadTime`、源中存在的 `clip`/`burst` `{count, rate}`（间隔 `60/rate`），以及逐弹 `shots`（`type_id`、`penetration`/`penetration_far`、`maxDistance`、`maxSpeed`、装甲伤害、初速与加速度，按 gun shot 优先、同版 shell 回退；t11r3 神官 HEAT 342/342 mm 40 m/s，囊鼠 AP 276/276 mm 1200 m/s）。车辆模块 `turrets[].guns[].stats.clip` 同样保留内联弹夹。
+- **强化树（`upgradeProgression`）与顶级投影**：XI 无 1–10 级模块研发，在车库独立 `UpgradeProgression`（96×96 矩阵 + 三选一 `alternativeMechanicGroups` + 全局 `common/tank_upgrade_attributes.xml`）直接消耗经验解锁。导出契约含 `matrix {rows, columns}`、节点 `id/techName/nodeType/xpCost/gridPosition/requiredNodes/attributes`、组 `xpCost/gridPosition/requiredNodes/alternativeNodes` 与 `provenance`（客户端路径 + 解码 XML sha256），fail-closed 校验格位越界、字段冲突、不可解析前置与成环（回归 `tools/test_upgrade_progression.py`）。`upgrade_top_hp.json` 与 `upgrade_top_shells.json`（`{tankId: {slots: [{pen, damage}…]}}`）按“无配件 + 强化树点满”口径写入 `tank_cache`/`tank/{id}.json` 的 `hp_top` 与逐弹 `penetration_top`/`damage_top`（旁路槽数超顶炮弹数 fail-closed）。`params` 另导出 7 类部件 × 6 指标 = 42 个模块耐久键（只追加不改 `mainSections`）；`<extras>` 中仅带 `<isVehicleAbility>` 的标签写入 `vehicleAbilities`。
+- **Ho-Ri 4 客户端数据异常**：`J77_Ho_Ri_4` 的 `tier11_dmg_main_gun_01` 在客户端 XML 中写了两次 `ATTRIBUTE_NAME_SHELL_DAMAGE_SLOT_2`（30 / 55）且无 `SLOT_3`（9 辆 XI 全库仅此 1 处），按 `MODIFIER_ADD` 叠加后 APCR 625 > AP 600、HE 未获 +55。处置：**数值照原样导出**，不替客户端纠错，异常写入 `upgradeProgression.provenance.attributeDuplicates` 并由 `sync_preview_research.py` 告警。
+- **机制图标归属与拼写差异**：`TankMechanicsOverlay.yaml` 给出 `eGameplayMechanics → *Icon` 权威映射；`tools/export_augment_icons.py` 按 ZIP Range 取 @2x 裁边无损 webp（`icon_external_ammo_module_allow_non_damagimg_hits` 保留客户端 `damagimg` 拼写），并在 `MECHANIC_ICON_ALIASES` 显式登记两处客户端拼写差异：`auxilliaryWeapons` → `auxiliary-weapons`、`externalAmmoModule` → `external-ammunition-supply`（表外未命中 fail-closed）。
+- **硬链接防写穿教训**：对 `cp -al` 克隆的 release 目录原地写文件会写穿共享 inode 污染上一 release；`asset_release.py` 的 `write_json` 已改为临时文件 + `os.replace` 原子替换并配硬链接回归测试。
 
-**历史预览源（t11b，2026-10-22 核验）**：
-`http://cdn.static.wotb.app/win7/WotBlitz_11.4.0.119_t11b.zip`
-（20,666,565,975 B，`11.22_supertest_tier11_4`，Last-Modified 2026-10-19）；当时的
-release（`t11-preview-*` 系列）全部保留在生产 `releases/` 作回滚。`cdn.static.wotb.app`
-同时是现役客户端 `server_config_urls.yaml.dvpl` 的 `Location2`，域名属官方 CDN。
-
-**产物与边界（t11r3，2026-11-13 已上线）**：
-
-- `release/asset_pack_t11r3_r2/`（本地构建产物，gitignored）：11.21 现役基线 + **9 辆 XI = 747 辆**；
-  manifest **6026 件 / 4482.5 MB**；`data_version` = `release/11.21.0+t11r3`（preview：
-  client_version `11.22_supertest_tier11_6`，tanks 9 辆 ID）。dataset `11.4.0.138`，
-  release `t11r3-20261113-r2`，`content_digest sha256:6e77f8d6…`；r1 为同日首发（保留回滚），
-  r2 相对 r1 仅 2 件（`data/tank_cache.json` + `data/data_version.json`）；r3 相对 r2 仅 2 件
-（`research/modules/japan.json` 的 `provenance.attributeDuplicates` + `research/meta.json`）。
-- **两包 CRC 对比是本轮提取的定位依据**：t11p2 ↔ t11r3 的 central directory 逐成员 CRC
-  比对（只读 Range，不下载 20 GB）得到 added 216 / removed 3 / changed 143；按平面：
-  `vehicle-xml` 9 changed + 4 added、`vehicle-components` 18（france/germany/japan ×
-  6 类）、`vehicle-params` 4 added、`vehicle-model` 100 added、`strings` 20 语言全变、
-  `shared-xml` 20（`tank_upgrade_attributes.xml` + `vehicle.xml` + items 的 consumables/
-  provisions）、`techtree` 1（`prem_tanks.yaml`，不在消费链）、`ui`/`hangar`/`other`
-  为客户端界面与特效资源（不进资产包）。
-- **7 辆既有车 XML 的变更经逐字 diff 定性**：全部是 `<unlocks><vehicle>…<cost>325000</cost>`
-  研发边（`Bat_Chatillon25t`→`F135_AS_XX_40_t`、`G121_Grille_15_L63`→`G189_Hirschkafer`、
-  `Maus`→`G187_Taschenratte`、`J20_Ho_Ri_type3`→`J77_Ho_Ri_4`）与升级节点 `<icon>` 重指
-  （`icon_burst_mode` / `steady_aim_system` / `ram_damage`，XM69 的 `icon_elite*` 被移除）；
-  **没有任何属性数值改动**，因此 738 份基线 `tank/*.json`、`game_data/*.json` 逐字节不变
-  是正确结果。研发边由 `tools/update_t11_techtree.py` 外科重算（科技树 308→**312 节点 /
-  0 pending / 314→318 边**）。
-- **逐弹 `*_top` 旁路表（r2 的唯一数据面变化）**：`export_research_loadout.py` 的
-  `upgrade_top_shell_bonuses()` 按 top 选择语义累加 `ShellPiercingPowerUpgrade`（近距）与
-  `ShellDamageUpgrade` 的节点值，产出 `data/upgrade_top_shells.json`（`{tankId: {slots:
-  [{pen, damage}…]}}`）；Rust `tank_resolver.rs` 读它写入 `tank_cache` 逐弹
-  `penetration_top` / `damage_top`（仅 XI；旁路槽位数 > 顶级炮弹数 fail-closed）。
-  口径 = **无配件 + 强化树点满**（与 `hp_top` 同语义），Rust 侧复用 WotbTools
-  `projectTankUpgrades(mode='top')` 的同一语义；实测 Ho-Ri 4 AP 298→320、APCR 363→390、
-  HE 84→90，与前端投影逐值一致。
-- 4 辆新车的弹种数据与客户端 `shells.xml` 逐值核对通过（含 `_132mm_KwK_L66_Taschenratte`
-  的 APCR/HEAT/HE 与 `_150mm_Rheinmetall_Geweih` 的 APCR 1700 m/s）；`tank_upgrade_attributes.xml`
-  新增 **24 条属性图标引用**（SAS 4 / shell-overheat 4 / ram-damage 3 / burst-mode 3 /
-  external-ammo 3 / aux-weapons 4 / unguided-rocket 5，其中 `icon_ammobay_and_boost` 被
-  `icon_external_ammo_module_allow_non_damagimg_hits` 替换——客户端拼写 `damagimg` 原样保留），
-  图标本体由 `tools/export_augment_icons.py` 从 ZIP Range 取出（@2x、alpha 裁边、无损 webp）
-  落到 WotbTools `common/research/icons/upgrades/`。
-- **客户端数据异常登记（r3）**：Ho-Ri 4 的 `tier11_dmg_main_gun_01` 在客户端 XML 里把
-  `ATTRIBUTE_NAME_SHELL_DAMAGE_SLOT_2` 写了**两遍（30 / 55）且没有 `SLOT_3`**（9 辆 XI 全库
-  仅此 1 处）。按客户端「同节点同名属性逐条叠加（MODIFIER_ADD）」语义，槽位 2 累计 +85，
-  于是点满后 **APCR 625 > AP 600**、HE 拿不到那 +55（若 55 本意是 SLOT_3，HE 应为 700）。
-  处置：**数值照原样导出**（不替客户端纠错），异常写入
-  `upgradeProgression.provenance.attributeDuplicates`（`[{techName, attribute, values}]`；
-  无重复的车辆不写该字段），`sync_preview_research.py` 在同步时打印告警。客户端一旦修正，
-  数据自动跟随。
-- **客户端 UI 事实（机制图标归属）**：`UI/Screens3/Lobby/Common/TankMechanics/TankMechanicsOverlay.yaml`
-  给出 `eGameplayMechanics → *Icon` 的权威映射。物品 stem 与枚举拼写有两处不一致，已在
-  `export_augment_icons.py` 的 `MECHANIC_ICON_ALIASES` 显式登记：`auxilliaryWeapons`
-  （物品 `<script>` 的自有拼写）→ `auxiliary-weapons`；`externalAmmoModule` →
-  `external-ammunition-supply`（枚举 `ExternalAmmunitionSupply`）。表外未命中即 fail-closed。
-
-**产物与边界（t11p2，2026-11-05/06 已上线）**：
-
-- `release/asset_pack_t11p2_preview/`（本地构建产物，gitignored）：11.21 现役基线
-  （含 tank-burst 的 226 件数值件）+ **5 辆 XI = 743 辆**；manifest **6000 件 /
-  4460.9 MB**；`data_version` = `release/11.21.0+t11p2`（preview：client_version
-  `11.22_supertest_tier11_5`，tanks 5 辆 ID）。相对生产上一代
-  `tank-burst-dpm-20261104` 共 **42 件变更**（≈19.7 MB）；GLB 全部 `tex_fail=[]`；
-  两辆旧预览车（15153/27905）的 GLB/悬挂/履带**逐字节未变**（仅 `tank/*.json`
-  数值更新），BZ-79 科技树新增 1 条整车研发边、M48A1→XM69_Hacker 新边由外科重算捕获。
-- **2026-11-06 r2 重建**：改为基于 `11.21.0-20261106-r2` 全量重做（旧超测包基于 t11b 基座，
-  738 辆基线车缺 burst 字段）；743 辆 tank JSON 统一，相对旧 `t11p2-20261106` 717 件变更
-  （708 tank + 9 数据/索引），digest `sha256:89b5cc64…`。research 从纯 11.21 副本出发，
-  先把预览树 8 个 XI 登记位补成 pending，再跑外科更新 + modules merge，避免污染
-  `data/research`；最终仍为 308 节点 / 4 pending / 314 边。r3 补 `data/cache/models` 后重跑
-  `dump-tank-data`，5 辆预览车 `model_gun/turret_count` 0→1/1（Black Rock 2/1），仅 5 份
-  tank JSON 变化，digest `sha256:3c0a4b62…`。
-- **t11p2 客户端弹道迁移（提取器已适配）**：piercingPower / speed / maxDistance 从
-  炮共享定义的 `<shots>` **迁入 `shells.xml` 弹种条目本身**（guns.xml 的 shots 变空
-  标签）。`tools/extract_vehicles.py` 改为：shots 有值时仍以 shots 为准（t11b 及以前
-  语义），为空回落弹种条目。未适配的症状是全部 15 发弹穿深/初速为 0（首次上线
-  `t11p2-20261105` 即此缺陷，已由 `t11p2-20261106` 修正）。`dump-shell-kinds`
-  富表同样随 tanks.pb 重导（5 辆弹种行曾带 0 穿深）。
-- 科技树（外科更新，`tools/update_t11_techtree.py`）：**308 节点（304 主树 + 4 预览
-  定义车）/ 4 pending / 314 整车边**（t11b 基线 306/6/310 + 转正 2 + 边净增 4）；
-  97 辆 CRC 变化车逐车重算研发边并替换，未变车辆边按定义不变。
-- **预览 research 同步入口（2026-11-06，防遗漏）**：`tools/sync_preview_research.py`
-  `--base data/research --out <research_work> --game-data <preview Data> --bridge ...`。
-  它以现役 research 为基座（未变文件原样复用），依次跑
-  `export_research_loadout.py --modules-only --merge`（预览车 modules +
-  `upgradeProgression` + `upgrade_top_hp.json`）与 `--items-only`（consumables /
-  provisions / consumables_default，含 tier 11 过滤器与 `isVehicleAbility` 识别），
-  再校验 XI 升级树/provenance、`hp_top`、tier-11 物品可用性、技术树 census 与 meta
-  计数；失败即退出。`<out>.sync.json` 记录逐文件 reused / updated / new。
-  新增/变化的预览共享 XML 必须由该入口覆盖，禁止只跑 `--modules-only` 就发布。
-- 配置器 `research/`：modules 合并至 743 辆（usa 109 / ussr 106），逐车
-  `gameVersion` = t11p2 客户端版本；`meta.preview` 5 辆；穿深不在 modules
-  （配置器弹种数据走 `tank_cache` / `tank/{id}.json`）。**r4 增量**：5 辆 XI 写入
-  `upgradeProgression`（车辆 XML `<upgradeProgression>` + `common/tank_upgrade_attributes.xml`
-  的属性定义；节点 id/techName/type、`alternativeGroups.choices` 由 techName 对号、
-  `provenance` 记客户端路径 + 解码 XML sha256），`tank_cache` / `tank/{id}.json` 新增
-  `hp_top`（顶级总 HP）；`consumables.json` / `provisions.json` 从预览客户端重导，
-  `vehicleFilter.tiers.max` 10→11（65/89 件，common 14/38），`<isVehicleAbility>` 条目
-  按战斗能力排除出配置器装配池；`consumables_default.yaml` 客户端仍未提供 tier 11 条目
-  （配置器默认不预选消耗品/补给，不影响可选项）。
-- **params 模块耐久增量（r5）**：预览客户端 `hangarParamsStructureConfig.yaml` 的
-  `modulesDumpSection` 按 7 类部件（`trackDevice` / `engineDevice` / `gunDevice` /
-  `ammobayDevice` / `turretRotatorDevice` / `surveyingDeviceDevice` / `fuelTankDevice`）
-  各 6 个指标（`MaxHealth` / `RegenHealth` / `HysteresisHealth` / `RegenPerSec` /
-  `BurnPerSec` / `RepairTime`）导出，共 42 个。`export_params` 修复预览 YAML 的
-  `numeric.keyedArchive` 包装后读取 units/digits/biggerIsBetter；合并时只追加新键，
-  保留现役 `crew`/`gunCommonReloadTime`，且不把 `modulesDumpSection` 放进
-  `mainSections`——数据已随包发布，WotbTools 面板暂不展示。
-- **strings/meta 预览同步（r6）**：r4/r5 的 `research/strings/{en,zh-Hans}/research.json`
-  仍沿用 11.21 基线（`meta.gameVersion=11.21.0.1235_7376187`）。预览 11.22 的 strings
-  variant 已去掉单位占位符的 `<text_units>%(units)</text_units>` 包裹（改为 `%(units)`），
-  并新增 `unit_measure_short_meter_per_second_squared="m/s²"`（46→47 条）；`sync_globals`
-  的 strings 平面按源清单更新两语文件与 `research/meta.json` 的 sha256/字节数、preview
-  时间戳，其余文件保持复用。该差异由全量同步链首次检出并随 r6 发布。
-- **XI vehicleAbilities（r7）**：车辆 XML 的 `<extras>` 同时承载普通外部配置与 XI 技能；
-  导出器只保留客户端 item 目录中带 `<isVehicleAbility>` 的标签，写入 modules 的
-  `vehicleAbilities`（5 辆：BZ-79 `rechargeableNitro`、432U `combatFrenzy`、KR-1
-  `rammingConfiguration`、Black Rock `burstMode`、XM69 `steadyAimSystem`），并补
-  `gameVersion`；`sync_preview_research.py` 对这 5 个绑定 fail-closed 校验。
-- **生产已上线 r7**：`releases/t11p2-20261106-r7`（`content_digest sha256:f5a891f5…`；相对 r6 仅
-  `research/modules/{china,usa,ussr}.json` + `research/meta.json` 4 文件，新增上述
-  `vehicleAbilities`；r6（`ed940dfb…`，strings/meta）、r5（`1ec79041…`，42 个模块耐久参数）、r4（`1dcf3221…`）、
-  r4-xi-items（`2820bbff…`）、r3（`3c0a4b62…`）、r2（`89b5cc64…`）、旧
-  `t11p2-20261106`（`ea489ff1…`）与首发 `t11p2-20261105` 均保留可回滚），dataset
-  通道为 `supertest`（超测服，显式选择）+ `11.21.0`（现役基线；default 于 2026-11-14
-  移交 `11.21.0_1`）；`11.22` 通道于 2026-11-26 随正式版上线并接任 default（见 §5.2）。旧通道
-  `11.21.0-t11-preview` 已 `dataset.sh unlink` 下线；`tank-burst-dpm-20261104`
-  release 保留作超测通道回滚。弹种表 2090 → **2099**（+9 个新弹种 ID）。
-- **XI 研发界面定位（2026-11-07，客户端 UI 事实）**：XI 车在车库车辆详情的升级页签
-  （`TankImprovements/Tab/UpgradeProgression` = **AUGMENTS**）不是 1-10 的 ModulesTree
-  模块研发，而是独立界面 `Data/UI/Screens3/Lobby/Inventory/TankProgress/UpgradeProgression/`
-  （`UpgradeProgression.yaml` 96×96 网格矩阵 + `UpgradeAlternativeGroup*` 三选一增强组 +
-  `UnlockUpgradeDialog` 经验解锁对话框；父屏 `TankUpgrades.yaml`，右侧 VehicleParamsPanel
-  mode=`eTankParamsMode.UpgradeProgression`）。数据面 = 车辆 XML `<upgradeProgression>`
-  （matrix rows×columns、nodes 的 id/techName/nodeType/xpCost/gridPosition/requiredNodes/
-  attributes、`alternativeMechanicGroups` 组：xpCost/gridPosition/requiredNodes/
-  alternativeNodes[3]）+ 全局 `XML/item_defs/vehicles/common/tank_upgrade_attributes.xml`
-  （98 条属性定义：modifier/script/params/icon/titleKey）。与 1-10 的差异：**无模块研发/
-  无银币购买步骤**，每个节点直接消耗经验（战斗经验 → 全局经验 → 精英经验，金币按
-  `eliteToFreeXpConversionGoldRate=25` 兑换，对话框绑定表达式 `battleXpNeeded =
-  min(tankXp, xpCost)` 等纯函数给出三态 FreeXp/EliteXp/NotEnoughXp，不足时按钮转
-  `ProceedToStore`）；前置未研发时解锁报 `UnlockErrorDialog`（"Research all previous
-  modules."）；节点渲染 COMMON=圆（r32）/ MECHANIC=45° 菱形（r8，notable 推断对应
-  `NODETYPE_MECHANIC`），备选组安装后三枚六边 augment 节点（`t11_augment_*` 贴图）
-  竖排右侧扇出，选中其一为该机制永久选择（组 26000–50000 XP；单车节点总消耗实测
-  28–36.4 万 XP）。本版 strings 仅 7 条 `UpgradeProgression/*` 有文案（zh-Hans 亦为英文），
-  `TankUpgrade/Attribute/*` 与组名/描述键未本地化（客户端原样显示原始键）。连线布线
-  （正交 L、箭头方向）由客户端原生 VM 计算、数据层无路径坐标，属复刻推断；全量
-  46876 个 ZIP 成员清单与界面/图标/贴图提取工具在 gitignored `tmp_analysis/`
-  （`list_zip_members.py` / `fetch_upgrade_ui.py` / `fetch_upgrade_assets.py` /
-  `build_replica_data.py`，产物 `.t11p2/ui_progression/`）。
-- **XI 研发界面布局字段导出（2026-11-08，契约增量）**：`export_research_loadout.py` 的
-  `upgradeProgression` 导出新增研发树布局事实——`matrix {rows, columns}`、节点
-  `gridPosition [row,column]` / `xpCost` / `requiredNodes`（techName，导出时解析校验
-  并做无环检查）、组 `xpCost` / `gridPosition` / `requiredNodes`。fail-closed：
-  COMMON/MECHANIC 节点缺 gridPosition/xpCost、ALTERNATIVE 带这两者或 requiredNodes、
-  格位越界、前置不可解析或成环一律报错（`tools/test_upgrade_progression.py` 覆盖三个
-  反例）。消费方 = WotbTools `TankAugmentTree.vue`（XI 研发界面复刻，2026-11-08 起
-  随 wotbVersion 4.9.0 发布）；旧消费方（stock/top 投影）字段全为增量，不受影响。
-- ⚠️ 组包教训（`cp -al` 后的覆盖必须断链）：本地组包曾用普通 `cp` 覆盖硬链接共享
-  inode，把基线包的 pb/tank_cache/research/manifest/version 一度写穿成 t11p2 内容
-  （`version.json`/`manifest.json` 两侧 stamp/refresh 轮流互写）；已从仓库源/git HEAD
-  **断链恢复**（rm 后重写），双包 `verify --full` PASS。生产不受影响（上传发生在污染
-  前，主机侧 manifest/version/文件三方 sha 核验一致）。2026-11-07 主机复发同型事故：
-  `asset_release.py` 的 `write_json` 原地 `write_text`，在 `cp -al` 克隆的 r8 上
-  stamp/delta 把 r7 的 `version.json`/`delta.json` 一并改写；已断链恢复（catalog 快照
-  回填 + manifest_sha256 实测校验），`write_json` 改 temp + `os.replace` 原子替换并配
-  硬链接回归测试。任何往 release 树写元数据的工具都必须换 inode，不能原地截断。
-
-**产物与边界（t11b 历史）**：
-
-- `release/asset_pack_t11_preview/`：11.21 现役包 + 2 辆 = **740 辆**；
-  `data_version` = `release/11.21.0+t11-preview`、`tank_count=740`；manifest 5780 件。
-- `release/asset_pack_t11_preview_delta/`：**30 件**变更/新增（含 manifest 与 8 件
-  0.01mm 精度补差），**14.9 MB**；用于在 Alibaba host 的现役 release 上做“硬链接复制 +
-  覆盖”，不重传全包。线上 `initial-20261019` 与本地基线仅差这 8 个 `tank/{id}.json`
-  （6.3→6.35、15.9→15.87），并入后 manifest 逐文件自洽（预检 0 mismatch）。
-- **已上线 `assets.wotbtools.com`（历史）**：该 release 曾作为 `current`；当前
-  `current -> datasets/11.21.0`（release `11.21.0-20261106-r2`，5965 件 / 4433.0 MB，
-  738 辆）；超测通道 `supertest` 为显式选择（release `t11p2-20261106-r3`，743 辆）。
-  `t11-preview-20261029-techtree` 由
-  `t11-preview-20261027-research-t11` 硬链接复制 + **9 件 `research/tech_tree/*.json`**
-  组成（9 国科技树坐标 + 整车研发边，含 11.22 XI 预览节点）；manifest **5920 件 /
-  4430.1 MB、0 mismatch**，`delta.json` 9 件，公网 9 个文件逐文件回拉 sha256 一致，
-  `deploy/assets/verify.sh` PASS。
-- **上一代 `releases/t11-preview-20261027-research-t11`（保留回滚）**：由
-  `t11-preview-20261027-research-all` 硬链接复制 + **3 件 `research/`
-  增量**组成（`meta.json`、`modules/china.json`、`modules/ussr.json`）：
-  BZ-79（15153）与 Object 432U（27905）的逐车模块并入现有国别文件（china 57 /
-  ussr 105，合计 740 辆）；每辆预览车带 `gameVersion`，`research/meta.json` 增
-  `preview` 清单与 `previewGeneratedAt`，文件级 `meta.gameVersion` 仍描述 11.21
-  主数据集。manifest **5911 件 / 4430.0 MB、0 mismatch**，`delta.json` 3 件；旧
-  `t11-preview-20261027-research-all` / `research-modules` /
-  `t11-preview-20261022-destructibles` / `t11-preview-20261022` / `initial-20261019`
-  均保留回滚。WotbTools 端模块经 assetProvider 懒加载（不随 bundle）；本地验收：
-  `node scripts/serve_asset_pack.mjs 8124 release/asset_pack_t11_preview`
-  （或本地重建包），前端
-  `?assets=http://127.0.0.1:8124&view=agent-tankopedia&tank=15153`。
-- **预览车模块导出**：`tools/export_research_loadout.py` 支持预览客户端 Data 根与
-  增量 bridge，只改逐车模块、不重导全局数据：
-  `--game-data <preview Data root> --bridge data/preview_tank_id_bridge.json
-  --modules-only --merge`。`--merge` 保留既有国别文件里的全部车辆，仅覆盖/新增本次
-  导出的车；逐车 `gameVersion` 是数据来源权威，`meta.preview` 汇总预览车清单。
-  bridge 中任一 `(nation, stem)` 未落到输出（拼错/缺文件）时导出器直接失败，不静默成功。
-  预览 ZIP 的 `Strings/*.yaml.dvpl` 对部分新模块只有占位键（值等于键本身），
-  导出器仍按原样保留 `name_*`（前端回退 stem），**不臆造显示名**。
-- **科技树 XI 节点（2026-10-27）**：预览客户端的 `Configs/TechTree/{nation}_tree.yaml`
-  含 8 个 XI 新登记位（BZ-79 `[11,3]`、Object 432U `[11,8]` 已实装；`R228_KR_1`/
-  `A183_XM69_Hacker`/`G189_Hirschkafer`/`G187_Taschenratte`/`J77_Ho_Ri_4`/
-  `F135_AS_XX_40_t` 只登记、无车辆定义）。`tools/fetch_t11_techtree.py` 对该 ZIP 做
-  **ZIP64 central directory + HTTP Range 按需提取**（不下载 20.67 GB；实测 ~7 MB）：
-  默认产出 `data/research_t11_preview/tech_tree_extra.json`（9 国树坐标 + 中/苏
-  list.xml 的 XI 车事实 + preview bridge 对号的 tankId）供
-  `export_research_loadout.py --with-research-graph --tech-tree-extra` 合并；
-  `--data-root <dir>` 额外物化**最小预览 Data 根**（version + 两国 Strings + 两车的
-  XML/components/Parameters，23 文件）——20 GB 解包删除后 `--modules-only --merge`
-  仍可复现。导出合并规则：主数据集（11.21）坐标优先，预览树只**新增** stem；定义车
-  进 `nodes`（`preview: true`），未定义的 6 个进 `pending`（只有坐标，不造名称/价格）。
-  注意：全量重导 `--with-research-graph` 会把 china/ussr modules 冲回 11.21 集合
-  （740→738）——导出器现对已含 `preview` 合并的输出目录直接报错；正确工序：
-  临时目录全量导出 → 复制 `tech_tree/` → 重跑 `--modules-only --merge`（见
-  data-inventory §配置器数据）。
-  预览模式只读 Data 子树：`version.txt`、`Strings/{en,zh-Hans}.yaml.dvpl`、
-  `XML/item_defs/vehicles/{nation}/{list,<stem>}.xml.dvpl` 与
-  `components/{chassis,turrets,guns,engines,radios,fuelTanks,shells}.xml.dvpl`、
-  `3d/Tanks/Parameters/{nation}/<stem>.yaml.dvpl`（从 ZIP 的 `app/Data/` 去前缀
-  落到临时根目录即可；无需整包 19 GiB）。
-
-
-**口径注意**：
-
-- 超测数据，非正式服；只在独立预览包，不并入 `data/tanks.pb`/`tank_cache.json` 的
-  11.21 现役数据（WotbTools 生产资产 origin 已切到该独立 release）。
-- 图标是预览包占位图：两辆的 128² 基础图与 256² `@2x` 逐字节相同；`crops.json` 按
-  128×128 记录（不是现役 256×128 画布）。
-- BZ-79 第二弹种 XML 名/icon 为 HEAT（`_152mm_HEAT_Po_152ZPL`、`he_premium`），但
-  `<kind>` 写 `HIGH_EXPLOSIVE`；现提取链按 `<kind>` 得 `type_id=3`、`type=he_premium`。
-  两者矛盾，接入穿透判定前必须确认，不能静默按 HE 或 HEAT 处理。
-- HP 口径：`tank_cache`/`tank_data` 的 `hp` = 车体 + 炮塔（2770 / 2260）；
-  `configs[].hull_hp` = 车体（2170 / 1760）。
+**口径注意**：超测为独立预览通道，不并入正式版 `data/tanks.pb`；早期占位图标 128²/256² 同字节，`crops.json` 按实际画布记录；**BZ-79 第二弹种** XML 名/icon 为 HEAT（`_152mm_HEAT_Po_152ZPL`、`he_premium`）但 `<kind>` 写 `HIGH_EXPLOSIVE`（现提取链按 `<kind>` 得 `type_id=3`），接入穿透判定前须确认，不可静默猜测；`hp` = 车体 + 炮塔，`configs[].hull_hp` = 车体。
 
 ### 2.8 炮声资产 ← 客户端 WwiseSound（3D 回放音效，2026-11-14）
 
@@ -849,101 +407,13 @@ france/european/other` + 7 子国家 `finland/poland/sweden/italy/australia/cana
 france/other）；`NationFlag.yaml` 的 `nationSprite`/`subnationSprite` 是 sprite 名的
 权威映射。**不做名称猜测**：输出名 = 客户端资源名，语义由这些 yaml 的显式绑定决定。
 
-**输出**（`--out` 默认 `data/cache/ui`，本地缓存、gitignored）：
+**输出与现行覆盖**：`--out` 默认 `data/cache/ui`（`<out>/<group>/<客户端相对路径去掉 .packed.webp.dvpl>.webp` + `_export_status.json`）。`scripts/export_asset_pack.py` 将 `data/cache/ui/**` 打包为包内 `ui/**`（按 7 组白名单收 `*.webp`；缺目录或空组 fail-closed）。
 
-```
-data/cache/ui/<group>/<客户端相对路径去掉 .packed.webp.dvpl>.webp
-data/cache/ui/_export_status.json   # client_version / total/done/unchanged/failed/finished
-                                    # + 逐文件 src/out/bytes/sha256/width/height（overlay 可选）
-```
+- **规模**：11.21.0 / 11.21.0_1 含 7 组 **1,685 件**（6 组 1,661 + `battle-damage` 24）；11.22.0 含 **1,689 件**（新增 `lobby-icons/icon_garagegear_m[@2x]`、`icon_mark_garagegear_read[@2x]` 4 件，其余 1,661 件逐字节不变）；超测 `11.4.0.138-r5` 仅随包 WotbTools 坦克目录消费的 **34 条**（27 国旗 + 7 类别/车种图标，预览 ZIP 实测 34/34 逐字节一致，零新增对象）。各 dataset 当前正式 release 见 [data-inventory.md](data-inventory.md#21-alibaba-asset-origin数据面主力)。
+- **消费契约**：路径为 `/ui/<group>/<客户端资源名>.webp`。WotbTools 坦克目录（`wotbVersion` 5.7.2 起）全部远端取用并移除随包副本（`common/research/icons/**` 170 张为另行裁切重编码派生物，与 `ui/**` 0 字节重复）；`VehicleDamageBadges.vue` 按 `ui/battle-damage/<部件>-<damaged|destroyed>.webp` 取图（`LEFT_TRACK`/`RIGHT_TRACK` 均映射 `tracks`），缺文件按设计降级文字。
+- **全量重打警告**：对已 stamp 数据集补充单个 UI 组必须走硬链接增量，禁止全量重跑 `export_asset_pack.py`（否则会卷入本地领先缓存的 map `grass`/`terrain`/`cover`/`tank_images` 漂移，且新建目录不会自动继承包外 `sound/wpn`）。
 
-2026-11-25 实测（客户端 `11.21.0.1235_7376187 release/11.21.0`）：6 组 **1661 件 /
-20.8 MB（逻辑字节；`du` 磁盘块占用 24 MB），0 失败**，逐文件与 DVPL 解包字节
-100% 一致（1661/1661）。
-
-2026-11-26 复测（客户端 `11.22.0.1379_7407169 release/11.22.0`）：**1665 件 / 19.8 MB，
-0 失败**；相对 11.21 仅新增 4 件（`lobby-icons/icon_garagegear_m[@2x]`、
-`icon_mark_garagegear_read[@2x]`），其余 1661 件逐字节不变（0 changed / 0 removed）。
-
-2026-12-04 `battle-damage` 组实测（同一客户端 `11.22.0.1379_7407169`）：**24 件 /
-79,210 逻辑字节，0 失败**（12 部件 × `-damaged`/`-destroyed`，图集
-`DamagedModulesDamageTankIcon@2x` 与 `DamagedModulesDamageCrew@2x` 各取黄帧与红帧）。
-公开消费契约：WotbTools `VehicleDamageBadges.vue` 按
-`ui/battle-damage/<部件>-<damaged|destroyed>.webp` 取图（`LEFT_TRACK`/`RIGHT_TRACK` 均映射
-`tracks`），`<img>` 加载失败时按设计降级为文字——**包内缺该组即表现为文案而非图标**
-（2026-12-04 线上伤情图标显示为文字的根因）。
-
-**进资产包 / asset origin（2026-11-25 已发布）**：
-
-- `scripts/export_asset_pack.py` 把 `data/cache/ui/**` 复制为包内 `ui/**`（按组白名单
-  只收 `*.webp`；缺目录或空组 fail-closed，避免静默发布“没有旗帜”的包）。
-- 发布到 Alibaba origin（`https://assets.wotbtools.com`）：两个 11.21 dataset 全量随包，
-  超测 dataset 只补 WotbTools 实际消费的 34 条；基线 release 的全部既有条目与 UI 条目
-  一起由对象库物化（无字节复制）：
-
-| dataset | 新 release | 基线 release | manifest 条目 | content_digest |
-|---|---|---|---|---|
-| `11.21.0` | `11.21.0-20261125-ui1` | `11.21.0-20261106-r2` | 7810（6149 + 1661） | `sha256:0a3f619a…` |
-| `11.21.0_1` | `11.21.0_1-20261125-ui1` | `11.21.0_1-20261114-r1` | 7817（6156 + 1661） | `sha256:f69f70f8…` |
-| `11.4.0.138-r5` | `t11r3-20261125-ui3` | `t11r3-20261114-r7-ballistics` | 6244（6210 + 34） | `sha256:7ad865c2…` |
-| `11.22.0` | `11.22.0-20261126-mechanics1` | `11.21.0_1-20261125-ui1` | 7843（11.22 全量 + 1665 ui） | `sha256:7edf65be…` |
-| `11.22.0` | `11.22.0-20261204-ui1` | `11.22.0-20261204-appearance3` | 17738（17714 + 24） | `sha256:10afe030…` |
-| `11.21.0` | `11.21.0-20261204-ui2` | `11.21.0-20261125-ui1` | 7834（7810 + 24） | `sha256:75c84f13…` |
-| `11.21.0_1` | `11.21.0_1-20261204-ui2` | `11.21.0_1-20261204-appearance3` | 17656（17632 + 24） | `sha256:260b8b59…` |
-
-- **2026-12-04 伤情图标增量（三现役 dataset）**：`battle-damage` 24 件按与 ui1 相同的
-  `cp -al` 硬链接增量发布——克隆现役 release（上一 release 的 `manifest.json`/`index.json`
-  sha256 复核前后不变）、`cp --remove-destination` 放入 24 件、manifest 重算
-  （`generated` 刷新 + 24 条登记）、`verify --pack --full` PASS、`delta.json` 各 24 条
-  added（零其他变更）、`dataset.sh link`。公网 `/v/{11.22.0,11.21.0,11.21.0_1}/ui/battle-damage/*`
-  **72/72 sha256 回读一致**，WotbTools `deploy/assets/verify.sh https://assets.wotbtools.com`
-  PASS。**11.21 两个数据集沿用同批 11.22 客户端切片**（本机客户端已自更新至
-  `11.22.0.1379_7407169`，11.21 `DamagedModules` 原字节不可得，未做跨版本逐字节比对；
-  图标为 UI 状态图，消费契约按文件名）；超测通道未加（无消费方，维持 34 条口径）。
-  本地服务副本同步硬链接接入（`11.21.0-20261204-ui2` 与线上同 digest，本地包已逐字节
-  等于新 release；`11.21.0_1-20261204-ui2-local` / `11.22.0-20261204-ui1-local` 为本地
-  基座包 + 24 件，`verify --pack --full` 均 PASS）。**全量重打警告**：本地缓存已领先
-  ui1 代，对已 stamp 数据集跑全量 `export_asset_pack.py` 会卷入 map `grass`/`terrain`、
-  `cover`、`tank_images` 漂移，且新目录重建不保留 `sound/wpn`（仅原地暂存恢复）；
-  给已发布数据集补 ui 组必须走硬链接增量，不走全量重打。
-
-- **超测补到 34 条并用预览源核对**：WotbTools 坦克目录实际消费的是 27 张国旗
-  （3 `flag_carousel_{germany,usa,china}@2x` + 6 `flag_text_*@2x` + 9 `flag_filter_*@2x`
-  + 9 `flag_tutor-tank_*@2x` 封面布旗）与 7 张类别/车种图标（3 category + 4 type）。
-  ui2 已有 22 条；ui3 再补 12 条（9 cover + 3 filter），这 12 条从 11.4.0.138 预览 ZIP
-  按 Range 取成员、DVPL 解包后与 11.21 提取结果 **12/12 字节一致**（此前 22/22 已核，
-  合计 34/34），因此直接复用既有对象（`import` added 0 / reused 12，**零新增字节**）；
-  其余 `ui/**` 未发布到超测（消费方未使用，也不按 11.21 猜测预览内容）。
-- **去重**：1661 个包内路径只对应 **1648 个唯一对象（20.7 MB）**，13 个同内容路径
-  （`tournament/tabpanel` 6、`lobby-icons` 5、`medals` 2、`ribbons` 2）硬链接同一对象；
-  两个 11.21 release 共享这 1648 个对象，第二个 dataset 零新增字节；超测 34 条同样命中
-  既有对象。发布后对象库 **8872 个对象 / 5307 MB**，38 个 release 逻辑 169322.1 MB
-  （去重 96.9%）。
-- **验证**：四个新 release `asset_release verify --pack --full` PASS（739 / 738 / 747 辆）；
-  `asset_store verify --full --links` PASS（231955 条路径 / 8869 个对象）；
-  `dataset.sh verify` PASS；公网 `versions.json` 指向最新 release，两个 11.21 dataset
-  各抽 5 条 `ui/**`（含 `@2x`）逐字节 sha256 一致（10/10），超测新增 12 条公开回读
-  sha256 与本地 36/36 一致（3 dataset × 12 条），预览 ZIP 实测 12/12。
-- 消费路径 = `/ui/<group>/<客户端资源名>.webp`（如 `/ui/flags/flag_text_usa.webp`）；
-  **WotbTools 已接入**（2026-11-25，`wotbVersion` 5.7.2）：坦克目录的 34 条素材
-  （22 图标 + 9 封面布旗 + 3 filter 补全）改由 `assetProvider.url(remote)` 取用；
-  列表卡片与详情封面用 `flag_tutor-tank_*` 作整幅背景（位于坦克图下层、不遮挡坦克），
-  筛选控件统一用 `flag_filter_*`；`common/research/icons/**` 未改（另行裁切/重编码，
-  与 `ui/**` 0 字节重复）。
-- **已用内容核对（WotbTools 随包副本）**：`frontend/src/assets/tank-catalog/sources.json`
-  已内置的 **34 条客户端素材**（3 `flag_carousel_{germany,usa,china}@2x` + 6 `flag_text_*@2x` +
-  9 `flag_filter_*@2x` + 9 `flag_tutor-tank_*@2x` + 3 `icon_tank-{normal,premium,collectible}@2x` + 4
-  `icon_tank-class_*@2x`）与 `ui/**` 对应文件 **sha256 34/34 一致**，远端路径分别是
-  `/ui/flags/…` 与 `/ui/lobby-icons/…`。**WotbTools 已改为远端取用并删除全部 34 条随包副本**（含旧版
-  用户素材 `nation-{usa,china}.webp`；2026-11-25，`wotbVersion` 5.7.2；bundle 无 `tank-catalog` 图片）；
-  `common/research/icons/**` 170 张与 `ui/**` **0 个字节重复**
-  （技能/物品图标是另行裁切/重编码的派生物，不存在内容去重空间）。
-
-**工具**：`tools/export_ui_elements.py`（`--group` 可重复 / `--all` / `--list`；DLC
-覆盖层优先）；回归 `tools/test_export_ui_elements.py`（webp 头解析、剥壳同字节、坏 payload
-fail-closed、幂等、组目录白名单、DLC 覆盖/新增）。图集资源（`InventoryIcons/`、
-`DamagedModules/` 等的 `texture0.packed.webp.dvpl` + `*.txt.dvpl` 切片描述）**不在本工具
-范围**——消费方需按 §2.6 的图集链自行切片。
+**工具**：`tools/export_ui_elements.py`（`--group` 可重复 / `--all` / `--list`；DLC 覆盖层优先；回归 `tools/test_export_ui_elements.py`）。除已纳入第 7 组 `battle-damage` 的 `Gfx/UI/DamagedModules` 图集切片外，其余图集资源（如 `InventoryIcons/`）不在本工具范围，按 §2.6 图集链切片。
 
 ### 2.10 车辆机制（TankMechanics）← 客户端 Parameters + Strings/覆盖层（2026-11-26）
 
@@ -1089,9 +559,10 @@ BT-2（1025）：`<armor_8>0<vehicleDamageFactor>0.0</vehicleDamageFactor>`，Bl
      pb/cache、game_data、cache/models 等），在 `work/` 下按原顺序运行
      `wotb-agent update-data --force` → `dump-tank-data` → `dump-shell-kinds`；
      `tanks.pb`/`models.pb`/`tank_cache` 整表重写，`game_data/{id}.json`、
-     `tank/{id}.json` 全量重算后逐文件 sha256 比较，只覆盖变化项。默认 `--offline`
-     复用 base pb；`--core-online` 允许更新 pb，roster/components 变化在 offline
-     下 fail-closed，需先准备新 pb；
+     `tank/{id}.json` 全量重算后逐文件 sha256 比较，只覆盖变化项。默认向内部
+     `update-data` 传入 `--offline` 复用 base pb（或 `--pb-dir` 预置的新 pb）；显式
+     `--core-online` 才允许在线更新 pb；默认离线且未传 `--pb-dir` 时，roster/components
+     变化或增删车辆直接 fail-closed，需先准备新 pb；
    - `maps`：按变化 space 重导 GLB/ground/光照/IBL（`export_map_glb.py --map` 等），
      逐文件覆盖；`composite_overhead.py --map` 重合成；随后**整表**重跑
      `materialize_destructible_variants.py` 与 `export_2d_basemaps.py`（用户选定），
@@ -1165,20 +636,14 @@ WOTB_DVPL_PROBE=<Data 目录> cargo test dvpl_client_probe -- --ignored --nocapt
 
 ### 5.4 DLC 覆盖层（`packs/`）——读取优先级
 
-客户端把 DLC 微更新写到 **`%LOCALAPPDATA%\wotblitz\packs`**，以**相同的相对路径覆盖**
-游戏 `Data/` 下的同名文件（第三方 mod 工具文档明写 "its files override the base ones"）。
-**微更新不落在 `Data/`**，所以只读 `Data/` 会拿到 DLC 应用前的旧版本。本机实测 45 个
-`.dvpl`：5 个与 `Data/` 同名、内容不同（含坦克可视模型 `3d/Tanks/German/Ferdinand.sc2.dvpl`
-与同车 `.scg.dvpl`）；另 40 个 `Data/` 里根本没有（全是 `G37_Ferdinand_skin` 皮肤资产）。
+客户端把 SmartDLC 槽位内容解包到 **`%LOCALAPPDATA%\wotblitz\packs`**，以**相同相对路径叠加在 `Data/` 之上**（同路径覆盖、新路径追加，退出不清除，随 DLC 槽位轮换）。**`dvpm` 覆盖层含完整车辆数据**（如 `s11.21.0_1` 474 件包含全量车辆 XML、国别组件、`list.xml`、Parameters、碰撞/视觉 `.sc2/.scg`、贴图与图标，不仅限于皮肤/文案）。
 
-**约定：所有客户端资源读取都经统一解析器，packs 优先、缺失回退 `Data/`**：
-
-- Rust：`src/wargaming/game_extract.rs` 的 `packs_dir()` / `resolve_client_path()`；已接入
-  车辆 XML/YAML 定位、`version.txt.dvpl`、`maps.yaml` / `Strings/en.yaml`、地图 landscape 目录。
-- Python：`tools/wotbtools/dlc_packs.py` 的 `packs_dir()` / `client_path()`；已接入
-  `export_tank_glb.py` 的模型/碰撞/参数路径解析。回归测试 `tools/test_dlc_packs.py`。
-
-非 Windows / 无 `packs` 目录（WSL、纯净检出）时自动退回只读 `Data/`，行为不变。
+- **原地覆写陷阱与审计口径**：客户端同时会把「既有路径」的 DLC 文件原地写进 `Data/` 本体（如 `s11.21.0_1` 覆写 135 件，mtime 为登录时刻），以 `Data/` 为差异基线会漏掉原地覆盖件——**DLC 差异审计必须以 `packs/` 冻结快照为增量根**（`plan_data_version.py --base <空> --new <packs快照>`）。
+- **主版本源根纪律（11.22.0 起）**：大版本基础包原生吸收上代 DLC 车辆（如 11.22 原生含 Relic D3），且同名文件与旧槽位字节不同——叠加旧版 `packs/` 会把新版本降级。主版本导出以纯 `Data/` 为源根（`WOTB_CLIENT_SNAPSHOT=1`），仅**同版本** SmartDLC 槽位（`s<ver>_<n>.yaml` 存在）按覆盖层叠加。
+- **统一解析器（packs 优先、缺失回退 `Data/`）**：
+  - Rust：`src/wargaming/game_extract.rs` 的 `packs_dir()` / `resolve_client_path()`（覆盖车辆 XML/YAML、`version.txt.dvpl`、`maps.yaml`、`Strings/en.yaml`、地图 landscape）。
+  - Python：`tools/wotbtools/dlc_packs.py` 的 `packs_dir()` / `client_path()`（回归 `tools/test_dlc_packs.py`）。
+  - 非 Windows / 无 `packs` 目录或设 `WOTB_CLIENT_SNAPSHOT=1` 时自动只读 `Data/`。
 
 ### 5.5 俯视合成（均衡档地面）的朝向契约与重烘
 
@@ -1216,7 +681,7 @@ python tools/composite_overhead.py --pack release/asset_pack --map himmelsdorf -
 ```
 
 `--render-dir` 直接读 `release/overhead-bake/` 缓存（不必把 64MB/图 的 `.rgba` 复制进包；
-包内出现 `overhead/` 时上传工具会连它一起传，见 §5.2 第 4 条）。**重烘后读回校验**（应全为
+包内出现 `overhead/` 时上传工具会连它一起传，见 [asset-publishing.md](asset-publishing.md) §3）。**重烘后读回校验**（应全为
 `YX`、`ok=true`；负向对照：拿旧的镜像件跑同一命令会报 `applied=xY, ok=false`）：
 
 ```bash
@@ -1303,8 +768,7 @@ cover 512² 按包内 `cover/index.json` 逐张校验字节。
 交接件"会让旧 `contentGeneratedAt` 配上新图，运行时据索引可能把包内更新的图 OTA 降级。
 `--verify` 对这三方（交接件 ↔ 索引 ↔ canonical 字节）逐条同源校验。
 复现同一批发布时用 `--generated <ISO-8601Z>` 固定时间戳（不加则每次导出都是新 `generated`）。发布走 §5.2 的
-Alibaba 新 release 流程（json → `no-cache`、webp → 短 TTL；COS legacy 的 `--only map2d/`
-仅用于回滚维护）。**索引是 App 的唯一判据**：
+Alibaba 新 release 流程（json → `no-cache`、webp → 短 TTL；COS 仅旧 APK / 回滚只读 legacy，严禁向 COS 根目录发布新内容）。**索引是 App 的唯一判据**：
 包内那份是否最新、远端该取哪张，全部按 `sha256` 比对；字节在使用前逐件校验，失败回落包内。
 App 侧消费（WotbTools `frontend/src/data/map2dOverlay.js`）与"包内兜底 + 在线校验"的完整规则见
 其 `docs/reference/maps.md` §2026-10-16。
@@ -1359,11 +823,9 @@ App 侧消费（WotbTools `frontend/src/data/map2dOverlay.js`）与"包内兜底
   但几何在 scg（三角形带竖带，顶点对高差 = `mbc.visualHeight`）+ 组件带全部视觉字段 ⇒
   合并进主 GLB 的 `MapBorder` 网格 + `extras.mapBorder`（颜色/可见 z 区间/边缘淡出/z 偏移/
   距离淡出逐字段照抄）。
-- **地图粒子 FX**：动作声明区分进场启动、开战启动及其余运行时事件。按源图层与发射器结构导出已支持的子集。 [地图动作、事件和动态雾](#地图动作事件和动态雾)
+- **地图粒子 FX**：36 图粒子实体均挂在带 `ActionComponent` 的祖先下（早期曾误判为纯战斗事件）。现按动作事件精确区分进场启动（`act.event=1` `SCENE_ADDED`）、开战启动（`onBattleStart`）、状态激活（`State Activated`，如船只撞毁尘土）及其余运行时事件，按源图层与发射器结构统一导出已支持子集（详见 [地图动作、事件和动态雾](#地图动作事件和动态雾) 与 §5.6c）；未支持类型与通用战斗期事件 FX 继续 fail-closed 或归属 WotbTools `battleFx`。
 
-
-消费端（WotbTools）接线项见 [index.md](index.md) 2026-11-17 条目与
-[map-render-align-audit.md](map-render-align-audit.md) 各行"成本"列。
+消费端（WotbTools）接线项见 [map-render-align-audit.md](map-render-align-audit.md) 各行"成本"列。
 
 #### 11.22.0 极致水面与天空动画
 
@@ -1377,17 +839,7 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
 `Skyobject.material` 的 `FlowMap` 预设和 `flowmap` 槽共同确定材质资格。
 `extras.skyFlow` 的 `texture` 指向 GLB 内线性 RG 流向 PNG，`speed` 和 `offset`
 分别是客户端 `flowAnimSpeed` 和 `flowAnimOffset`。客户端使用两组错开半周期的 UV
-位移进行混合，WotbTools 回放用环境时钟驱动，地图预览取初始帧。
-
-36 个场景用 `tools/export_map_glb.py --scenery-only` 重导成功。新资产版本
-`11.22.0-20261129-map-ultra` 从 `11.22.0-20261126-mechanics1` 的 GLB 保留原始网格、
-材质索引与二进制数据，只追加天空贴图和上述材质字段。23 个基础场景有 28 个折射材质，
-27 个基础场景有 27 个动画天空材质，共覆盖 34 个基础场景和 7 个变体 GLB 路径。
-清单为 7843 件 / 4526.9 MB，内容摘要
-`sha256:e8b3ad01e79d8c1f3e4a4c1c08b9cce4f5c0a13ef4e7f74280e2752c5deb56a3`。
-该版本已发布并保留回滚，后继版本见下节。
-主机全量校验通过，公网逐文件回读 41 个版本化 GLB 和 3 个根路径 GLB 的 SHA-256
-全部一致。WotbTools 资产源门禁通过，回滚版本的 manifest 与 index 哈希一致。
+位移进行混合，WotbTools 回放用环境时钟驱动，地图预览取初始帧。11.22.0 全量 36 基础场景中共覆盖 23 场景 / 28 个折射材质与 27 场景 / 27 个动画天空材质。
 
 #### 11.22.0 地表和效果层动画
 
@@ -1397,17 +849,28 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
 混合两组错开半周期的 RGBA 采样，再乘静止 UV1 掩码。WotbTools 把同一乘积用于旧包
 已支持的滚动效果层。滚动速度和偏移分别来自 `TEXTURE0_ANIMATION_SHIFT` 与
 `TEXTURE0_SHIFT_ENABLED`，`TextureLightmap.material` 的滚动只作用于 UV0。
-动画使用回放时钟，独立地图预览取初始帧。
+动画使用回放时钟，独立地图预览取初始帧。11.22.0 覆盖 `idle`/`plant`/`lumber` 的 4 个地表 FlowMap 材质与 3 个带光照图滚动材质。
 
-36 个基础场景重导成功。`11.22.0-20261129-map-dynamics` 相对 `map-ultra` 更新 12 个
-`scenery.glb` 路径（8 个基础场景与 4 个变体），FlowMap 覆盖 `idle`、`plant`、
-`lumber` 中的 4 个实际输出材质，另有 3 个带光照图的滚动材质。
-全包 7843 件 / 4527.0 MB，内容摘要
-`sha256:f2a4509aa248df248e3fbd61c51b60f46484c6487e5ede58e2d31e6e55686016`。
-阿里云默认 11.22.0 入口已切换，上一版本 `map-ultra` 保留回滚。主机全量校验、
-WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GLB 的 SHA-256 均通过。
+#### 地图动作、事件和动态雾
+
+数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`，由 `tools/export_map_motion.py`、`tools/export_map_battle_motion.py`、`tools/export_map_dynamic_fog.py`、`tools/export_map_nested_particles.py` 与 `tools/export_map_mesh_particles.py` 随 `tools/export_map_glb.py` 写入 24 个 `map/*/scenery.glb`（已随 2026-12-07 三个 `11.22.0{,_1,_2}-20261207-native-flow1` release 上线）。
+
+- **进场骨骼动作（`export_map_motion.py`）**：诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位（重复数 0 表示循环）。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态；地图预览用打开场景时刻模拟开战，回放开战事件以实际记录的 period 3 为准。
+- **开战动作与静态/残骸切换（`export_map_battle_motion.py`）**：诺曼底坠机的有限动作由 `onBattleStart` 启动。Steam 客户端在 `0xb907c7` 将 `act.event=3` 注册为 Motion Fragment Finish；动作类型 8 和 9 共用 `0xb7bcbe` 分支，经 `0xdc8cb0` 检查并排队切换；反序列化在 `0xb78dc1` 把 `act.stateActivated` 存入描述记录 +0x0c，在 `0xb78dd9` 把 `act.switchIndex` 存到 +0x28（执行记录类型与索引分别在 +0x04/+0x0c，对应描述记录 +0x20/+0x28），输出目标状态读取 `act.switchIndex`。源动画约 9.700 s、0.8 倍速，约开战 12.125 s 切到作者声明的 4 件残骸网格（保留贴图/光照图/UV）；`mapVisibility` 通过 `{node, at, before, after}` 记录开战相对时间与两侧状态。地面扬尘和碎屑 6 层在 11.6 s 启动；含火星的空爆 4 层在两个目标上的动作片段结束和 12.25 s 各触发一次，导出 16 条时间轴记录（DAVA 启动动作先 `Stop(true)` 再 `Start()`，更早一组由 `stopAt` 切断）；2 层地面火光在 13 s 启动。以上记录均含 `startEvent: "battleStart"`，起始状态可从时间轴重算（重开或缺少开战记录的回放无可靠触发时基）。同一 SC2 动作结构也用于诺曼底两架额外飞机（各 0.25 倍速单次播放 ~9.7 s DVAF 后回首帧）、矿山矿塔（3 s 切 2 个残骸批次，邻接倒塌网格 3.2 s 以 5 倍速单次播放 ~15.042 s 轨道）与荷兰风车（3.6 s 切 2 个破损批次）；静态和骨架分支均核对全部作者批次，缺失或无法绑定时保留初始状态。
+- **荒原线性动态雾（`export_map_dynamic_fog.py`）**：荒原 `26_holmeisk_hk/blitz/dynamic_fog.yaml` 声明 `fogStart` 与 `fogEnd`。客户端 `DynamicPropertySystem` 在 `0x19eb48f–0x19eb4b9` 用 420 减战斗剩余秒数，在 `0x19eb51c–0x19eb5d4` 按下一键的 `delay` 线性推进。导出 `dynamicFog` 累加绝对键时间；消费端核对 `VERTEX_FOG`/`FOG_LINEAR` 与逐图颜色/限制，按 `vp-fog-math.slh` 的视空间欧氏距离与雾上限更新（开战前沿用静态雾参数，支持地形、常规布景、光照图、树和草）。粒子图层 `enableFog` 关闭时屏蔽全局顶点雾，导出为 `mapFog`（荒原 46 层进场粒子均关闭此开关）；荒原无水体材质，半空间与大气雾分支暂不接入。
+- **软深度发光与发射器偏移顺序**：荷兰 8 层固定发光的线性透明度与颜色键保留在 glTF，主相机用 `particle-materials-fp.sl` 的 `depthDifferenceSlope` 深度柔化。`ParticleEffectSystem::GenerateParticle` 先加发射器局部偏移再应用保长变换，同类发射器统一按该顺序处理（修正梅德韦德科沃 10 层与荷兰发光位置）。
+- **一次性速率粒子、炮口火焰与双风力火星**：诺曼底与矿山已覆盖一次性速率粒子保留 `birthWindow`（停止发射后已出生粒子走完各自寿命），有限窗按可重放 60 Hz 发射步取样；地面扬尘保留原生枢轴与无外力速度拉伸，碎屑重力读 `ovr_prt` 归一化寿命键。矿山导出 20 个开战速率/固定精灵层：第 2.19 s 炮口火焰来自 `StartShoot` 动作，保留常量透明度 ~0.45、双朝向位、速度拉伸与原生 Fresnel（DAVA 在每个朝向位内用速度×相机替换朝向基底，两发射项覆盖同四边形叠加加色；Fresnel 使用拉伸后未归一化平面叉积，[DAVA 粒子顶点生成与朝向循环](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.cpp#L235-L374) · [Fresnel 公式](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.h)）。诺曼底火星保留双风力、出生着色、独立尺寸曲线及随当前速度拉伸；DAVA `ApplyWind` 用粒子寿命百分比采样两倍频 59×59 噪声表推进速度（回放缺内存地址与全局种子，用确定性出生索引；寿命色覆盖出生色、独立透明度曲线覆盖出生透明度）。
+- **嵌套子发射器（`export_map_nested_particles.py`）**：诺曼底空爆子发射器记录在 `ambientParticles[].nestedSource`。`Fire_treil` 父层含阶段速度曲线、各向拖曳、频率风力与寿命简化力；DAVA 在父粒子出生时建子组、后续有效帧更新父源位置与尺寸（达寿命上限即跳过，保留上次有效源）；烟脱离父源，火与 Glow 随动，三类出生均乘父源尺寸；子发射朝向异于实体朝向时按后者推进行进方向。两次触发 × 两目标 × 三子层共增 12 条记录，60 Hz 与确定性出生种子复算。
+- **网格流图粒子（`export_map_mesh_particles.py`）**：荷兰 5 个已覆盖网格流图层使用 `ambientMeshParticles`，保留 SCG 网格、原图集矩形、流速、带符号流图偏移和原 Clamp 采样器；按发射窗口、最大寿命与发射率确定网格槽，独立算出生与透明度（线上发布见 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)）。
+- **船只循环骨骼动作、破坏切换与撞毁尘土**：矿山 9 艘船与荷兰 2 艘船的 `State0` 由 SC2 Added 动作自进场起循环播放 5 s DVAF，`destructibleId` 为父状态切换器 SC2 实体 ID；客户端 `0xb90826` 注册事件 11 为 State Activated，地图 LKA 将同一父 ID 连至各变体格/槽位，回放按破坏事件在完整船体与残骸间切换。`State1` 残骸同样自 Added 循环 5 s 读 `node-Bone002` 轨道（Steam `0xb011a0–0xb0128d` 切换分支可见性并发布 State Activated，`0xafee10–0xafee55` 推进关节），故残骸自进场采样、破坏后可见、倒带复原。撞毁尘土由父实体 State Activated 启动（矿山 18 层、荷兰 2 层），采用点发射与不受外部旋转影响的独立常量速度向量，`singleParticle` 在首可发射帧出生一次并按原曲线演化（均匀正缩放且不继承比例时保向量长）。金属碎片仍需运行期 `destroyDirection` 与 `destroySpeed`（Steam `0x162222d` / `0x16223a4` 写入），现有回放解析暂缺可靠映射。[DAVA 场景动作注册](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ActionUpdateSystem.cpp)
+- **循环背景光晕 `BG_Glow`**：矿山与荷兰 `BG_Glow` 用 Added 动作（0–5 s 随机延时）；首段由 `startTime/endTime` 决定，后续按 `deltaTime/deltaVariation` 停顿与 `endTime - startTime + loopVariation×rand` 发射，至 `loopEndTime` 停出生并待效果时长结束清理重启。导出 `layerLoop` 与 `birthWindow`（仅接受独立进场启动、会清理重启、无需局部循环外力的速率层；以 SC2 实体 ID 选共用启动延迟，60 Hz 重放）。[DAVA 生命周期](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L523-L550) · [DAVA 启动动作](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp)
+- **剩余缺口与荷兰飞艇/风车边界**：荷兰飞艇开战 3 s 切十关节蒙皮、3.5 s 以 0.04 倍速单次播放，3 个风车共用关节绑定与按 UID 匹配 DVAF 轨道（SCG `targetsData` 映射顶点至骨架）。飞艇动作结束向 `Entity` 转发 `stop_motion`，但 Steam `0xb7bd0e–0xb7bd44` 寻不到目标即跳过（`0xb7fc20` 查当前/直接父级/路径），打包 `16_holland_hl.sc2` 全树无字面名 `Entity`（父级为 `env_hl_airship.sc2`），缺运行期改名/重定向或原始战斗状态记录故暂未给状态 2 残骸设触发。飞艇挂在 `pe.attachementToJoint=node-Bone001` 的 `MassiveSmoke`/`Noise`/`Glow`/`BigFire`/`Mesh`/后段爆炸层（需逐出生采挂点与 `inheritPosition`、网格流图与时变发射率）、7 组带作者延时变化的 `TankExplosionNew*`（40 s 停止）、其余带曲线湍流/外力/混合材质/条带的开战粒子、诺曼底防空炮随机迭代，以及大气雾与半空间雾仍待接入（详表见 [差异报告](replay-effects-diff-11.22.0.md) 与 [data-inventory.md](data-inventory.md)）。
 
 ### 5.6c 场景常驻粒子 / 挂件动效 / 涂装相位数据（2026-11-30）
+
+**`extras.ambientSprites`（场景进场固定火焰，`tools/export_map_ambient_sprites.py`）**：
+- `ShipFire`（2 处各 2 层）：选择客户端 `HIGH,HIGHEST` 发射器并按需解析 `clone` 的 `reference.id`，本地图集 `Gfx/Particles/ParticlesHigh/FireBig/fireBig.packed.webp.dvpl` 由 RIFF `extr` 块给出 30 帧原始尺寸与矩形，15 FPS、2 s 生命周期、固定 X 轴朝向、LOD1–3 启用。
+- `fire_bunker`（3 处各 2 层）：单粒子固定位置图层，按作者关闭 `frameOverLifeEnabled` 使用首帧，独立透明度与混合模式（掩体常规烟雾属独立发射器）。
 
 **`extras.ambientParticles`（场景常驻粒子，`tools/export_map_ambient_sprites.py`）**：
 与固定火焰共用一个导出入口，但条目走"按速率生成、随回放时钟解析求值"的契约：
@@ -1441,8 +904,11 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   `spin3d`/`spinVariation3d` 取 z 分量、`randomSpinDirection` 逐粒子随机符号。
 - 风力：`wind`/`winds` = 最多 4 条 `{direction, power, scale=100, window, step=1/60}`。
   `ApplyWind` 每步 `v += dir × dt × power(1) × dt × 100`（dt 双重），固定 60Hz 下
-  位移 `dir×(100/60)×windAge²/2`；多条风叠加。只支持 `turbulenceLine=0`、
-  `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风（湍流/噪声风仍 fail-closed）。
+  位移 `dir×(100/60)×windAge²/2`；多条风叠加。基础风场只支持 `turbulenceLine=0`、
+  `forceWindFreq=0`、无 `forcePowerLine` 的 world-align 风；常量 `turbulenceLine` 与
+  `windTurbulenceFrequency` 已在开战/射击粒子中经 `frequencyWinds`（59×59 噪声表）接入，
+  曲线型湍流仍 fail-closed（见 [地图动作、事件和动态雾](#地图动作事件和动态雾) 与
+  [回放坦克射击和炮管后坐](#回放坦克射击和炮管后坐)）。
 - **与客户端的已知差异**（交付记录）：客户端用实时帧步与全局 RNG；运行时改为按粒子索引
   的稳定哈希 + 固定步长，暂停/回拖时可逐帧复算；`numberVariation` 的速率抖动按 1s 发射
   窗口的稳定哈希确定性折算（每窗口 `round(number + variation×hash(window))`，稳态池跨
@@ -1467,16 +933,7 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
 `additiveTint` 仅对 `Textured.material + AlphaBlendAdditive` 写出，值即 `flatColor`（HDR rgb 原样，
 蓝 `(0.4810,0.9521,1.8944)`、橙 `(1.3975,0.8325,0.2675)`、紫 `(0.9320,0.7622,1.8944)`）。
 运行时按材质克隆 UV0 纹理、`uv0 += offset + frac(speed×t)`（负值 `x-floor(x)`），
-加色层改为无光照 `SrcAlpha+One`、关深度写与投影。本批导出
-`release/attachments-11220-effects`（56 套 / 75 GLB / 9,012 个可预览配对 / 567 个保留诊断，
-1,050 件 / 214,488,726 字节，index `sha256:a53c7c86…`、inventory `sha256:fb5fa666…`）。
-`set_defender` 的 `Shadow` 材质引用 PC 包不存在的 `images/Shadow_BC`，导出器以
-`skip_missing_base` 丢弃该缺 albedo 批次（仅阴影平面），保留无人机本体，因此相比旧批新增 253 个配对；
-`set_ghost` 与 `set_rating_power_holo` 只有 `ParticleEffectComponent`（`particlesStripe`/`mesh`/
-`superEmitter` 等层），无静态几何，按 fail-closed 保留 542 条诊断。
-`Birthday_Ten_Trace_mtr` 的材质确有 `(0,0.15)` 滚动声明，但其批次位于两层
-`StateSwitcher activeState=0` 的非激活态，导出（按声明活动态）不含该几何——挂件状态选择
-的语义待后续单独核对，运行时对该 GLB 无滚动效果。
+加色层改为无光照 `SrcAlpha+One`、关深度写与投影。`set_defender` 的 `Shadow` 材质引用 PC 包不存在的 `images/Shadow_BC`，导出器以 `skip_missing_base` 丢弃该缺 albedo 批次（仅阴影平面），保留无人机本体；`set_ghost` 与 `set_rating_power_holo` 主体仅由粒子/状态层构成（详见下列子节），未支持层按 fail-closed 保留诊断。`Birthday_Ten_Trace_mtr` 的材质确有 `(0,0.15)` 滚动声明，但其批次位于两层 `StateSwitcher activeState=0` 的非激活态，默认导出不含该几何。
 
 「节日魔法」`set_dreams_ny24` 的 440 个已登记逐车配对现有三个 state GLB
 （Star/SnowFlake/Tree），由 `tools/export_attachment_motion.py` 解析 SC2 的
@@ -1489,144 +946,119 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
 
 #### 全量挂件效果资源
 
-`tools/export_tank_attachments.py` 在现有 GLB 和挂载点旁生成 `effects/index.json`。`items`
-按挂件键映射相应的客户端场景 URI，`scenes` 按实际 SC2 路径列出结构化场景、原始 SC2/SCG
-及其资源绑定。场景资料保留各画质和各形态、状态脚本、骨骼、材质、发射器、粒子触发和
-网格绑定。`clips` 把原片段映射到解包后的 DVAF 文件，验证长度与 CRC，记录时长和轨道数。
-`sprites` 提供解包图集、逻辑尺寸、原始裁边和每帧矩形，同时保留源描述文件。导出检查
-画质发射器引用、克隆发射器及网格 ID。Maxim 的一个 `enableFlow=false` 槽引用了客户端
-缺失的 `test/Noise/Noise_38`，索引保留该禁用引用，其余活动粒子纹理均有资源。
+`tools/export_tank_attachments.py` 在现有 GLB 和挂载点旁生成 `effects/index.json`：`items` 按挂件键映射客户端场景 URI，`scenes` 按实际 SC2 路径列出结构化场景、原始 SC2/SCG 及其资源绑定（保留各画质、形态、状态脚本、骨骼、材质、发射器、粒子触发和网格绑定）；`clips` 映射解包后的 DVAF 动画（验证长度与 CRC，记录时长和轨道数）；`sprites` 提供解包图集、逻辑尺寸、原始裁边和每帧矩形并保留源描述文件。导出检查画质发射器引用、克隆发射器及网格 ID（Maxim 一个 `enableFlow=false` 槽引用的缺失 `test/Noise/Noise_38` 保留为禁用引用）。
 
-11.22.0 批次 `release/attachments-11220-effects` 共 1,050 件 / 214,488,726 字节，其中
-`effects/` 975 件 / 137,543,185 字节。覆盖 56 套挂件、75 个场景、80 份动画、151 个
-粒子组件、125 个精灵资源、94 张图集与 734 个精灵帧。`index.json` SHA-256 为
-`6f51ba190d34bf2ec68d646964bd6e0b20bfbd776bb1fff7f7c90ea0672433bc`，`inventory.json`
-为 `595db06c4453553070fa34a6a91a38deb2d7bb17b096fec5e7b9127875851688`，`effects/index.json`
-为 `be8cd7c12638cdc983702bcb36bcdac94beb4e14effb2bf714f3ec68045cd9f3`。75 个 GLB（含 state
-变体）与 effects 资源已并入本地 `11.22.0` 测试数据集（当前 release
-`20261202-particle-fix`，content digest `sha256:21fa8b1e…`，`verify --full`
-PASS；holiday 批次为 `20261202-holiday-attachments` / `sha256:3a41c1be…`）；WotbTools
-通过 `attachments/index.json` 的 `variants` 读 state GLB，播放 GLB 动画与加色 halo。
-`set_ghost` 和 `set_rating_power_holo` 的发射粒子/固定精灵现已写入场景
-`extras.ambientParticles`/`ambientSprites`，mesh/superEmitter/条带层仍只有
-`effects/index.json` 资源。
-
-本地 `11.22.0-cosmetic-motion` 从场景活动节点输出 glTF 骨骼轨道和 `wotbTextureScroll` 材质动画。
-挂件在 scene extras 中输出 `ambientParticles` 与 `ambientSprites`。传奇涂装按挂载部件将同样的
-字段写入 DAVA 坐标系内的 GLB 节点，并沿用该节点的 `wotb.poseAnchor` 跟随炮塔或炮管。
-只有特效的场景可独立导出。同一挂件有多个部件时保留成功部件并记录 `partial`、`warnings`，
-因此「魂引者」可在 257 个配对播放车库主体和四层粒子。击杀事件驱动的灯、账号段位状态、
-粒子网格、条带和嵌套发射器仍依赖客户端行为，原素材继续由效果索引提供。
+11.22.0 全量覆盖 56 套挂件、75 个源场景、80 份动画、151 个粒子组件、125 个精灵资源、94 张图集与 734 个精灵帧。活动节点输出 glTF 骨骼轨道与 `wotbTextureScroll` 材质动画；挂件在 scene `extras` 写 `ambientParticles`/`ambientSprites`，传奇涂装则按挂载部件写入 DAVA 坐标节点并沿用 `wotb.poseAnchor` 跟随炮塔或炮管。纯特效场景可独立导出；多部件挂件保留成功部件并记录 `partial`/`warnings`；尚未支持的元素（部分嵌套发射器、特定条带/网格材质组合与脚本触发）保留在 `effects/index.json`。涂装图卡预览使用 `patterns.json` 的 `opaquePreviewFile` 关联原图与 RGB 预览，前端按有效 `aniMask` 声明选择（详见 [tank-camouflage-client-re.md](tank-camouflage-client-re.md#图卡预览)）。
 
 #### 挂件动画与车库粒子预览
 
-同一 SC2 可有多个同名实体。`attachmentSkins` 按实际导出的蒙皮实体记录关节 UID → GLB 节点，
-共享 DVAF 文件可以向各自的骨架写入独立通道。「夜之翼」的三个 `MaxScene` 各得 15 条轨道。
-
-挂件 SC2 如有唯一由自身触发的 `TankIsShownInNewScreen` 自定义粒子启动动作，装甲预览从该动作归属的
-实体子树播放粒子，并使用其作者延时。在 `TeslaGun.sc2` 中，该动作位于 `FX_Hangar.sc2`，
-延时 7.267 秒。共有两层光晕可按源图层参数播放。旧预览同时读取了战斗分支并把多种粒子
-模式改成面对镜头的精灵，输出 144 层。新预览保留显式禁用状态，车库分支中无法还原的混合、
-朝向和 Fresnel 参数由完整资源索引保留。
-[DAVA ActionComponent](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.h)
-
-本地 `11.22.0-preview-actions-v2` 的挂件为 1,052 件 / 241,952,774 字节，含 75 个 GLB 和 9,269 个可加载逐车配对。数据集共 17,631 件 / 15,146,664,905 字节，release `20261202-preview-actions-v2`，content digest `sha256:c9c5a799…`，manifest SHA-256 `d2cee2fd…`，已通过完整文件校验。
+同一 SC2 可有多个同名实体。`attachmentSkins` 按实际导出的蒙皮实体记录关节 UID → GLB 节点，共享 DVAF 文件可向各自骨架写入独立通道（「夜之翼」三个 `MaxScene` 各得 15 条轨道）。挂件 SC2 如有唯一由自身触发的 `TankIsShownInNewScreen` 自定义粒子启动动作，装甲预览从该动作归属的实体子树播放粒子并使用作者延时（如 `TeslaGun.sc2` 的 `FX_Hangar.sc2` 延时 7.267 秒），显式禁用状态与未还原参数保留在效果索引。[DAVA ActionComponent](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.h)
 
 #### 特斯拉炮状态预览与车体阴影
 
-`TeslaGun.sc2` 的 `ActionComponent` 将 `TankIsShownInNewScreen` 与车库特效相连，
-将 `TankAliveInBattle` 与战斗效果及 `TeslaGun_anim_Base.anim` 相连，三个击毁事件各自
-触发含 3.767 秒源动画的 `TeslaGun_anim_Shoot.anim`。普通击毁还单独启动炮口效果。
-`TankDeadInBattle` 停止已启动的粒子，源动作没有在该事件停止基础骨骼动画。
-资产索引的 `states` 指向独立预览，车库的启动延时为 7.267 秒，击毁动作为一次播放。
-同一状态可重播。此处使用命名动作组构建独立预览，完整事件时序由客户端运行。
+`TeslaGun.sc2` 的 `ActionComponent` 将 `TankIsShownInNewScreen` 连至车库特效（延时 7.267 s），`TankAliveInBattle` 连至战斗效果与 `TeslaGun_anim_Base.anim`，三个击毁事件触发 3.767 s `TeslaGun_anim_Shoot.anim`（普通击毁另重启循环炮口闪光；车库/开场/弹药架/撞毁为单次 `stopAfterNRepeats=1`），`TankDeadInBattle` 停止粒子但保留基础骨骼动画。资产索引 `states` 指向独立预览（车库 13 个固定精灵平面，战斗待机及三击毁各 159 个，其中 105 个随视角衰减，按源距离 LOD 出现）。
 
-可播放的固定粒子使用原始距离 LOD、朝向和颜色曲线。出生窗口结束后，已生成的粒子继续到寿命结束。
-客户端 `blending.slh` 标明模式 8 为 `BLENDING_FUSE_BLEND_ADD`，`particle-materials-fp.sl`
-负责原颜色乘覆盖率及 alpha 的平滑衰减。共享精灵渲染器实现该混合公式。11.22.0 的粒子运行代码在条带分支中才把 `randomOffsetOnStart`
-用于纵向纹理偏移。固定四边形有独立的 `randomFrameOnStart`，同一源层的多个投影平面共享起始帧。
-`fresnel-shlick.slh` 的偏置和指数来自源层，按摄像机方向与粒子平面法线得到透明度。
-尺寸曲线按源记录区分直线和三次 Bézier，后者用本段的两端斜率；车库电弧和随寿命缩小的光晕由此进入预览。
-客户端 `GenerateParticle`（`0xaf3ee9`）按 XYZ 保存出生角，`AppendSimpleParticles`
-（`0xf65150`、`0xf654d2`）在朝向基底内以 Y、X、Z 顺序组成旋转。Web 端沿用该基底与旋转，
-并用旋转后的法线计算 Fresnel。车库 `Lightning_1` 的两张精灵含 X 或 Y 分量，
-此前仅支持 Z 时这两张没有应用任何原始旋转。
-透明度沿用原标记的阶跃、线性或三次曲线。粒子动作的 `stopAfterNRepeats=1` 停止出生后允许存量粒子自然消失。
-车库和战斗开场的炮口闪光为单次动作，普通击毁敌车重启该粒子时为循环动作，弹药架击毁与撞毁仍沿用开场规则。
+可播放固定粒子遵循原始距离 LOD、朝向与颜色曲线；出生窗口结束后存量粒子运行至寿命结束。客户端 `blending.slh` 模式 8 为 `BLENDING_FUSE_BLEND_ADD`（`particle-materials-fp.sl` 乘覆盖率并平滑衰减 alpha）；`randomOffsetOnStart` 仅在条带分支作纵向偏移，固定四边形使用独立的 `randomFrameOnStart`（同源层多平面共享起始帧）；`fresnel-shlick.slh` 的偏置与指数按视角与旋转后法线计算透明度；尺寸曲线区分线性与三次 Bézier；透明度支持阶跃/线性/三次曲线。客户端 `GenerateParticle`（`0xaf3ee9`）按 XYZ 保存出生角，`AppendSimpleParticles`（`0xf65150`、`0xf654d2`）在朝向基底内按 Y→X→Z 组合旋转（修复 `Lightning_1` 的 X/Y 旋转）。
 
-战斗分支另有 20 个采用 SCG 网格的圆柱和球状放电层、5 个速率发射层及 32 个声明
-`softParticles` 的固定精灵层。固定精灵渲染目前缺少客户端深度差衰减，导致其与炮体相交时可能仍出现硬边。
-速率层包含 4 个读取 `vehicle_speed` 的层，网格及发射器数据仍保存在效果索引。
-
-车库主光位置与目标均基于车库锚点，再应用逆锚点变换。旧展台将车库空间的零点当作光照目标，
-导致 IS-4 的阴影相机对准约 167 米外。修正后使用原方向光为炮管、车体和接影面生成阴影。
-接影面放在可用履带几何底面以下 2 厘米。浏览器在离屏渲染中只切换炮管投影并只保留车体接影，
-检测到 IS-4 车体有 328 个像素受到炮管遮光。
-
-本地 `11.22.0-tesla-native-orientation` 包含 80 个挂件 GLB 和 9,269 个可加载逐车配对。`attachments/` 共 1,057 件 / 250,917,857 字节，测试包共 17,636 件 / 15,155,629,988 字节。release `20261202-tesla-native-orientation`，content digest `sha256:72c2ca1008d4919da16db2e0999285f5333001f86cd2ec2e631e0e1e1e8d82e2`，manifest SHA-256 `20e6c0323922b18d6f144742d0097a55c78c4645fe6bf1d74c497762ef8d617b`，通过完整文件校验。特斯拉炮车库含 13 个固定精灵平面，战斗待机及三种击毁敌车状态各含 159 个（105 个随视角衰减），自身被击毁后停止粒子。源距离 LOD 决定哪些平面出现。
+车库主光位置与目标均基于车库锚点再施加逆锚点变换（修复旧展台对准车库零点致 IS-4 阴影相机偏移约 167 米的问题），接影面置于履带底面以下 2 厘米；离屏断言实测 IS-4 车体有 328 像素受炮管遮光。
 
 #### 装甲查看器车库相机
 
-默认使用无车库的装甲相机。选择车库后，WotbTools 采用客户端 `Data/optionsGlobal.yaml` 的 `Hangar 3D`
-参数。滚轮与双指缩放线性改变水平视野角（0.1°/px，限制 30°–64°），转换为 Three.js 的垂直视野角。
-镜头默认俯角参数 20.1°，高度目标 1.17 米，轨道水平半径 12.09 米，垂直比例 0.73。
-回到无车库时恢复原相机的位置、目标及距离上限。装甲查看器保留用户的方位角和手动距离工具，
-也保留适合装甲几何的近裁面。
+默认使用无车库的装甲相机；切换车库后 WotbTools 采用客户端 `Data/optionsGlobal.yaml` 的 `Hangar 3D` 参数：滚轮/双指线性改变水平视野角（0.1°/px，限制 30°–64°）并换算为 Three.js 垂直 FOV；默认俯角 20.1°、目标高度 1.17 m、轨道水平半径 12.09 m、垂直比例 0.73。回到无车库恢复原相机，并保留方位角、手动距离与装甲近裁面。
 
 #### 挂件混合与涂装反射
 
-客户端 `blending.slh` 的粒子模式 1、2、3、5、7、8 对应普通透明、RGB 加色、alpha 加色、相乘、预乘透明、融合加色。挂件导出器按模式写入，WotbTools 的固定精灵和发射粒子共用混合状态。模式 4 和 6 未在该 shader 文件中定义混合因子，源声明保存在效果索引。真实导出中，「魂引者」额外接入 3 层 RGB 加色。浏览器像素断言验证黑色样本在纯加色和覆盖率为 1 的融合加色下保持原背景值 128，在普通 alpha 混合下变为 0。
+客户端 `blending.slh` 粒子模式 1/2/3/5/7/8 分别对应普通透明、RGB 加色、alpha 加色、相乘、预乘透明与融合加色（模式 4/6 未在该文件定义，保留于效果索引）；固定精灵与发射粒子共用混合状态。`Textured.material`、`PBR.material`、`BlinnPhongAllQualities.material` 的 `AlphaBlend` 预设导出为 glTF `BLEND`（恢复节日加特林/探照灯/`set_tesseract` 玻璃与 `set_defender_drone` 螺旋桨透明）；`Textured.material` 写 `KHR_materials_unlit`，带 `BLEND_BY_ANGLE` 的透明层沿用客户端角度衰减公式。
 
-`Textured.material`、`PBR.material` 和 `BlinnPhongAllQualities.material` 的 `AlphaBlend` 预设声明透明渲染。挂件导出的节日加特林玻璃、探照灯玻璃、`set_tesseract` 玻璃和 `set_defender_drone` 螺旋桨各有一个材质恢复为 glTF `BLEND`。`Textured.material` 使用 `KHR_materials_unlit`，有 `BLEND_BY_ANGLE` 的同类透明层沿用客户端角度衰减公式。
-
-「缤纷」的 `anim_ny2022_camo_BC` 保留红色与近中性灰白底色。其 `anim_ny2022_camo_RM` 依客户端 RG 通道声明取粗糙度和金属度，贴图含粗糙度为零的全金属纹素，会放大反射取样差异。WotbTools 投影材质依据 `pbr-lighting.slh` 极致档公式，将按投影粗糙度计算的反射方向限制在原几何法线的正半球，并依 `pbr-fp.sl` 的顺序完成切线法线混合。环境图由浏览器 PMREM 预滤。
-
-本地 `11.22.0-cosmetic-blend` 包含 80 个挂件 GLB、9,269 个可加载逐车配对、255 层固定精灵和 23 层发射粒子。`attachments/` 共 1,057 件 / 250,534,389 字节，测试包共 17,636 件 / 15,155,246,520 字节。`attachments/index.json` SHA-256 `336f37cb153148cb0ea1a113a4f5dd5a429117fed8a19a8a533029e2ca626281`，`attachments/inventory.json` SHA-256 `38dcc695c5e6dd37795063272b8e59c07a9a8e156b1338cbc128621bfa8411ae`。release `20261202-cosmetic-blend`，content digest `sha256:dd20b469a8bb5ac39f284daa653ab0838e0c170d8efe458b224e64bb99ffa08a`，manifest SHA-256 `a7c438c2a4486987a39f20e5be34834566fbb5c242b55d2180c5f3976f3e8adc`，完整文件校验通过。
+「缤纷」`anim_ny2022_camo_RM` 依 RG 通道取粗糙度与金属度（含粗糙度 0 的全金属纹素）。WotbTools 投影材质依 `pbr-lighting.slh` 极致档公式将反射方向限制在原几何法线正半球，并按 `pbr-fp.sl` 顺序混合切线法线（PMREM 预滤环境图）。
 
 #### 挂件蒙皮矩阵
 
-DAVA 的 `SkeletonSystem` 逐级组合本地关节变换，再乘 SC2 原生 `joint.invBindPose`。
-SC2 的 `Matrix4` 序列在导入列向量约定时转置，矩阵转四元数保留所选主分量的比例。
-设顶点的导出烘焙变换为 `M`，GLB 的关节保留 `M` 父节点，逆绑定写成
-`joint.invBindPose × inverse(M)`，使烘焙顶点的蒙皮结果与客户端一致。
-「魂引者」的车库主体和提灯分别有 96 根骨骼，共两套蒙皮。绑定姿态及 DVAF 首帧
-逐矩阵比较的最大误差分别为 `6.98e-8` 和 `1.92e-7`。
-[DAVA SkeletonSystem](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/SkeletonSystem.cpp#L140-L165)
+DAVA `SkeletonSystem` 逐级组合本地关节变换再乘 SC2 原生 `joint.invBindPose`；SC2 `Matrix4` 按列向量约定转置。设导出烘焙变换为 `M`，GLB 关节保留 `M` 父节点，逆绑定写为 `joint.invBindPose × inverse(M)`。「魂引者」车库主体与提灯各 96 根骨骼，绑定姿态与 DVAF 首帧逐矩阵最大误差 `6.98e-8` / `1.92e-7`。[DAVA SkeletonSystem](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/SkeletonSystem.cpp#L140-L165)
 
-本地 `11.22.0-native-bind` 重导 1,052 件 / 242,176,396 字节挂件，含 75 个 GLB 和 9,269 个可加载逐车配对。「魂引者」主体和提灯的绑定姿态与 DVAF 首帧均按原始逆绑定验证；SCG 权重存在 0.961–1.0000001 的量化偏差（另有少量 0.5 接缝顶点），导出统一按正权重和归一，主体 3 个批次与提灯 1 个批次全部写入 JOINTS_0/WEIGHTS_0，不再回退为静止网格。测试数据集为 17,631 件 / 15,146,888,527 字节，release `20261202-native-bind-particles-fix`，content digest `sha256:65318e98…`，manifest SHA-256 `af39e6fc…`，通过完整文件校验。新「魂引者」GLB 的 SHA-256 为
-`81a7626dd172…`。
+SCG 顶点权重存在 0.961–1.0000001 的量化偏差（另有少量 0.5 接缝顶点），导出统一按正权重和归一后写入 `JOINTS_0`/`WEIGHTS_0`（主体 3 批次 + 提灯 1 批次全量蒙皮，不再回退为静止网格）。
 
-**涂装相位 `glb/<tank_id>/phase.json`（`tools/export_tank_camo_phase.py`）**：
-`{schema:1, batches:{<部件节点名>:[a,b,c,d]}}`——把导出批次顶点 Y 还原到客户端波函数读取的
-变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True`
-重导并与候选包内 `model.glb` **逐字节比对**，一致才写；742 辆中 740 辆通过，19217 与 20497
-不一致（无文件，动画涂装按部分支持提示）。批次节点在 GLB 内全叫 `0000`，故按父部件节点名
-索引（同部件批次共享同一烘焙矩阵，部件名逐车唯一）。线上自 `11.22.0-20261204-appearance2`
-（740 份）与 `11.21.0_1-20261204-appearance3`（739 份，按 11.21.0_1 客户端数据根逐辆字节校验的版本行；19537 保留
-11.22.0 验证过的行）起随数据集发布。11.22.0 侧 19217 / 20497 保持无文件（其测试集模型经当前导出器重导、与线上模型不同字节，相位行不适用），前端按 fail-closed 禁用对应脉冲；其余 740 辆全覆盖。11.21.0_1 侧全覆盖。appearance1 曾缺失全部 phase.json 导致线上动态涂装静止，appearance2/appearance3 修复。
+#### 挂件软粒子
 
-**候选包（本地）**：
-- 装甲查看器 `release/viewer10-native-motion/datasets/11.22.0`，release
-  `11.22.0-20261130-viewer10-camo-all`，14,304 件 / 14,768,365,840 字节，内容摘要
-  `sha256:be2e36fbc6785dbe8308ad08f9394a95ceac8ea280a150901f8ef821b9568f34`，
-  manifest `sha256:c0df2db9…`；相对旧 viewer10（14,168 件 / `sha256:4d838177…`）仅
-  `camouflage/**` 变更（441/441 预设模型 + 裁边图卡，5,634 件 / 9,763,492,560 字节），
-  挂件、车库与 740 份 `phase.json` 逐文件哈希不变；`asset_release.py verify --full` PASS。
-  旧涂装目录 `release/camouflage-viewer10-11220-old` 保留回滚。
-- 挂件/相位完整候选 `release/viewer10-native-motion/datasets/11.22.0-full`，release
-  `11.22.0-20261201-viewer10-full`，14,307 件 / 14,770.0 MB，内容摘要
-  `sha256:84d89b571b90431e9cd0af9a7ff61086b7c8cc3b561f34d20f37d793ef1271c4`，
-  manifest `sha256:21e07ceb…`；相对 `11.22.0` 变化 `attachments/**`（73 GLB / 9,012 配对 /
-  567 诊断）、`glb/19217` 与 `glb/20497` 的重导模型及恒等 `phase.json`（742/742 覆盖），
-  `asset_release.py verify --full` PASS，未发布。原 `11.22.0` 保持已 stamp 内容不变。
-- Normandy `release/11.22.0-normandy-particles-local`，release
-  `11.22.0-20261130-normandy-particles-local`，7,843 件 / 4,545.9 MB，内容摘要
-  `sha256:c0704e8c2b3da5b258b0769c4c93cccd27428181f02563ad41b152d372c65468`；
-  `map/neptune/scenery.glb` 与 `map/neptune_02/scenery.glb` 换为新导出
-  （52,794,108 B，`sha256:ac3f622824edc0693f26e077f9c922d48279cc8b8f4f04a2fcc59d250bdeef2c`，
-  10 个 `ambientSprites` + 28 个 `ambientParticles`，nodes/meshes/materials 与基线完全
-  一致），其余全部硬链接；verify --full PASS。上一候选 `...-normandy-smoke-local` 保留回滚。
-  **尚未发布**（待用户视觉验收）。
+11.22.0 的 `softParticles` 源开关为真时，导出器随 `ambientSprites` 与 `ambientParticles` 写入 `softDepthSlope`（取 `depthDifferenceSlope`，缺省 `particle-materials-fp.sl` 声明的 `2.0`）。查看器采集当前相机场景深度，按 `1 − exp(−slope × separation²)` 衰减靠近遮挡表面的粒子强度（RGB 加色模式衰减 RGBA，其余衰减 alpha）；缺该字段旧包沿用原路径。覆盖特斯拉炮（战斗待机及三击毁各 34 平面）、Blitz MP Corps、石像鬼、魂引者、聚宝盆和猎人之月共 183 个运行时条目。
+
+#### 挂件粒子合成
+
+特斯拉炮 `Glow`/`Spark` 原生图集含 alpha=1 黑色边缘；`blending.slh` 声明 `src=src_alpha dst=one`。装甲查看器改用主题底色清空不透明画布（消除透明画布下粒子 alpha 盖住 CSS 底色造成的黑框；像素断言边缘恢复底色 `[25,19,4]`）。模式 8 的 `fuseBlendAddEdges` 导出为 `fuseBlendEdges`（缺省 `particle-materials-fp.sl` `[0.45, 0.55]`，特斯拉炮车库 10 平面及战斗/击毁各 18 平面使用 `[0, 1]`），运行时按该区间减小输出 alpha 并将原覆盖率乘入 RGB。
+
+#### 挂件粒子骨骼挂点
+
+Steam 11.22.0 `pe.attachementToJoint` 按 UID 查找直接父实体骨骼。客户端 `0xafc051–0xafc13a` 依次组合父节点、当前骨骼姿态和发射器局部矩阵，`0xafc16c–0xafc188` 在 `pe.inheritScale` 为假时将粒子缩放重置为 `[1,1,1]`。导出器将图层写入对应 glTF 骨骼节点 `extras` 并保留局部挂点位置（修正特斯拉炮 `Tesla_anim` 下 6 个发射器绑定 `node-TeslaGun_Anim2` 的 24 个平面，中心距挂点原点由 28.34–28.80 m 回归静止绑定姿态 0.54–0.68 m）。
+
+#### 特斯拉炮网格粒子
+
+Steam 11.22.0 `TeslaGun.sc2` 在 `TankAliveInBattle` 分支使用 `Glow_sphere_battle`、`Glow_cylinder_battle` 及 8 个 `Glow_3_battle` 发射器（SCG 264/267/318/319，共 20 个网格层），写入 `ambientMeshParticles`。网格变换按 `MeshParticlesGroupIterator::GetCurrentTransform` 使用 Y 朝向的 `(Z, X, Y)` 基底并在粒子旋转前应用作者枢轴；充能按三次曲线增亮，随后按源事件切换持续发光。`mesh-particle-materials` 用原贴图 UV、背面剔除与深度测试，模式 8 用 `One / OneMinusSrcAlpha`。WotbTools 无车库默认播放战斗待机、有车库默认车库分支，手动状态优先。另有 4 个读 `vehicle_speed` 的闪光层与短时 `Lightning` 层保留于效果索引。
+
+#### 特斯拉炮固定精灵方向
+
+Steam 11.22.0 `AppendSimpleParticles` 从 `0xf654d2` 调用基底计算：固定方向 X/Y/Z 分别以 `(Y,Z)`、`(X,Z)`、`(Y,X)` 作前两列、第三列取叉乘（网格粒子使用另一顺序）。固定精灵在裁切后 UV 位置计算 `((0.5−u+px/2)×width, (0.5−v−py/2)×height)` 再应用作者旋转与实体方向（如 −90° Z 旋、`0.55×0.80`、枢轴 `(0,0.75)` 的 Z 朝向首末角点 `(0.275,−0.1,0)` / `(−0.275,0.7,0)`）。
+
+固定精灵及网格粒子写入 `sortOrigin`（与图层同父节点坐标空间记录发射器实体原点），按 DAVA 透明批次到发射器原点的毫米精度距离由远及近排序并保留画家优先级，解决枢轴偏移后模式 8 青色圆柱反遮电弧的问题。[DAVA RenderBatchArray](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Render/Highlevel/RenderBatchArray.cpp)
+
+#### 其余挂件粒子覆盖
+
+11.22.0 源档案含 56 套挂件、75 个部件场景与 151 个粒子组件，以下 6 套挂件接入专项图层/状态：
+
+| 挂件 | 接入的图层或状态 |
+| --- | --- |
+| 激光炮 | 四个原生定向精灵（两面激光 + 两层光晕），保留 >8 键阶跃透明度、同刻跳变及独立尺寸曲线 |
+| Blitz mau5 | 五个静止网格层（闪电底光、眼睛动画与闪光、口部动画），眼睛动画与遮罩 7 帧同索引采样 |
+| 雪人 Tanky | 帽子原生网格及循环亮度曲线 |
+| 魂引者 | 独立提灯按 `TankAliveInBattle` 切换动作进入已声明状态，新增 3 个速率层 |
+| 评级指示器 | 按 `VehicleHasNoLeague` 进入无联赛状态，加载模型与 33 键透明度投影；关闭遮罩/噪声时附属 UV 标记不生效 |
+| 聚宝盆 | 三组共 6 层短时火星，保留出生窗口与长阶跃透明度（源 Drag/Wind/Gravity 组合待逐帧复现） |
+
+未接入的嵌套发射器（石像鬼/MG 08/聚宝盆）、流图网格/天气（猎人之月）、移动闪电/滚动点阵与其它联赛事件保留在原始效果索引。
+
+#### 挂件事件与运动网格
+
+11.22.0（Steam `11.22.0.1379_7407169`）挂件导出器从 SC2 `ActionComponent` 识别进场、用户事件、状态切换及粒子启停；目标 `->` 逐级解析，短名称要求唯一匹配；有限动作带 `repeatCount`，速率层带实际出生区间。挂件发射向量基底在渲染端与实体基底组合，环形/球形冲击波用源径向或水平速度模式（地图沿用已组合基底）。
+
+短时运动网格读取原始 SCG、点发射器方向与圆锥、逐粒子寿命/旋转、尺寸曲线及世界无限范围重力与阻力，按固定 60 Hz 离线积分、运行时按预览时钟插值，旋转顺序与缩放位置遵循 11.22.0 网格粒子矩阵（雪炮命中 1 雪球、MG 08 开火 6 弹壳、聚宝盆 10 金币）。
+
+#### 表情符号灯与魂引者
+
+表情符号灯 `EmoProjector.sc2` 两块投影绑在 `node-anim_rotator` 上，图集帧率字段为 1、序列帧由 `animSpeedOverLife` 乘数推进（积分保留同刻双键与近 16 倍速率跳变）；车库在 0/4/8/12 s 依次触发、每 20 s 循环，战斗待机仅投影、命中等事件播放 ~1.33 s 骨骼动作。
+
+魂引者 `set_ghost.sc2` 仅车库播放 26.8 s 入场动作后关闭；战斗使用独立 `set_ghost_lamp.sc2`，击毁播放单次 4.02 s 灯架动作并于第 1 s 启动闪光/光晕。`pe.startFromTime` 为预模拟时间（灯烟 5 s、常驻光晕 0.5 s）；车库灯芯绑灯骨骼按网格粒子双相位采样扭曲底图；车库主体重名 `PermanentGlow2` 与无目标 `PermanentGlow3` 保留为覆盖缺口。
+
+#### 挂件运行时扩展
+
+- **火焰鱼叉**（`Flametharpoon.sc2`）：2 层火焰（方向位掩码绘 3 个固定方向平面）+ 1 层烟，60 Hz 积分（简化外力/世界阻力与重力/横纵尺寸/旋转/视角透明度）；未显式给发射角的圆/球发射器按完整圆周/方位角采样。
+- **评级指示器 / Blitz mau5**：无联赛分支含 2 层主投影与 4 层同帧 16 帧颜色/遮罩/噪声/法线顶点位移图集。Steam 11.22.0 标量求值器 `0x8c92bf` 对编码 3 的中心与随机区间宽度分别线性插值，再在中心两侧各半区间采样（宽均为 0 时固定为中心）；单粒子层跳过连续发射率随机变化。联赛分支需段位上下文，不入无联赛菜单。
+- **超立方体 / 雪人 Tanky / 魂引者黑环 / 聚宝盆**：超立方体击毁 0 s 切击毁方块、4 s 恢复待机（同动画文件驱动多骨架按触发时间拆轨共享解码源）；Tanky 击毁 1.38 s 发射雪花、2.5 s 恢复，受击 1.7 s 发光、3.4 s 恢复；魂引者独立提灯黑环保留 3 网格层（每层 2 发射粒子，带滚动遮罩/流图/软深度）；聚宝盆三叶草 18 精灵随有限父轨迹。
+- **11.22 75 场景全覆盖现状**：19 套挂件 101 个可选状态中 28 个仍标部分覆盖（3 场景未支持子发射器、3 场景未支持网格、1 网格材质组合、1 场景雾条带，零导出错误）。
+
+#### 魂引者条带
+
+Steam 11.22.0 `0xb0ebc0` 读父发射器变换，`0xb10320` 按 `stripeVertexSpawnStep` 插入条带节点，`0xb10c50` 更新头部变换、旧节点按寿命与速度留尾迹，双端淡出读 `stripeFadeDistanceFromFront`/`stripeFadeDistanceFromBack`；查看器保留贴图、UV 滚动、透视映射、宽/色曲线、LOD 及 `depthDifferenceSlope=4` 场景深度衰减。`0xf67458–0xf67547` 将低 U 置相机基向量正侧，横向滚动直接加图集端点、非零纵向偏移再叠 V 滚动；顶点色按 `0xa1abf0` 截断到 8 位后插值。
+
+常驻灵魂由球面父粒子驱动，风力用客户端 59×59 双倍频 Perlin 表（含湍流、阻力与随机目标点引力），60 Hz 可重现积分。击毁 `LampSouls` 在源提灯骨架找不到 `node-Lamp1:joint1_M`，原生 `0xafc0c6–0xafc162` 跳过骨骼覆盖改用发射器实体变换；导出器区分源 UID 缺失（允许回退）与已存在骨骼导出失败（继续报缺口）。战斗与车库条带均为局部深度软化，无整屏虚化。
+
+#### 百变魔术箱
+
+11.22.0 `EmoBox.sc2` 含 6 段 DVAF 动画（1 段盒盖 + 5 段由 `ActionComponent` 选择：开战手掌、命中拳套、未击穿/跳弹鸭子、受击旗子、击毁/弹药架/撞毁皇冠；车库 0.05/3/6 s 依次弹出手掌/鸭子/皇冠，每段 ~2.517 s）。导出器用各 `MotionComponent` 首帧初始化关节，运行时停止动作（`repeats: 0`）退回收起姿势，道具网格仅在对应动作期间绘制，沿用原 `joint.invBindPose`。源 `EmoBox_Spring_mtr` 启用 `AMBIENT_ATTENUATION_BOX`，导出保留材质参数及蒙皮前模型局部顶点 `_WOTB_AMBIENT_LOCAL`，WotbTools 按 `pbr-fp.sl` / `pbr-lighting.slh` 盒体公式衰减间接漫反射与镜面反射。
+
+#### 涂装相位（phase.json）
+
+`glb/<tank_id>/phase.json`（`tools/export_tank_camo_phase.py`）：`{schema:1, batches:{<部件节点名>:[a,b,c,d]}}`——把导出批次顶点 Y 还原到客户端波函数读取的变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True` 重导并与包内 `model.glb` **逐字节比对**，一致才写；批次节点在 GLB 内均名 `0000`，故按父部件节点名索引（同部件共享烘焙矩阵、逐车唯一）。线上 `11.22.0` 覆盖 740/742（`19217`/`20497` 保持无文件，前端 fail-closed 禁用脉冲），`11.21.0_1` 全覆盖 739/739（其中 19537 复用 11.22.0 验证过的同字节模型行）。
+
+#### 涂装原生动画流与定时可见性
+
+`tools/export_attachment_flow.py`、`tools/export_attachment_particles.py` 与 `tools/attachment_preview_actions.py` 补齐涂装/挂件状态预览的客户端原生流图与状态切换语义：Steam 11.22.0.1379 动作跳表（`0xb7b604`）将类型 8 与 9 同派发至 `0xb7bcbe`→`0xdc8cb0`（`StateSwitcherComponent`）；原生动画流（`0xb0e309`）按 albedo 帧计数推进独立 flowmap/遮罩矩形表并烘焙为 `ambientMeshParticles[].nativeAtlas`（9 通道逐帧键、`step=1/60`、`flowOffset`）；定时 `StateSwitcher` 切换输出 `wotbAttachmentVisibility` 轨道，固定精灵支持循环窗口、多轴拆分、长曲线与 flow/noise/mask，诊断 `model.json` 的 `sourceEntity` 改记序号以消除跨进程字节漂移。完整导出与发布统计见 [tank-camouflage-client-re.md#涂装预设的状态动画](tank-camouflage-client-re.md#涂装预设的状态动画) 与 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)。
+
+#### 回放坦克射击和炮管后坐
+
+- `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `gunRecoil.<gun_NN>` 提供 `enabled`、`distance`（米）、`durationBackward` 与 `durationForward`（秒）。客户端 `GunRecoilSystem::OnShoot` 清零计时器（Steam 11.22.0 `wotblitz.exe` RVA `0x421cee`），`0x422d3f–0x422de9` 对相同炮管的两阶段相位取正弦。每发按照回放 `t_fire` 和场上实体号重启。原样保存作者显式写入的零距离。
+- 逐车 XML 和共享炮定义按内联优先解析 `<effects>`。`XML/gun_effects.yaml` 的 `effect` 指向客户端 SC2。查表使用车辆 ID 与炮塔、炮模块的局部 ID，`_mb` 独立方案保留，`customDefaultEffect` 保留资源链接。模型里 `HP_gunFire_NN` 的渲染包围盒中心用于同名 `gun_NN` 的炮口定位，和原生 `0x3444d8–0x3445a0` 查找、变换及中心计算相同。
+- `tools/export_replay_gun_effects.py` 写 `data/replay_gun_effects/`，`scripts/export_asset_pack.py` 登记到 `gun-effects/`。`index.json` schema 1 的 `vehicles` 表存 `guns[炮塔局部ID:炮局部ID]`、`recoil[gun_NN]` 三元组和 `muzzles[gun_NN]` 坐标。`effects` 表按客户端标签引用独立 GLB。GLB 场景 extras 中的 `ambientParticles` 复用场景粒子契约，`gunEffectEnd` 控制有效期，`gunEffectComplete` 决定通用炮口效果是否回退。透明烟层复用场景粒子软深度。短特效以 DAVA 高性能档的时间倍率 1，有限粒子按已有 60 Hz 回放策略重建。
+- 后坐的运行时范围只取精确 `gun_NN`（火炮本体）；`gun_NN_mask` 是炮盾，只跟炮塔和俯仰，不随制退/复进平移；`gun_NN_nc`、`gun_NN_obves`、`gun_NN_mask_cap*` 等节点是两者的子级，按场景层级自然跟随。`ParticleRenderObject.cpp` 的 `isLong` 分支用`速度 × 相机方向`重建四边形基底，面向位掩码不参与选择，因此作者写 `particleOrientation: 0` 的长粒子仍是一张拉伸四边形（Oth50_STT 的 `MuzzleFlash`/`Glow`）。带拖曳的拉伸火星同时导出 `constantForces`（drag）和 `stretchVelocity`，着色器按积分后的速度决定拉伸方向。风力的常量 `turbulenceLine` 与 `windTurbulenceFrequency` 进入 `frequencyWinds`，运行时用同一 59×59 噪声表的三轴值做位移或速度方向扰动；曲线型湍流仍未支持。
+- **线上发布与收录口径**：索引收录 738 辆的 1,557 个炮塔／炮配置与 1,667 个炮口，709 辆的 1,345 条后坐记录，以及 19 个 GLB 的 105 条粒子层（`gun-effects/` 20 件共 49,438,509 字节）。此前先后以 `11.22.0-20261205-shot-effects1`（`standard2` + 20 件 `gun-effects/`）与 `11.22.0-20261206-map-shot-effects1`（叠加 24 个 `map/*/scenery.glb` 708,799,260 字节，18,500 件 / 15,705,414,943 字节，digest `sha256:0415cc40…`）发布，并已于 2026-12-07 随三个 `11.22.0{,_1,_2}-20261207-native-flow1` release 覆盖全部 11.22 通道（full verify 与公网回读 PASS，详表见 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)）。完整本地候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r3`（16,992 件）中的旧基座索引与模型差异未覆盖线上；相关路径、残余缺口和验收用例见 [差异报告](replay-effects-diff-11.22.0.md)。
 
 ### 5.7 客户端小地图（`map/<key>/mini.webp`）——**已退出地面链路**（2026-10-16 裁定：以 ±300 为准）
 
@@ -1661,8 +1093,7 @@ malinovka/mountain 聚在 0.962–0.968 ≈ 覆盖 620 m；medvedkovo 0.926）�
 `data/tank_cache.json` / `tank/*.json` / `game_data/*.json` / `research/**` / `map/**`），
 不读客户端 `Data/` 源树。
 
-**主线链是显式的**：`data/version_lineage.json` 写死每个 dataset 的前驱；工具**不猜**
-上一个版本（缺前驱或链断裂 fail-closed）。当前链：`11.21.0 → 11.21.0_1 → 11.22.0`。
+**主线链是显式的**：`data/version_lineage.json` 写死每个 dataset 的前驱；工具**不猜**上一个版本（缺前驱或链断裂 fail-closed）。当前链：`11.21.0 → 11.21.0_1 → 11.22.0 → 11.22.0_1 → 11.22.0_2`。
 
 ```bash
 python tools/version_diff.py \
@@ -1721,133 +1152,41 @@ added/removed）与 `grass`（grass.bin 每实例 12 字节），UI 据此展示
   科技树节点/边单独计数。
 - `unresolved`：未能配对的引用；非空时 `--strict` 失败，不允许静默丢弃。
 
-**已发布结果（2026-11-28）**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化
-**当前实测（本机，2026-11-27）**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化
-（Rinoceronte 仅模型）；`11.21.0_1→11.22.0` +3 / -0 / ~19 辆（装甲 5、配置 10）、仅模型 7、
-地图 36、schema `mechanics:187` + `stats.clip:249`、unresolved 0；物品 consumables 4 /
-provisions 9，科技树边 0。回归 `tools/test_version_diff.py`（15 例）。
+**现行比较契约（比较器 0.2.1）**：
 
-**炮管和配置覆盖修复（2026-11-28）**。`export_research_loadout.py` 将客户端逐炮 `<maxHealth>`
-导为 `research/modules` 的 `turrets[].guns[].stats.maxHealth`，沿用 `DefResolver` 的内联覆盖共享、
-同层重复标签取最后一个。比较器沿用逐炮塔的模块配对，两边均有数值时将差异输出到坦克 `changes[]`，
-路径为 `research.gun:<炮塔>/<炮名>:<等级>.stats.maxHealth`，类别为 `survivability`，供 WotbTools
-参数区和详情显示。比较器 0.2.0 也为只有单侧导出的炮管耐久生成 `changes[]`，缺值侧为 `null`，页面显示“未导出”。
-`summary.gunHealth[]` 携带 `id/name/tier/nation/type/turret/gun/old/new/detail`，按等级降序、车名、
-炮名排序。详情路径为 `tanks/<id>.json`。旧摘要中只有 `schema.added/removed["stats.maxHealth"]`
-时，计数无法定位具体坦克。
-仅配对配置的数值变化也会生成坦克条目，重复配置键仍归未解析；概要装甲按 `TankResolver::ArmorData`
-的扁平字段（如 `hull_sides`）读取，沿用 `armor.hull.sides` 等输出路径。回归 18 例。
+- **炮管耐久与配置覆盖**：`export_research_loadout.py` 将逐炮 `<maxHealth>` 导为 `turrets[].guns[].stats.maxHealth`（内联覆盖共享、同层取末项）。比较器输出 `research.gun:<炮塔>/<炮名>:<等级>.stats.maxHealth`（类别 `survivability`；单侧导出时缺值侧为 `null`），并在 `summary.gunHealth[]` 提供 `id/name/tier/nation/type/turret/gun/old/new/detail`；仅配对配置数值变化亦生成坦克条目；概要装甲按 `TankResolver::ArmorData` 扁平字段映射为 `armor.hull.sides` 等路径；客户端标签 `no_voiceover` 属语音元数据，在研发差异中统一排除（物品适用条件仍读原标签）。
+- **模块同源去重（0.2.1）**：两侧解析到同一模块时变更行携带 `moduleKey.{turretLocal, gunLocal}`，前端按 binary32 精度对已知同源字段去重；俯仰角按炮塔/火炮局部 ID 与同一边界去重，车体重量对应 `configs[].weight`，发动机功率/起火率按显示名解析。
+- **逐车装配与物品详情**：结合 `research/modules` 与物品目录计算每车可装配集合（`common`、`isAbility`、`vehicleFilter` 块内 AND / 块间 OR / 排除优先、`clip` 标志、装备预设），按 stem 匹配输出 `loadout.<consumables|provisions|devices>.<stem>`（含 `icon`）及 `loadout.{consumableSlots,provisionSlots}`（类别 `loadout`）。`summary.json.itemChanges` 展开消耗品/补给字段与单子句集合差 `vehicles.{added,removed}`。
+- **外观域契约（涂装 / 挂件 / 车库 / 语音）**：
+  - 挂载键 = **`模块/槽位`**（如 `turret_01/SlotType1`、`turret_02/SlotType1`；同模块同槽位重复仍 fail-closed，修复同名槽位挂多模块时的误报）；挂件 placement 的 `partial`/`error` 进入快照。
+  - 涂装 `tiles`：按导出器同一语义递归收集 `texture|colorMap|normalMap|rmMap`（含 `Gun/Turret/Mask` 后缀），经 `patterns.json` 逻辑键 → 文件 → manifest sha256（缺失绑定 fail-closed）。
+  - 车库语义字段白名单：`identity`、`default`（对比 `index.default`）、`layout`、`lighting`、`missingTextures`、`environment`、`scene`；派生缩略图 `preview` 不参与差异判断，仅转为 `item.icon` 展示。
+  - `appearanceResources`：涂装 `patterns`/`masks` 资源表（逻辑键 → 内容哈希）的 added/removed/changed 写入 `items.json` 与 `summary.json`。
+  - `APPEARANCE_VALUE_FIELDS` 白名单：小字段写 old/new；挂载矩阵、effects 场景图等大结构只报字段变化。
+  - 单侧缺基线：`appearanceAvailability[label] = {from, to}` 为 false 时该类不计增删，`diff_appearance` 返回 4 元组。
+  - 逐车外观归属：`summary.itemChanges` 附展示元数据（不入差）与字符串数组 `affectedVehicles[]`（按 `vehicles.{added,removed}` 标方向；`vehicleScoped` 标识缺共同受影响车辆行）；外观按物品分组展示、不为单车创建外观卡，并保留 `appearanceTanks`。
+  - 挂件 `effects`（0.2.1）：仅比较两版共同归档的客户端原始 SC2/SCG/动画/粒子精灵清单哈希，排除共享材质依赖、展示 GLB、解析场景 JSON、预览状态与单侧覆盖；缺双侧来源不判定差异。
+  - 多场景涂装/挂件状态：runtime `presets[tankId].preview.states[state].scene`（及挂件同契约、随机外观 `variantScenes`）比较发布清单 SHA-256 与场景索引（字段 `previewStates`），兼容历史 `states[state].file`（契约见 [tank-camouflage-client-re.md](tank-camouflage-client-re.md#涂装预设的状态动画)）。
+- **其他 GLB 共享**：地图/车库导出器在同一 GLB 内按语义角色与确切字节复用缓冲视图；车辆导出器 `--embed-track-damage` 将断带作为附加场景复用资源并写 `wotbTrackDamageScene`（`null` 表示客户端无断带，缺键旧包兼容 `track_damage.glb`）；相位验算按 GLB 声明匹配导出方式。回归单测 `tools/test_version_diff.py`。
 
-BlitzInfo 的 `11.22.0_1` 页面默认比较上一槽位 `11.22`，本次读取显示 0 辆数值变化及 1 个传奇涂装。
-实际同口径对照是 BlitzInfo 的 `11.22` 页面（底稿 `11.21.0_1`），其 12 辆参数变化里，旧结果漏掉
-Lycan（`_120mm_Kaliburn`，700→999999）和 Morbid（`_100mm_Gun_Oth96_Morbid`，100000→999999）。
-数值变更已从两版客户端 `other/components/guns.xml.dvpl` 的 `<shared>` 核实。Equalizer 的模式系数
-仍缺少已验证的双版本数据源，现有资产包的常规坦克装甲字段不包含该系数。
-[BlitzInfo 11.22](https://blitzinfo.app/en/wg/11.22/changes) · [BlitzInfo 11.22.0_1](https://blitzinfo.app/en/wg/11.22.0_1/changes)
-
-本地候选的同一版本对严格重算为新增 3 / 变化 21（装甲模型 5、配置 10）/ 未解析 0。
-按客户端车辆 stem 对齐，BlitzInfo 的 3 辆新增、12 辆参数变化和 5 辆装甲变化均可定位到候选条目。
-Equalizer 的两条系数分别为 Lorraine 120 Alby `1.18 → 1.15` 和 Matilda `3.64 → 3.10`。
-两份候选用独立 release id，生产版本对与其来源包继续按既有 release id 对应。
-
-**逐车装配（2026-11-28，比较器 0.1.2）**。用同一车辆 ID 在两版 `research/modules` 中的国别、
-stem、等级、标签和槽位配合各自的物品目录计算可装配集合。消耗品／补给按客户端 `common` 模式、
-`isAbility` 和 `vehicleFilter` 筛选，匹配块内条件用 AND，多个块用 OR，排除优先；`clip` 取车辆的
-弹鼓／连发配置标志。装备取车辆 `optDevicePreset` 或默认预设的左右选项。仅两边都能识别的目录、
-车辆，以及可判定的物品参与比较。以 stem 匹配，物品重命名、全局数值变化和目录顺序不产生逐车增减。
-`changes[]` 与摘要 `chips[]` 使用 `loadout.<consumables|provisions|devices>.<stem>`，物品所在一侧携带
-`stem` 和可用的 `name_*`，另一侧是 `null`。消耗品和补给槽位用 `loadout.consumableSlots`、
-`loadout.provisionSlots` 的前后数值。类别 `loadout` 足以让车辆进入参数区。11.22 实测新增一条既有车辆
-装配变化，Lorraine 120 Alby 的 `newAutoloader`（炮弹装填加速）。全局物品比较仍从 `items.json` 读取。
-
-**物品字段详情（2026-11-28，比较器 0.1.3）**。`summary.json.itemChanges` 给消耗品与补给保留
-物品身份、图标 stem、变更状态、字段路径与前后值。适用或排除规则各只有一个子句且其他谓词一致时，
-以车辆 ID 列表的集合差输出 `vehicles.added/removed`，并用对应版本的国别与客户端 stem 解析车名。
-规则结构或其他谓词变化时保留整项前后值。逐车 `loadout.*` 也携带物品目录的 `icon`，WotbTools
-复用其 `common/research/icons/items/` 图标。`items.json` 保持原字段路径契约。
-
-客户端车辆标签 `no_voiceover` 属语音元数据，在研发差异中统一排除，物品适用条件仍读原标签。
-11.22 的 IS-2 Pravda SP、Firefly Saunders SP、Hetzer Kamesan SP、Tiger Kuromorimine SP、
-Pz. IV Ankou SP 仅增加此标签，因此从研发列表移至技术记录。真实版本对为新增 3、变化 16、
-技术记录 496、未解析 0。物品详情为消耗品 4 条、补给 9 条，均为车辆范围更新。
-
-**逐车外观归属（2026-12-04，比较器 0.2.0）**。`summary.itemChanges` 的涂装、挂件和车库行附带
-`item.kind/group/vehicles/icon/description_*` 等可用展示元数据。这些元数据不进入差异判断。
-`affectedVehicles[]` 使用字符串车辆 ID。新增与移除取对应版本已解析的适用车辆集合，适用范围变化
-通过 `vehicles.added/removed` 区分方向。涂装预览及挂件安装位置按逐车键比较，物品级变化关联两个
-版本都适用的车辆。逐车资源随适用范围增减时，前端用物品的适用范围摘要表达，`vehicleScoped`
-可标识缺少共同受影响车辆的资源行。挂件效果的现行判定口径见下文 0.2.1。
-语音与车库沿用发布目录的全局注册口径。`appearanceTanks` 仍为接口消费者提供相关车辆身份。WotbTools
-按车辆 ID 合并炮管、装备、装甲和其他参数，外观按涂装、挂件、车库和语音分组，每个物品只占一行。
-适用车数用于解释物品变化，不为车辆创建变更卡，也不计入坦克变更数。外观更新列表默认折叠。
-既有 `tanks` 和 `modelOnly` 契约保持兼容。
-
-本地使用线上 `standard2 → standard1` 的发布清单验证 `11.22.0 → 11.22.0_1`。每份包校验
-989 个比较元数据文件。坦克区显示 3 辆炮管耐久变更和 1 辆车模变更。涂装、乘员语音及节日车库
-集中显示在外观区。`11.21.0_1 → 11.22.0` 的通用涂装北极漂移适用 593 辆车，页面只显示一条新增记录。
-线上 `11.21.0-20261204-standard1` 缺少外观目录，比较 `11.21.0 → 11.22.0` 时标记缺基线。
-见 [数据存量](data-inventory.md)。
-
-**涂装状态动画（2026-12-04）**。涂装 runtime 的 `presets[tankId].preview.states` 可选，
-把车体和 `customEntities` 上已绑定的动作装入同一 GLB 的多个场景。`preview.file` 绑定文件，
-`preview.states[state].scene` 选择场景，`partial` 表示部分动作无法模拟。比较器使用发布清单
-的 SHA-256 和场景索引，变更字段为 `previewStates`。历史的 `states[state].file` 仍受支持。
-挂件采用同一场景契约，随机外观使用 `variantScenes` 和一致的随机下标。
-[导出契约](tank-camouflage-client-re.md#涂装预设的状态动画) · [数据存量](data-inventory.md)
-
-**比较器 0.2.1**。研究统计若在两版均能解析到同一模块，变更行携带 `moduleKey.turretLocal`
-及可用的 `gunLocal`。WotbTools 对已知同源字段在同一模块配对下按配置导出的 binary32 精度去重。
-Donnola 的装填时间和炮塔生命值各保留一行。逐车卡片默认折叠且等高，装甲比较器随卡片展开使用。
-
-百科参数按字段映射展示，研究数据中的移动和静止隐蔽等数值与其他参数同层。
-俯仰角按炮塔、火炮局部 ID 与同一俯仰边界去重，车体重量对应 `configs[].weight`，
-发动机功率和起火率沿用双方按发动机显示名解析的字段。可直接比较的六向装甲值列在车卡内，
-装甲板明细可在三维对比器下展开。
-
-挂件 `effects` 仅比较两版共同归档的客户端原始 SC2、SCG、动画及粒子精灵资源的清单哈希。
-共享材质依赖、展示 GLB、解析后的场景 JSON、预览状态和单侧导出覆盖属于不同的数据层次。
-缺少双侧来源时该项不判定差异；逐车挂载使用两边均完整的安装位置，客户端目录适用范围仍做集合比较。
-实测 `11.21.0_1 → 11.22.0` 的 26 条效果行来自两份共享材质，修复后效果行归零。
-`11.22.0 → 11.22.0_1` 没有挂件变化。
-
-车库 `index.json` 的可选 `preview` 转为比较项的 `item.icon`，只供展示。
-节日车库缩略图使用发布 GLB 渲染，存入本地 QA 包的 `garage/ny_2027/preview.webp`。
-尺寸 480 × 270，39,894 字节，SHA-256 `6fa6ef1ebc7aa2c1a6f55da767fda6b71a9e758bfa57c117fa6763bfc47b8839`。
-[数据存量](data-inventory.md)
-
-**其他 GLB 共享（2026-12-04）**。地图及车库导出器在同一 GLB 中按语义角色和确切字节
-复用缓冲视图，保持网格、贴图、实例变换和地图变体标签的绑定。车辆导出器的
-`--embed-track-damage` 复用正常车模和断带场景的资源。全量重导应通过 `--pb`
-指定目标数据集的 `data/tanks.pb`。默认场景数据
-`wotbTrackDamageScene` 指向附加场景，`null` 表示客户端没有断带几何。省略该键的旧包仍支持
-`track_damage.glb`。相位验算从 GLB 声明确定导出方式，重新生成的文件须逐字节匹配。
-[存量审计](data-inventory.md)
+**已发布基线实测**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化（Rinoceronte 仅模型）；`11.21.0_1→11.22.0` 经炮管耐久/装配/语音过滤后的真实版本对为 +3 / −0 / ~16（物品消耗品 4、补给 9、unresolved 0；对比 BlitzInfo 11.22 仅 Equalizer 模式系数无双版常规数据源）；`11.22.0→11.22.0_1` 含炮管耐久、Vickers Light 车模、涂装/语音与节日车库变更，0 条挂件效果行。
 
 #### 本地资产伺服
 
-`scripts/serve_asset_pack.mjs` 打开资产成功后才返回 HTTP 200。文件缺失时返回 404，文件权限错误返回 403，其他读取错误返回 500。传输开始后发生读取错误时，中断该响应并继续提供其他资源。
-
-`scripts/serve_asset_pack.mjs` 第 5 个参数是 diffs 根目录（默认
-**本地伺服**：`scripts/serve_asset_pack.mjs` 第 5 个参数是 diffs 根目录（默认
-`release/diffs`），路径 `/diffs/...` 与 `/v/<id>/...` 共用同一 origin：
+`scripts/serve_asset_pack.mjs` 打开资产成功后才返回 HTTP 200（缺文件 404、权限错误 403、其他读取错误 500；传输中断只终止当前响应）。**第 4 个位置参数**是 diffs 根目录（默认 `release/diffs`；完整签名 `[port] [packDir] [datasetsDir] [diffsDir]`），路径 `/diffs/...` 与 `/v/<id>/...` 共用同一 origin：
 
 ```bash
 node scripts/serve_asset_pack.mjs 8129 release/asset_pack release/datasets release/diffs
 # WotbTools: ?assets=http://127.0.0.1:8129&view=agent-version-diff
 ```
 
-**静态 `/diffs` 发布约束**：`/diffs` 不属于 dataset manifest，也不进对象库的
-release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
+**静态 `/diffs` 发布约束**：`/diffs` 不属于 dataset manifest，也不进对象库 release 树。发布到 `https://assets.wotbtools.com` 须满足：
 
 1. 两边 dataset 的 release 已上线且不可变；
 2. diff 目录名含两边 release id，整棵树按该 pair 不可变，**禁止原地改写**；
 3. 页面 release 校验通过（`/v/<id>/version.json` 的 `release` 与 `index.json` 一致）；
-4. 旧 pair 保留回滚，不做「只保留最新」的清理；
-5. 发布动作属对外变更，需单独确认。先落地不可变版本对目录，再原子更新索引。
-
-生产 Caddy 的独立路由由 [WotbTools #1127](https://github.com/A158Coke/WotbTools/pull/1127) 部署。索引用 60 秒重新验证，版本对文件用 300 秒。
-2026-11-28 14:22（北京时间）生产 Caddy 部署生效后，`/diffs/` 的 62 个文件（140,079 字节）已全部从公网回读。SHA-256、CORS 和缓存策略均匹配，两个版本对的目录、摘要与三份线上 dataset 版本戳一致。索引 SHA-256 为 `5a59983bf5e332ed3aa493589e9c233a128c49343c51c125821f3e7abea38d86`。
-5. 发布动作属对外变更，需单独确认（本轮只落本地通道与 WotbTools 页面）。
+4. 旧 pair 保留回滚，不做「只保留最新」清理；
+5. 先落地不可变版本对目录，再原子更新 `index.json`。生产 Caddy 独立路由由 [WotbTools #1127](https://github.com/A158Coke/WotbTools/pull/1127) 部署（索引 60 s 重新验证，版本对文件 300 s）。
 
 **即时比较（2026-11-28）**。资产 origin 的 `/versions.json` 列出可选版本和发布身份，
 `/v/<id>/{version,manifest}.json` 提供逐版本清单。服务 `tools/serve_version_compare.py`
@@ -1874,18 +1213,8 @@ node scripts/serve_asset_pack.mjs 8123
 
 ## 六、许可
 
-
 从游戏文件提取的数据（装甲数值、模型、图标）版权归 Wargaming，README 已有声明。
 解除 BlitzKit 依赖只把来源从"第三方整理"换成"第一手提取"，**不改变权属**。
-
-## 地形附加数据（让位掩码 / 贴地结构脚印）——已全部撤销
-
-让位掩码（`cover.u16.bin`）与贴地结构脚印（`structs.u8.bin`）两代地形附加件均已撤销
-（裁示：**只对齐客户端，不自行发明处理方法**）。**最终态：地形没有任何客户端之外的附加
-数据**——包内 `map/<key>/` 只含 `terrain.u16.bin` + `terrain.json`（客户端高度图与元数据）
-+ 场景/地面资产；打包器在 sidecar 化时清除历史 cover/structs 字段。地形渲染 = 纯客户端
-口径（三判据 LOD + 两通道 morph + 真值高度场一份到底，前端侧实现见 WotbTools
-`terrainMesh.js`）。
 
 ## 地形高度图布局与提取链（`terrainLayout` 2）
 
@@ -1918,6 +1247,7 @@ X-Terrain-Meta 同响应返回，天然配对，无需该字段）。
 - 手动覆盖 `data/maps/<key>.heightmap.u16.bin` 的契约 = corner 口径镜像数据（即
   `parse_heightmap` 的输出格式）。
 - 重导链：`fetch-terrain --force` → `export_asset_pack.py` → `composite_overhead`（重导会
-  覆写 overhead 烘焙地面，必须重烘——见 §5.5 世代硬约束）→ `--refresh-manifest` → 按 §5.2
-  发布到 Alibaba origin 的新 release；
+  覆写 overhead 烘焙地面，必须重烘——见 §5.5 世代硬约束）→ `--refresh-manifest` → 按
+  [asset-publishing.md](asset-publishing.md) 发布到 Alibaba origin 的新 release；
   地形件 ~512 KB/图 × 36 图，模型/地面纹理/场景 GLB 不受影响。
+- 防回归注：包内地图地形不附带任何客户端之外的派生附加数据（历史上曾试验的让位掩码 `cover.u16.bin` 与贴地结构脚印 `structs.u8.bin` 已全部撤销，打包器自动清理旧字段），地形渲染严格对齐纯客户端高度场与三判据 LOD。

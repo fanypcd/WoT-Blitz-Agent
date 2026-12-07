@@ -54,10 +54,11 @@ import time
 
 import numpy as np
 
-from glb_buffer_views import append_view
-
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
+
+from glb_buffer_views import append_view  # noqa: E402
 
 try:
     import imagecodecs
@@ -69,13 +70,13 @@ try:
 except ImportError:
     Image = None
 
-from wotb_sc2 import decode_dvpl, read_sc2  # noqa: E402
+from wotb_sc2 import decode_bytes, decode_dvpl, read_sc2  # noqa: E402
 from wotb_cube import cube_to_equirect, decode_cube  # noqa: E402
-from wotb_scg import decode_polygon_normals  # noqa: E402
 from wotb_scg import (  # noqa: E402
-    decode_bytes,
     decode_polygon_indices,
+    decode_polygon_normals,
     decode_polygon_positions,
+    polygon_groups_by_id,
     read_scg,
 )
 
@@ -175,10 +176,6 @@ def resolve_entry(entries: list[MapEntry], name: str) -> MapEntry | None:
 # ---------------------------------------------------------------------------
 
 
-MAGIC_PREFIX = b"PVR" + bytes([3])
-MAGIC_MARKER = MAGIC_PREFIX + b"CRC_"
-
-
 def iter_entities_recursive(container: dict, path: str = "$"):
     """深先序遍历实体树（含嵌套 #hierarchy），镜像客户端场景节点遍历。"""
     hierarchy = container.get("#hierarchy")
@@ -255,12 +252,12 @@ class MaterialLibrary:
         for node in scene.get("#dataNodes") or []:
             if not isinstance(node, dict) or node.get("##name") != "NMaterial":
                 continue
-            raw = node.get("#id")
-            if not (isinstance(raw, dict) and isinstance(raw.get("$bytes"), str)):
-                continue
             try:
-                node_id = struct.unpack("<Q", bytes.fromhex(raw["$bytes"]))[0]
-            except ValueError:
+                raw = decode_bytes(node.get("#id"))
+                if raw is None or len(raw) != 8:
+                    continue
+                node_id = struct.unpack("<Q", raw)[0]
+            except (ValueError, struct.error):
                 continue
             self.by_id[node_id] = node
         self._cache: dict[int, dict] = {}
@@ -494,8 +491,7 @@ class ClientMaterialFamily:
             if not cand.exists():
                 continue
             try:
-                raw = cand.read_bytes()
-                text = (decode_dvpl(raw) if cand.suffix == ".dvpl" else raw).decode("utf-8", "replace")
+                text = load_payload(cand).decode("utf-8", "replace")
             except Exception:
                 return None
             m = re.search(r"Shader:\s*(\S+)", text)
@@ -695,10 +691,6 @@ def collect_renderables(scene: dict, activated_paths: set[str] | None = None) ->
             # ——隐藏正是其初始态，几何仍需导出
             if entity.get("visibility", 0) & 3:
                 continue
-            # 实体级初始可见性：bit0/bit1 为隐藏（blocking_volume=1、摧毁态 State-1=2）；
-            # 值 4（草地系统实体）客户端照常渲染
-            if entity.get("visibility", 0) & 3:
-                continue
 
         # 雾体积（如 malinovka fog_ma01.sc2）：客户端经雾管线渲染成半透明，
         # 静态导出会变成罩住半张图的白色实体网格——跳过
@@ -710,12 +702,13 @@ def collect_renderables(scene: dict, activated_paths: set[str] | None = None) ->
             hmap = ro.get("hmap")
             matname = ro.get("matname")
             entry = {}
-            if isinstance(bbox, dict) and isinstance(bbox.get("$bytes"), str):
-                try:
-                    vals = struct.unpack("<6f", bytes.fromhex(bbox["$bytes"]))
+            try:
+                raw = decode_bytes(bbox)
+                if raw is not None and len(raw) == 24:
+                    vals = struct.unpack("<6f", raw)
                     entry["worldBounds"] = {"min": list(vals[:3]), "max": list(vals[3:])}
-                except ValueError:
-                    pass
+            except (ValueError, struct.error):
+                pass
             if isinstance(hmap, str):
                 entry["heightmap"] = hmap
             if isinstance(matname, int):
@@ -794,16 +787,15 @@ def collect_renderables(scene: dict, activated_paths: set[str] | None = None) ->
             # colormap 无树冠信号；客户端按字面 SH 乘，钳制/归一化才是发灰主因）
             sh_l0 = None
             if cls == "SpeedTreeObject":
-                sh = ro.get("sto.SHCoeff")
-                if isinstance(sh, dict) and isinstance(sh.get("$bytes"), str):
-                    try:
-                        raw = bytes.fromhex(sh["$bytes"])[:12]
-                        if len(raw) == 12:
-                            sh_l0 = struct.unpack("<3f", raw)
-                        else:
-                            sh_l0 = struct.unpack("<f", bytes.fromhex(sh["$bytes"])[:4])[0]
-                    except (ValueError, struct.error):
-                        pass
+                try:
+                    raw = decode_bytes(ro.get("sto.SHCoeff"))
+                    if raw is not None:
+                        if len(raw) >= 12:
+                            sh_l0 = struct.unpack_from("<3f", raw, 0)
+                        elif len(raw) >= 4:
+                            sh_l0 = struct.unpack_from("<f", raw, 0)[0]
+                except (ValueError, struct.error):
+                    pass
             out_name = ("D_" + name) if _nm_dest else name
             instances.append((out_name, transform, datasource,
                               material_id if isinstance(material_id, int) else None,
@@ -1341,7 +1333,7 @@ def decode_tiletx_planes(d: bytes):
     px = d[px_start:]
     planes = []
     for k in range(4):
-        plane = np.frombuffer(px[per * k:per * k + chain(w0, h0)], dtype="<u2")
+        plane = np.frombuffer(px[per * k:per * (k + 1)], dtype="<u2")
         arr = plane[:w0 * h0].reshape(h0, w0)
         v = ((arr >> 12) & 0xF) * 17  # 取高 4 位作灰度（4444 单通道展宽）
         planes.append(v.astype(np.uint8)[::-1].copy())
@@ -1356,12 +1348,6 @@ class TextureStore:
         self._cache: dict[str, tuple[Image.Image | None, bool]] = {}
         # 颜色均值兜底（UV 缺失时给材质一个从贴图派生的底色）
         self.avg_color: dict[str, tuple[float, float, float] | None] = {}
-        # 源容器为 DDS 的贴图（仅诊断/追溯用，不参与嵌入决策）：decode_dds 与
-        # decode_pvr3 各自都在解码里翻过一次（消掉容器行序），嵌入 GLB 时统一
-        # 再翻回"文件原始行序"——glTF v=0 ↔ 图像首行，与客户端 D3D v=0 =
-        # authored top 对齐（DDS 侧地面烘焙链路已逐像素验证；PVR 侧 2026-10-07
-        # 由叶卡 UV 窗口覆盖率与标牌贴图方向实测校正，见 _build_material）。
-        self.from_dds: dict[str, bool] = {}
 
     def _candidates(self, tex_path: str) -> list[pathlib.Path]:
         stem = tex_path[:-4] if tex_path.lower().endswith(".tex") else tex_path
@@ -1387,12 +1373,10 @@ class TextureStore:
                 d = decode_dvpl(cand.read_bytes())
             except Exception:
                 continue
-            is_dds = d[:4] == b"DDS "
-            img = decode_dds(d) if is_dds else decode_pvr3(d)
+            img = decode_dds(d) if d[:4] == b"DDS " else decode_pvr3(d)
             if img is not None:
                 alpha = img.getchannel("A")
                 has_alpha = alpha.getextrema()[0] < 250
-                self.from_dds[tex_path] = is_dds
                 break
         self._cache[tex_path] = (img, has_alpha)
         if img is not None:
@@ -1437,6 +1421,24 @@ class GlbBuilder:
         self.textures.append({"source": len(self.images) - 1})
         self._tex_by_key[key] = len(self.images) - 1
         return self._tex_by_key[key]
+
+    def add_pil_texture(self, key, img: Image.Image, *, fmt: str = "PNG",
+                        flip: bool = True, quality: int = 90,
+                        mode: str | None = None) -> int:
+        if key in self._tex_by_key:
+            return self._tex_by_key[key]
+        target_mode = mode if mode is not None else ("RGB" if fmt == "JPEG" else None)
+        out = img.convert(target_mode) if target_mode else img
+        if flip:
+            out = out.transpose(Image.FLIP_TOP_BOTTOM)
+        buf = io.BytesIO()
+        if fmt == "JPEG":
+            out.save(buf, "JPEG", quality=quality)
+            mime = "image/jpeg"
+        else:
+            out.save(buf, fmt)
+            mime = f"image/{fmt.lower()}"
+        return self.add_texture(key, buf.getvalue(), mime)
 
     def add_shared_mesh(self, key, positions, indices, uvs, normals, material_index,
                         extra_attrs=None, uvs1=None) -> int | None:
@@ -1597,15 +1599,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     sc2_raw = load_payload(sc2_path)
     scene = read_sc2(sc2_raw)
     scg = read_scg(load_payload(scg_path))
-    groups_by_id = {}
-    for g in scg.get("polygonGroups", []):
-        if isinstance(g, dict):
-            raw = g.get("#id")
-            if isinstance(raw, dict) and isinstance(raw.get("$bytes"), str):
-                try:
-                    groups_by_id[struct.unpack("<Q", bytes.fromhex(raw["$bytes"]))[0]] = g
-                except ValueError:
-                    pass
+    groups_by_id = polygon_groups_by_id(scg.get("polygonGroups", []))
     from export_map_battle_motion import (
         collect_battle_motion_switches, collect_fragment_switches,
         write_battle_motion_visibility, write_fragment_visibility,
@@ -1713,10 +1707,11 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     state_nodes: dict[str, list[int]] = {}
     for name, transform, datasource, material_id, _path, cls, lod, sh_l0 in instances:
         inst_variant = variant_labels.get(_path)
+        mat_desc = materials.resolve(material_id)
         # 客户端不上屏的几何：ShadowVolume 材质（模板阴影体，只渲染进阴影贴图）
         # 与 *_helper 编辑器辅助体（材质无任何贴图槽）——导出只会成为屏幕上
         # 不存在的无贴图异物（如 dec_hm_stones01_shad 的阴影壳、env_nt_heinkel_helper）
-        fx = (materials.resolve(material_id).get("fxName") or "")
+        fx = mat_desc.get("fxName") or ""
         if fx.endswith("ShadowVolume.material") or "_helper" in str(name).lower():
             stats["shadow_helper_skipped"] += 1
             continue
@@ -1727,8 +1722,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             if (_path, lod) in drop_lod:
                 stats["tree_lod_batch"] += 1
                 continue
-            desc = materials.resolve(material_id)
-            alb = (desc.get("textures") or {}).get("albedo") or ""
+            alb = (mat_desc.get("textures") or {}).get("albedo") or ""
             if IMPOSTOR_TEX_RE.search(alb.rsplit("/", 1)[-1]):
                 stats["impostor"] += 1
                 continue
@@ -1738,7 +1732,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             stats["no_group"] += 1
             continue
         # 材质 shader 族（决定是否 SpeedTree 叶卡/树材质：billboard 重建 + 不受光染色）
-        fam = families.resolve((materials.resolve(material_id).get("fxName")))
+        fam = families.resolve(mat_desc.get("fxName"))
         # 材质文件缺失（Materials.custom 等）→ 回退旧口径：按实体类判 ST + SH 染色
         st_family = fam["speedtree"] if fam is not None else (cls == "SpeedTreeObject")
         st_spherical = fam["spherical"] if fam is not None else True
@@ -1774,8 +1768,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         if cls == "SpeedTreeObject":
             zs = [p[2] for p in positions]
             if max(zs) - min(zs) < 0.4:
-                desc = materials.resolve(material_id)
-                alb = (desc.get("textures") or {}).get("albedo") or ""
+                alb = (mat_desc.get("textures") or {}).get("albedo") or ""
                 if LOD_CARD_TEX_RE.search(alb.rsplit("/", 1)[-1]):
                     stats["flatcard"] += 1
                     continue
@@ -1810,8 +1803,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                 uvs1 = card["rigid"]["uvs1"]
                 stats["st_gen2_rigid"] = stats.get("st_gen2_rigid", 0) + 1
 
-        mat_desc = materials.resolve(material_id)
-        albedo_path = mat_desc["textures"].get("albedo")
+        albedo_path = (mat_desc.get("textures") or {}).get("albedo")
         # env_*/dec_* 装饰材质可能只有 lightmap 泛型槽——其 albedo 按约定与
         # 实体同名存放在 00_global_content（如 env_kr_cactus.pvr），按名回退
         if albedo_path is None and cls in ("Mesh", "SpeedTreeObject"):
@@ -2067,16 +2059,12 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                 if wro_uv is not None:
                     water_surface.update(wro_uv)
                 # 法线图：无损 PNG（法线图有损压缩会改变波浪朝向）
-                nbuf = io.BytesIO()
-                nm_img.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(nbuf, "PNG")
-                water_surface["normal"] = glb.add_texture(
-                    ("waternormal", mat_desc["textures"].get("normalmap")), nbuf.getvalue(),
-                    "image/png")
-                cbuf = io.BytesIO()
-                wc_img.convert("RGB").save(cbuf, "JPEG", quality=90)
-                water_surface["cube"] = glb.add_texture(
-                    ("watercube", mat_desc["textures"].get("cubemap")), cbuf.getvalue(),
-                    "image/jpeg")
+                water_surface["normal"] = glb.add_pil_texture(
+                    ("waternormal", mat_desc["textures"].get("normalmap")), nm_img,
+                    fmt="PNG", mode="RGB", flip=True)
+                water_surface["cube"] = glb.add_pil_texture(
+                    ("watercube", mat_desc["textures"].get("cubemap")), wc_img,
+                    fmt="JPEG", flip=False, quality=90)
                 stats["water_surface"] = stats.get("water_surface", 0) + 1
             else:
                 stats["water_fallback"] = stats.get("water_fallback", 0) + 1
@@ -2220,10 +2208,10 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             continue
 
         created = []
-        if card is not None and card["rigid"] is not None:
-            # 混合批（同一批内 w=1 锚定叶簇 + w=0 固定朝向叶片/刚体）：刚体余量走静态
-            # 网格、叶簇走卡片网格，各建一个，同一实例挂两节点（共享几何按
-            # datasource+角色 去重）。**必须先于纯卡批判断**——混合批同样满足 card 非 None。
+        if card is not None:
+            # 混合批（同一批内 w=1 锚定叶簇 + w=0 固定朝向叶片/刚体）：先建刚体静态网格，
+            # 再与纯叶卡批共用卡片网格构建（POSITION=锚点，_CORNER=角点偏移(+pivot.w)，
+            # COLOR_0=烘焙遮挡——前端视空间重建叶卡朝向）。
             rig = card["rigid"]
             if rig:
                 mi = glb.add_shared_mesh(
@@ -2235,25 +2223,15 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                                  if rig.get("colors") else None))
                 if mi is not None:
                     created.append(mi)
+            card_key = (datasource, "gen2card") if rig is not None else datasource
             mi = glb.add_shared_mesh(
-                (datasource, "gen2card"), card["anchors"], card["indices"],
-                card["uvs"], None, material_index, extra_attrs=[
+                card_key, card["anchors"], card["indices"], card["uvs"], None,
+                material_index, extra_attrs=[
                     {"name": "_CORNER", "type": "VEC4", "data": card["corners"]},
                     {"name": "COLOR_0", "type": "VEC4", "data": card["colors"]},
                 ])
             if mi is not None:
                 created.append(mi)
-        elif card is not None:
-            # 纯叶卡批：POSITION=锚点（树冠内固定点），_CORNER=角点偏移(+pivot.w)，
-            # COLOR_0=烘焙遮挡（灰度）——前端视空间重建叶卡朝向
-            mesh_index = glb.add_shared_mesh(
-                datasource, card["anchors"], card["indices"], card["uvs"], None,
-                material_index, extra_attrs=[
-                    {"name": "_CORNER", "type": "VEC4", "data": card["corners"]},
-                    {"name": "COLOR_0", "type": "VEC4", "data": card["colors"]},
-                ])
-            if mesh_index is not None:
-                created.append(mesh_index)
         else:
             # UV1 随导的两种用途：动画混合层的掩码采样、烘焙光照图的图集采样。
             # 条数必须对齐才写（fail-closed：不对齐宁可不写——掩码回退烘焙口径、
@@ -2263,7 +2241,6 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                                  and len(uvs1) == len(positions)) else None)
             if lm_uv is not None and uv1_attr is None:
                 stats["lm_dropped_no_uv1"] = stats.get("lm_dropped_no_uv1", 0) + 1
-            if lm_uv is not None and uv1_attr is None:
                 lm_uv = None   # 无 UV1 则光照图不可用：材质按原口径（受光）渲染
             mesh_index = glb.add_shared_mesh(
                 datasource, positions, indices, uvs,
@@ -2381,7 +2358,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                 "bytes": (output_dir / f"{space}.glb").stat().st_size}
 
     landscape = renderables["landscape"] or {}
-    land_mat = materials.resolve(landscape.get("matname"))
+    land_mat = _land_mat
     meta = {
         "mapId": entry.map_id,
         "key": entry.key,
@@ -2415,10 +2392,9 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
 def _prop_floats(mat_desc: dict, key: str, default) -> tuple:
     """NMaterial properties 里 float/color 属性的字节解析：
     [type u8][count u8][3B 对齐] 后接 f32 序列，最多取 4 个（不足处用 default 补齐）。"""
-    v = mat_desc.get("properties", {}).get(key)
-    if not (isinstance(v, dict) and isinstance(v.get("$bytes"), str)):
+    b = decode_bytes(mat_desc.get("properties", {}).get(key))
+    if b is None:
         return tuple(default)
-    b = bytes.fromhex(v["$bytes"])
     n = min(4, (len(b) - 5) // 4) if len(b) >= 9 else 0
     if n <= 0:
         return tuple(default)
@@ -2573,7 +2549,6 @@ def collect_deferred_decals(scene: dict, textures: "TextureStore") -> tuple[list
     """
     records: list[dict] = []
     tex_paths: dict[str, str] = {}
-    dropped_no_texture = 0
     for _path, entity in iter_entities_recursive(scene):
         if entity.get("visibility", 0) & 3:
             continue
@@ -2586,12 +2561,10 @@ def collect_deferred_decals(scene: dict, textures: "TextureStore") -> tuple[list
         slot_scale = atlas.get("atlasInfo.uvScale")
         if not isinstance(slot_tex, str) or not isinstance(slot_off, list) \
                 or not isinstance(slot_scale, list) or len(slot_off) != 2 or len(slot_scale) != 2:
-            dropped_no_texture += 1
             continue
         if not any(c.exists() for c in textures._candidates(slot_tex)):
             # atlas 槽解析不到实体文件：按 fail-closed 跳过（不猜 dec_N 兜底——
             # 那些路径在客户端树同样不存在）
-            dropped_no_texture += 1
             continue
         rec = {
             "name": entity.get("name") or None,
@@ -2748,7 +2721,7 @@ def grass_geometry_detail(veg: dict) -> int:
 
     同图有 3 个预算档 VRO（实体名 60k/120k/500k）：低两档是稀疏三角（27/7/7/3 顶点），
     500 档是完整草簇（26–39 顶点、54–81 索引）。名字不是语义 ⇒ 按 lod0 几何量取最大者
-    作为原型（高清档几何 + 60k 实例预算，见 docs/map-quality-enhancement-plan.md G1）。
+    作为原型（高清档几何 + 60k 实例预算，见 docs/map-render-align-audit.md）。
     """
     chunk_set = ((veg.get("vro.geometryData") or {}).get("cgd.chunkSet") or {})
     if not isinstance(chunk_set, dict):
@@ -2821,15 +2794,11 @@ def collect_grass_scene(scene: dict, materials: "MaterialLibrary",
     density_img, _ = textures.get(density_path)
     if density_img is None:
         return None
-    flip_val = veg.get("vro.flippedDensityMap")
-    flip_hex = flip_val.get("$bytes") if isinstance(flip_val, dict) else None
-    if not isinstance(flip_hex, str):
-        return None
     try:
-        flip_bytes = bytes.fromhex(flip_hex)
+        flip_bytes = decode_bytes(veg.get("vro.flippedDensityMap"))
     except ValueError:
         return None
-    if len(flip_bytes) < GRASS_GRID * GRASS_GRID:
+    if flip_bytes is None or len(flip_bytes) < GRASS_GRID * GRASS_GRID:
         return None
     scale_var = [float(v) for v in (veg.get("vro.scaleVariation") or [])][:4] or [0.2] * 4
     rot_var = [float(v) for v in (veg.get("vro.rotationVariation") or [])][:4] or [180.0] * 4
@@ -2955,11 +2924,8 @@ def collect_grass_scene(scene: dict, materials: "MaterialLibrary",
 def export_grass(grass: dict, output_dir: pathlib.Path, space: str) -> None:
     """落盘：`<space>.grass.glb`（原型 4 变体 + albedo）+ `.grass.json` + `.grass.bin`。"""
     proto = GlbBuilder()
-    albedo_img = grass["material"]["albedo_img"]
-    buf = io.BytesIO()
-    albedo_img.transpose(Image.FLIP_TOP_BOTTOM).save(buf, "PNG")
-    tex_idx = proto.add_texture(("grass", grass["material"]["albedo_path"]), buf.getvalue(),
-                                "image/png")
+    tex_idx = proto.add_pil_texture(("grass", grass["material"]["albedo_path"]),
+                                    grass["material"]["albedo_img"], fmt="PNG", flip=True)
     proto.materials.append({
         "name": "Grass|vegetation",
         "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0,
@@ -2994,15 +2960,7 @@ def export_grass(grass: dict, output_dir: pathlib.Path, space: str) -> None:
     (output_dir / f"{space}.grass.bin").write_bytes(grass["instances"])
 
 
-def _strip_to_triangles(strip: list[int]) -> list[int]:
-    """顺序索引的三角形带 → 三角形列表（交替绕序，与 DAVA RHI TRIANGLESTRIP 同）。"""
-    tris: list[int] = []
-    for i in range(len(strip) - 2):
-        a, b, c = strip[i], strip[i + 1], strip[i + 2]
-        if i % 2 == 1:
-            b, c = c, b
-        tris.extend((a, b, c))
-    return tris
+_strip_to_triangles = strip_to_triangles
 
 
 def collect_map_border(scene: dict, groups_by_id: dict) -> dict | None:
@@ -3143,8 +3101,7 @@ def _env_cube_equirect(textures: "TextureStore", tex_path: str | None, cache: di
     img = None
     for cand in textures._candidates(tex_path):
         try:
-            dec = decode_cube(decode_dvpl(cand.read_bytes()) if cand.suffix == ".dvpl"
-                              else cand.read_bytes())
+            dec = decode_cube(load_payload(cand))
         except Exception:
             dec = None
         if dec is None:
@@ -3303,6 +3260,15 @@ def apply_flat_tint(img: Image.Image, tint) -> Image.Image:
     return Image.fromarray(arr.astype(np.uint8), "RGBA")
 
 
+def _add_mask_texture(glb: GlbBuilder, key, mask_img: Image.Image) -> int:
+    """掩码单通道值统一落 alpha 并按原文件行序嵌入 PNG（与混合层/反射掩码同口径）。"""
+    if key in glb._tex_by_key:
+        return glb._tex_by_key[key]
+    ma = (np.clip(mask_channel_values(mask_img), 0.0, 1.0) * 255.0).astype(np.uint8)
+    rgba = np.stack([np.full_like(ma, 255)] * 3 + [ma], axis=-1)
+    return glb.add_pil_texture(key, Image.fromarray(rgba, "RGBA"), fmt="PNG", flip=True)
+
+
 def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | None,
                     mat_desc: dict, img: Image.Image | None, has_alpha: bool,
                     blend: bool = False, opacity: float | None = None,
@@ -3356,11 +3322,9 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
         extras["sky"] = True
     if flow is not None and flow_img is not None:
         path, speed, offset = flow
-        buf = io.BytesIO()
         # RG are signed vectors encoded in linear UNORM, with the same row order as albedo.
-        flow_img.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(buf, "PNG")
         extras["skyFlow" if sky else "surfaceFlow"] = {
-            "texture": glb.add_texture(("flowmap", path), buf.getvalue(), "image/png"),
+            "texture": glb.add_pil_texture(("flowmap", path), flow_img, fmt="PNG", mode="RGB", flip=True),
             "speed": speed,
             "offset": offset,
         }
@@ -3394,45 +3358,34 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
                 # glTF v=0 = 首行 = 客户端 authored top）。自有槽图类实测**全为 LSC=0**
                 # （LSC=1 的槽全属地表色图类，走逐图 cm/lm）⇒ ×A 不参与 ⇒ 按 RGB JPEG
                 # 嵌入省体积。
-                dbuf = io.BytesIO()
-                dtex.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(
-                    dbuf, "JPEG", quality=90)
-                extras["decalTexture"] = glb.add_texture(
-                    ("decaltex", slot), dbuf.getvalue(), "image/jpeg")
+                extras["decalTexture"] = glb.add_pil_texture(
+                    ("decaltex", slot), dtex, fmt="JPEG", flip=True, quality=90)
     if env is not None:
         # 遮罩：单通道值统一落 alpha（与混合层掩码同口径；采样 UV0）
-        mvals = np.clip(mask_channel_values(env["mask"]), 0.0, 1.0) * 255.0
-        ma = mvals.astype(np.uint8)
-        rgba = np.stack([np.full_like(ma, 255)] * 3 + [ma], axis=-1)
-        mbuf = io.BytesIO()
-        Image.fromarray(rgba, "RGBA").transpose(Image.FLIP_TOP_BOTTOM).save(mbuf, "PNG")
-        extras["envMask"] = glb.add_texture(("envmask", mat_desc["textures"].get("envReflectionMask")),
-                                           mbuf.getvalue(), "image/png")
+        extras["envMask"] = _add_mask_texture(
+            glb, ("envmask", mat_desc["textures"].get("envReflectionMask")), env["mask"])
         # ⚠️ 等距柱状图**不翻**（本仓生成图，非容器解码图）：glTF 规定 flipY=false ⇒
         # 纹理 v=0 = 文件首行 = 天（cube_to_equirect 行 0 = 上）。消费端据此用
         # `v = 0.5 − asin(y)/π`（与逐图 IBL 走 scene.environment 的 flipY=true 语义相反）。
-        cbuf = io.BytesIO()
-        env["cube"].convert("RGB").save(cbuf, "JPEG", quality=90)
-        extras["envCube"] = glb.add_texture(("envcube", mat_desc["textures"].get("cubemap")),
-                                           cbuf.getvalue(), "image/jpeg")
+        extras["envCube"] = glb.add_pil_texture(
+            ("envcube", mat_desc["textures"].get("cubemap")), env["cube"],
+            fmt="JPEG", flip=False, quality=90)
         if env.get("props"):
             extras["env"] = env["props"]
     if lightmap_img is not None:
         # 光照图图集单独嵌入（无 alpha，JPEG q92：平滑渐变，1024² 下单张 ~0.3MB）。
         # 前端按客户端公式 `albedo(UV0) × lightmap(UV1×scale+offset) × 2` 走不受光材质。
-        lm_buf = io.BytesIO()
-        lightmap_img.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(lm_buf, "JPEG", quality=92)
-        extras["lightmap"] = glb.add_texture(("lm", mat_desc["textures"].get("lightmap")),
-                                            lm_buf.getvalue(), "image/jpeg")
+        extras["lightmap"] = glb.add_pil_texture(
+            ("lm", mat_desc["textures"].get("lightmap")), lightmap_img,
+            fmt="JPEG", flip=True, quality=92)
     if detail_img is not None:
         # 细节层贴图（客户端 `tex2D(detail, uv0 × detailTileCoordScale)`）：单独嵌入，
         # 前端在光照图/环境反射之后 `color *= tex × 2.0`（与客户端 DRAW PHASE 同序）。
         # jpg q90：砖缝/岩面细节高频，别用更低的档（lightmap 是平滑渐变才敢 q92 无妨）。
-        dt_buf = io.BytesIO()
-        detail_img.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(dt_buf, "JPEG", quality=90)
         extras["detail"] = {
-            "texture": glb.add_texture(("detail", mat_desc["textures"].get("detail")),
-                                       dt_buf.getvalue(), "image/jpeg"),
+            "texture": glb.add_pil_texture(
+                ("detail", mat_desc["textures"].get("detail")), detail_img,
+                fmt="JPEG", flip=True, quality=90),
             "scale": [round(float(detail_scale[0]), 6), round(float(detail_scale[1]), 6)],
         }
     if occ_mean is not None:
@@ -3460,15 +3413,10 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
     # 一起滑走、且 `frac` 回绕时轮廓跳变（烟雾轮廓本应固定）。
     # maskTexture 是 **glTF texture 下标**（前端 `parser.getDependency('texture', i)` 解析）。
     if mask_img is not None:
-        mvals = np.clip(mask_channel_values(mask_img), 0.0, 1.0) * 255.0
-        ma = mvals.astype(np.uint8)
-        rgba = np.stack([np.full_like(ma, 255)] * 3 + [ma], axis=-1)
-        buf = io.BytesIO()
-        Image.fromarray(rgba, "RGBA").transpose(Image.FLIP_TOP_BOTTOM).save(buf, "PNG")
         # key 用**掩码自己的路径**：内容 = f(alphamask 文件)，此前按 albedo_path 去重，
         # 同 albedo 不同掩码的动画层（烟/瀑）会复用首张掩码
-        extras["maskTexture"] = glb.add_texture(
-            ("mask", mat_desc["textures"].get("alphamask")), buf.getvalue(), "image/png")
+        extras["maskTexture"] = _add_mask_texture(
+            glb, ("mask", mat_desc["textures"].get("alphamask")), mask_img)
     if shift_anim is not None:
         extras["tex0ShiftPerSecond"] = [round(float(shift_anim[0]), 6), round(float(shift_anim[1]), 6)]
     if shift_static is not None:
@@ -3480,16 +3428,14 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
         # **此前只对 DDS 源翻**：PVR 源（SpeedTree 叶卡图集/芦苇等）净效果上下
         # 颠倒，叶卡 UV 窗口全部落在图集空白区 → 树叶只剩零星小点（2026-10-07
         # 实测报障：skit skt_fir_leafs 叶卡主窗口覆盖率 5.4% → 翻正后 35.2%）。
-        embed = img.transpose(Image.FLIP_TOP_BOTTOM)
-        buf = io.BytesIO()
         # key 必须含内容变体（img_variant）：同 albedo 的不同染色/烘焙变体是不同的像素，
         # 按裸路径去重会让后建的材质复用首张图（见调用侧 img_variant 注释的事故记录）
         if has_alpha:
-            embed.save(buf, "PNG")
-            tex_idx = glb.add_texture(("png", albedo_path, img_variant), buf.getvalue(), "image/png")
+            tex_idx = glb.add_pil_texture(("png", albedo_path, img_variant), img,
+                                          fmt="PNG", flip=True)
         else:
-            embed.convert("RGB").save(buf, "JPEG", quality=85)
-            tex_idx = glb.add_texture(("jpg", albedo_path, img_variant), buf.getvalue(), "image/jpeg")
+            tex_idx = glb.add_pil_texture(("jpg", albedo_path, img_variant), img,
+                                          fmt="JPEG", flip=True, quality=85)
         base["pbrMetallicRoughness"]["baseColorTexture"] = {"index": tex_idx}
         if opacity is not None:
             base["alphaMode"] = "BLEND"
@@ -3539,12 +3485,6 @@ def decode_tiletx_planes_from_slot(tile_tex: str, map_dir: pathlib.Path):
             d = decode_dvpl(cand.read_bytes())
             return decode_tiletx_planes(d)
     return None
-
-
-def _linear_to_srgb(arr):
-    """线性 -> sRGB（客户端输出编码）。"""
-    c = np.clip(np.asarray(arr, dtype=np.float32), 0.0, None)
-    return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
 
 
 def _resize_channels(img: Image.Image, size: tuple[int, int]) -> np.ndarray:
@@ -3818,10 +3758,9 @@ def _export_map_worker(task: dict) -> dict:
 
 def _write_status(status_path: pathlib.Path, state: dict) -> None:
     """原子更新进度状态文件（外部可随时读取查询导出是否完成）。"""
+    from common_io import atomic_write_json
     state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = status_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(status_path)
+    atomic_write_json(status_path, state, indent=1)
 
 
 def main() -> int:

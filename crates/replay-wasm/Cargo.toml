@@ -9,8 +9,8 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-wotb-replay-core = { path = "../replay-core" }
-wotbreplay-parser.workspace = true
+wotb-replay-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 

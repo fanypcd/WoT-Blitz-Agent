@@ -12,15 +12,17 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 import zipfile
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
 
-def digest(path: Path) -> str:
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+from common_io import sha256_file as digest  # noqa: E402
 
 
 def read_entries(manifest: dict) -> dict[str, dict]:
