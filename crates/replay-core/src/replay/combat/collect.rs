@@ -21,18 +21,20 @@ pub(crate) fn collect_refresh_clusters(packets: &[(u32, f32, &[u8])]) -> HashMap
     }
     let mut out: HashMap<u32, Vec<f32>> = HashMap::new();
     for (eid, mut seq) in seqs {
-        seq.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+        seq.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut cluster_clocks: Vec<f32> = Vec::new();
         let mut i = 0usize;
         while i < seq.len() {
             let mut j = i + 1;
-            let mut subs: std::collections::HashSet<u32> = std::collections::HashSet::new();
-            subs.insert(seq[i].1);
+            let first_sub = seq[i].1;
+            let mut has_diff = false;
             while j < seq.len() && (seq[j].0 - seq[i].0).abs() < 0.002 {
-                subs.insert(seq[j].1);
+                if seq[j].1 != first_sub {
+                    has_diff = true;
+                }
                 j += 1;
             }
-            if subs.len() >= 2 {
+            if has_diff {
                 cluster_clocks.push(seq[i].0);
             }
             i = j;
@@ -69,7 +71,7 @@ pub(crate) fn refresh_cluster_after(
 pub fn dump_replay_streams(packets: &[(u32, f32, &[u8])]) -> serde_json::Value {
     let (mut st10, prop2) = build_entity_indexes(packets);
     for v in st10.values_mut() {
-        v.sort_by(|a, b| a.clock.partial_cmp(&b.clock).unwrap());
+        v.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     }
     let st10_json: serde_json::Map<String, serde_json::Value> = st10
         .into_iter()
@@ -118,17 +120,12 @@ pub fn dump_replay_streams(packets: &[(u32, f32, &[u8])]) -> serde_json::Value {
             ]));
             continue;
         }
-        if p.len() < 12 {
+        let Some((eid, m, a)) = method_envelope(*t, p) else {
             continue;
-        }
-        let m = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if p.len() < 12 + args_len {
-            continue;
-        }
-        let a = &p[12..12 + args_len];
+        };
+        let args_len = a.len();
         let f = |o: usize| f32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
-        if *t == 8 && m == 0x1d && args_len >= 37 {
+        if m == 0x1d && args_len >= 37 {
             seq.push(json!([
                 "l",
                 clock,
@@ -138,7 +135,7 @@ pub fn dump_replay_streams(packets: &[(u32, f32, &[u8])]) -> serde_json::Value {
                 f(13),
                 f(17)
             ]));
-        } else if *t == 8 && m == 0x14 && args_len >= 16 {
+        } else if m == 0x14 && args_len >= 16 {
             seq.push(json!([
                 "e",
                 clock,
@@ -147,20 +144,16 @@ pub fn dump_replay_streams(packets: &[(u32, f32, &[u8])]) -> serde_json::Value {
                 f(8),
                 f(12)
             ]));
-        } else if *t == 8 && m == 0x08 && args_len >= 10 && a[8] == 1 {
+        } else if m == 0x08 && args_len >= 10 && a[8] == 1 {
             seq.push(json!([
                 "h",
                 clock,
                 u32::from_le_bytes([a[0], a[1], a[2], a[3]]),
                 u32::from_le_bytes([a[4], a[5], a[6], a[7]])
             ]));
-        } else if *t == 8 && m == 0x00 {
+        } else if m == 0x00 {
             // method0x00 开火事件：envelope entityId = 射手车辆实体，args=[01]
-            seq.push(json!([
-                "f",
-                clock,
-                u32::from_le_bytes([p[0], p[1], p[2], p[3]])
-            ]));
+            seq.push(json!(["f", clock, eid]));
         }
     }
     use serde_json::json;
@@ -443,7 +436,7 @@ pub fn collect_vehicle_equipment(packets: &[(u32, f32, &[u8])]) -> HashMap<u32, 
 pub fn collect_vehicle_loadout(packets: &[(u32, f32, &[u8])]) -> HashMap<u32, VehicleLoadout> {
     let mut out: HashMap<u32, VehicleLoadout> = HashMap::new();
     for (ptype, _, p) in packets {
-        if *ptype != 5 {
+        if *ptype != 5 || p.len() < 4 {
             continue;
         }
         let eid = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
@@ -585,20 +578,15 @@ pub struct ModuleDamageEvent {
 pub fn collect_module_damage_events(packets: &[(u32, f32, &[u8])]) -> Vec<ModuleDamageEvent> {
     let mut out = Vec::new();
     for (t, clock, p) in packets {
-        if *t != 8 || p.len() < 22 {
+        let Some((_eid, a)) = method_args(*t, p, 38) else {
+            continue;
+        };
+        if a.len() < 10 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 38 {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if alen < 10 || 12 + alen > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + alen];
         let victim = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
         let count = a[8] as usize;
-        if 9 + count * 2 > alen {
+        if 9 + count * 2 > a.len() {
             continue; // token 区截断：整包 fail-closed（不产出半套证据）
         }
         for i in 0..count {
@@ -621,11 +609,7 @@ pub fn collect_module_damage_events(packets: &[(u32, f32, &[u8])]) -> Vec<Module
             });
         }
     }
-    out.sort_by(|x, y| {
-        x.clock
-            .partial_cmp(&y.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|x, y| x.clock.total_cmp(&y.clock));
     out
 }
 
@@ -890,18 +874,18 @@ mod module_repair_tests {
 pub fn collect_module_crew_states(packets: &[(u32, f32, &[u8])]) -> Vec<ModuleCrewStateEvent> {
     let mut out = Vec::new();
     for (t, clock, p) in packets {
-        if *t != 8 || p.len() != 22 {
+        if p.len() != 22 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 16 {
+        let Some((_avatar_eid, a)) = method_args(*t, p, 16) else {
+            continue;
+        };
+        if a.len() != 10 {
             continue;
         }
-        if u32::from_le_bytes([p[8], p[9], p[10], p[11]]) != 10 {
-            continue;
-        }
-        let vehicle_eid = u32::from_le_bytes([p[12], p[13], p[14], p[15]]);
-        let state_code = p[16];
-        let component_code = p[17];
+        let vehicle_eid = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+        let state_code = a[4];
+        let component_code = a[5];
         let component = ModuleComponent::from_code(component_code);
         let state = if component.is_crew() {
             match state_code {
@@ -926,14 +910,10 @@ pub fn collect_module_crew_states(packets: &[(u32, f32, &[u8])]) -> Vec<ModuleCr
             component_code,
             component,
             state,
-            related_eid: u32::from_le_bytes([p[18], p[19], p[20], p[21]]),
+            related_eid: u32::from_le_bytes([a[6], a[7], a[8], a[9]]),
         });
     }
-    out.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     out
 }
 
@@ -1215,20 +1195,18 @@ pub(crate) fn collect_launches(
             );
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x1d {
+        let Some((_eid, a)) = method_args(*t2, p, 0x1d) else {
             continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 4 || 12 + args_len > p.len() {
+        };
+        if a.len() < 4 {
             continue;
         } // 连 shooter 都读不出：无法归属，跳过
-        let a = &p[12..12 + args_len];
         let shooter = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
         if !keep(shooter) {
             continue;
         }
-        if args_len < 37 {
-            short_args.entry(shooter).or_insert(args_len);
+        if a.len() < 37 {
+            short_args.entry(shooter).or_insert(a.len());
             continue;
         }
         let shot_id = u32::from_le_bytes([a[4], a[5], a[6], a[7]]);
@@ -1243,7 +1221,7 @@ pub(crate) fn collect_launches(
             shooter_prop2: ang2.get(&shooter).copied(),
         });
     }
-    out.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+    out.sort_by(|x, y| x.t.total_cmp(&y.t));
     (out, short_args)
 }
 
@@ -1320,25 +1298,20 @@ pub(crate) fn shot_legs(
 /// method20 (0x14) 弹道终点收集（作者/他人路径共用）：shotId 配对（含 miss 的空地终点），重复 shotId 保留首条。
 pub(crate) fn collect_endpoints(packets: &[(u32, f32, &[u8])]) -> HashMap<u32, (f32, [f32; 3])> {
     let mut endpoints: HashMap<u32, (f32, [f32; 3])> = HashMap::new();
-    for (_, clock, p) in packets {
-        if p.len() < 28 {
+    for (ptype, clock, p) in packets {
+        let Some((_eid, a)) = method_args(*ptype, p, 0x14) else {
+            continue;
+        };
+        if a.len() < 16 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x14 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 16 || 12 + args_len > p.len() {
-            continue;
-        }
-        let shot_id = u32::from_le_bytes([p[12], p[13], p[14], p[15]]);
-        let a = &p[16..];
+        let shot_id = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
         endpoints.entry(shot_id).or_insert((
             *clock,
             [
-                f32::from_le_bytes([a[0], a[1], a[2], a[3]]),
                 f32::from_le_bytes([a[4], a[5], a[6], a[7]]),
                 f32::from_le_bytes([a[8], a[9], a[10], a[11]]),
+                f32::from_le_bytes([a[12], a[13], a[14], a[15]]),
             ],
         ));
     }
@@ -1369,25 +1342,18 @@ pub(crate) fn collect_direct_hits8(packets: &[(u32, f32, &[u8])]) -> Vec<DirectH
             );
             continue;
         }
-        if p.len() < 12 + 10 {
+        let Some((_eid, a)) = method_args(*t2, p, 0x08) else {
+            continue;
+        };
+        // 直击元素形态需要 hash6 六字节（a[11..17]）——a.len() < 17 不是该形态，丢弃。
+        if a.len() < 17 || a[8] != 0x01 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x08 {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        // 直击元素形态需要 hash6 六字节（a[11..17]）——args_len < 17 不是该形态，丢弃。
-        if args_len < 17 || 12 + args_len > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + args_len];
-        if a[8] != 0x01 {
-            continue;
-        }
+        let args_len = a.len();
         let victim = u32::from_le_bytes([a[4], a[5], a[6], a[7]]);
         // args = [shooter u32][victim u32][count u8][element 8B = result|cmpIndex|hash6 u48][tail 4B]
         // a[10] = 服务器下发的受击部件索引 cmpIndex（showDamageFromShot/DecodeShotSegment）
-        let component_index = if args_len >= 11 { Some(a[10]) } else { None };
+        let component_index = Some(a[10]);
         // 尾部结算伤害（args_len=21 观测形态：a[18..20] = u16 LE 伤害，a[20] = 结算状态字节）。
         // 更短/更长的其它收敛形态不带该字段 → damage=0/settled=false（fail-closed）。
         let (damage, settled) = if args_len >= 21 {
@@ -1411,7 +1377,7 @@ pub(crate) fn collect_direct_hits8(packets: &[(u32, f32, &[u8])]) -> Vec<DirectH
             victim_prop2: ang2.get(&victim).copied(),
         });
     }
-    direct_hits8.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+    direct_hits8.sort_by(|x, y| x.t.total_cmp(&y.t));
     direct_hits8
 }
 
@@ -1459,7 +1425,7 @@ pub fn collect_hit_notices(packets: &[(u32, f32, &[u8])]) -> Vec<HitNotice> {
             secondary: a.get(10).copied(),
         });
     }
-    out.sort_by(|x, y| x.clock.partial_cmp(&y.clock).unwrap());
+    out.sort_by(|x, y| x.clock.total_cmp(&y.clock));
     out
 }
 
@@ -1606,20 +1572,16 @@ pub fn collect_consumable_transitions(packets: &[(u32, f32, &[u8])]) -> Vec<Cons
             param,
         });
     }
-    out.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     // 第二遍：按 (eid, wire) 的时序标记「此前是否激活过」。state2 本身算已激活，
     // 其后 state3/state1/255 为 true；开局 state1 为 false（未使用）。
-    let mut used: HashMap<(u32, u8), bool> = HashMap::new();
+    let mut used: std::collections::HashSet<(u32, u8)> = std::collections::HashSet::new();
     for c in &mut out {
         let key = (c.eid, c.wire_code);
         if c.state == 2 {
-            used.insert(key, true);
+            used.insert(key);
         }
-        c.ever_activated = used.get(&key).copied().unwrap_or(false);
+        c.ever_activated = used.contains(&key);
     }
     out
 }
@@ -1629,38 +1591,28 @@ pub fn collect_consumable_transitions(packets: &[(u32, f32, &[u8])]) -> Vec<Cons
 pub(crate) fn collect_warnings32(packets: &[(u32, f32, &[u8])]) -> Vec<ArenaWarning32> {
     let mut warnings32: Vec<ArenaWarning32> = Vec::new();
     for (t, clock, p) in packets {
-        if *t != 32 || p.len() < 26 {
-            continue;
-        }
-        if p[4] != 0x01 {
+        if *t != 32 || (p.len() != 26 && p.len() != 27) || p[4] != 0x01 {
             continue;
         }
         // p[5..9] = bodyLength（WotbTools PROVEN：恒 == payloadLen−9，作帧完整性断言）
         let body_len = u32::from_le_bytes([p[5], p[6], p[7], p[8]]) as usize;
-        if body_len + 9 != p.len() {
+        if body_len.checked_add(9) != Some(p.len()) {
             continue;
         }
         // 尾段 6B = [shell u16][来向 yaw u16][抵达 pitch u16]（原始解码恢复）：
-        // off = len≥27 ? 13 : 12（27B 在 hash6 前多一个 01 字节）；yaw@+2 pitch@+4
-        let off = if p.len() >= 27 { 13 } else { 12 };
-        let u = |k: usize| u16::from_le_bytes([p[off + k], p[off + k + 1]]) as f32;
-        let inc_yaw = (u(2) - 32768.0) / 32768.0 * std::f32::consts::PI;
-        let inc_pitch = (u(4) - 32768.0) / 32768.0 * (std::f32::consts::FRAC_PI_2);
-        let (hash6, seg_bytes) = if p.len() == 26 {
-            ([p[12], p[13], p[14], p[15], p[16], p[17]], &p[18..26])
-        } else if p.len() == 27 {
-            ([p[13], p[14], p[15], p[16], p[17], p[18]], &p[19..27])
-        } else {
-            continue;
-        };
+        // 26B 从 12 起，27B 在 hash6 前多一个 01 字节从 13 起；紧随 8B segment。
+        let off = p.len() - 14;
+        let hash6: [u8; 6] = p[off..off + 6].try_into().unwrap();
+        let seg_bytes = &p[off + 6..off + 14];
+        let u = |k: usize| u16::from_le_bytes([hash6[k], hash6[k + 1]]) as f32;
         warnings32.push(ArenaWarning32 {
             t: *clock,
             eid: u32::from_le_bytes([p[0], p[1], p[2], p[3]]),
             result: seg_bytes[0],
             segment: u64::from_le_bytes(seg_bytes.try_into().unwrap()),
             hash6,
-            inc_yaw,
-            inc_pitch,
+            inc_yaw: (u(2) - 32768.0) / 32768.0 * std::f32::consts::PI,
+            inc_pitch: (u(4) - 32768.0) / 32768.0 * std::f32::consts::FRAC_PI_2,
         });
     }
     warnings32
@@ -1676,18 +1628,13 @@ pub(crate) fn collect_terrain_impacts(
     packets: &[(u32, f32, &[u8])],
 ) -> HashMap<u32, (u32, TerrainImpactData)> {
     let mut terrain_impacts: HashMap<u32, (u32, TerrainImpactData)> = HashMap::new();
-    for (_, _, p) in packets {
-        if p.len() < 46 {
+    for (ptype, _, p) in packets {
+        let Some((_eid, a)) = method_args(*ptype, p, 0x1b) else {
+            continue;
+        };
+        if a.len() < 34 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x1b {
-            continue;
-        }
-        let args_len = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if args_len < 34 || 12 + args_len > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + args_len];
         let f = |o: usize| f32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
         terrain_impacts
             .entry(u32::from_le_bytes([a[0], a[1], a[2], a[3]]))
@@ -1720,10 +1667,7 @@ pub(crate) fn decoded_target_gun_pitch(
     let bearing = bearing?;
     if let Some(w) = prefer {
         if w.eid == victim {
-            let err = ((w.inc_yaw - bearing + std::f32::consts::PI)
-                .rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI)
-                .abs();
+            let err = wrap_pi(w.inc_yaw - bearing).abs();
             if err <= super::shots::INC_YAW_TOL && w.inc_pitch.to_degrees().abs() <= 30.0 {
                 return Some((w.inc_pitch, w.inc_yaw));
             }
@@ -1737,9 +1681,7 @@ pub(crate) fn decoded_target_gun_pitch(
         if w.t > end_time + 0.1 || w.t <= end_time - 3.0 {
             continue;
         }
-        let err = ((w.inc_yaw - bearing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI)
-            .abs();
+        let err = wrap_pi(w.inc_yaw - bearing).abs();
         if err > super::shots::INC_YAW_TOL {
             continue;
         }
@@ -1799,7 +1741,7 @@ pub(crate) fn derive_dmg_losses(
             }
         }
     }
-    dmg_losses.sort_by(|a, b| a.t_cur.partial_cmp(&b.t_cur).unwrap());
+    dmg_losses.sort_by(|a, b| a.t_cur.total_cmp(&b.t_cur));
     dmg_losses
 }
 
@@ -1815,7 +1757,6 @@ pub(crate) fn assign_dmg_losses(
 ) -> HashMap<usize, (u32, u16)> {
     let mut out: HashMap<usize, (u32, u16)> = HashMap::new();
     for lo in losses {
-        let mut best: Option<usize> = None; // 发射序号（同钟多发取发射序最小者）
         for (si, s) in shots.iter().enumerate() {
             let Some((end_time, shooter, victim)) = *s else {
                 continue;
@@ -1823,18 +1764,12 @@ pub(crate) fn assign_dmg_losses(
             if victim != lo.victim || shooter != lo.source {
                 continue;
             }
-            if (end_time - lo.t_cur).abs() > 1e-6 {
+            if (end_time - lo.t_cur).abs() > 1e-6 || out.contains_key(&si) {
                 continue;
             }
-            if out.contains_key(&si) {
-                continue;
-            }
-            if best.is_none_or(|b| si < b) {
-                best = Some(si);
-            }
-        }
-        if let Some(si) = best {
+            // 按发射序号升序扫描，首个未消费匹配即发射序最小者
             out.insert(si, (lo.dmg, lo.hp_cur));
+            break;
         }
     }
     out
@@ -1934,11 +1869,7 @@ pub(crate) fn tick_at(tick_timeline: &[(f32, u8)], t: f32) -> f32 {
     }
     let dv = ((v1 as i32 - v0 as i32) & 0xFF) as f32;
     let dv = if dv > 128.0 { dv - 256.0 } else { dv };
-    let dt = t1 - t0;
-    if dt <= 0.0 {
-        return v0 as f32;
-    }
-    v0 as f32 + dv * (t - t0) / dt
+    v0 as f32 + dv * (t - t0) / (t1 - t0)
 }
 
 /// [`tick_at`] 的锚定变体：type=36 全值（clock, value）存在时，把启发式展开的相对值
@@ -2043,19 +1974,15 @@ fn parse_create_armors_states(p: &[u8]) -> Option<u8> {
 }
 
 fn record_armor_state_point(
-    tracks: &mut HashMap<u32, RawArmorStateTrack>,
-    order: &mut Vec<u32>,
+    tracks: &mut std::collections::BTreeMap<u32, RawArmorStateTrack>,
     eid: u32,
     clock: f32,
     state: u8,
 ) {
-    let tr = tracks.entry(eid).or_insert_with(|| {
-        order.push(eid);
-        RawArmorStateTrack {
-            eid,
-            t: Vec::new(),
-            state: Vec::new(),
-        }
+    let tr = tracks.entry(eid).or_insert_with(|| RawArmorStateTrack {
+        eid,
+        t: Vec::new(),
+        state: Vec::new(),
     });
     tr.t.push(clock);
     tr.state.push(state);
@@ -2067,33 +1994,32 @@ fn record_armor_state_point(
 /// **全零轨道（全程默认态）丢弃**——与消费方"缺轨道 = 默认态"语义等价，
 /// 不给每辆静态车发单点噪声轨道。
 pub fn collect_armor_state_tracks(packets: &[(u32, f32, &[u8])]) -> Vec<RawArmorStateTrack> {
-    let mut tracks: HashMap<u32, RawArmorStateTrack> = HashMap::new();
-    let mut order: Vec<u32> = Vec::new();
+    let mut tracks: std::collections::BTreeMap<u32, RawArmorStateTrack> =
+        std::collections::BTreeMap::new();
     for (ptype, clock, p) in packets {
         match *ptype {
             5 if p.len() > 40 => {
                 if let Some(state) = parse_create_armors_states(p) {
                     let eid = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                    record_armor_state_point(&mut tracks, &mut order, eid, *clock, state);
+                    record_armor_state_point(&mut tracks, eid, *clock, state);
                 }
             }
             7 if p.len() >= 13 && u32::from_le_bytes([p[4], p[5], p[6], p[7]]) == 16 => {
                 let vlen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-                if vlen == 0 || 12 + vlen > p.len() {
+                let Some(end) = 12usize.checked_add(vlen).filter(|&e| vlen > 0 && e <= p.len())
+                else {
                     continue; // 截断帧：无法读出完整载荷，丢弃（形状未闭合不猜）
-                }
-                if let Some(state) = decode_armors_states(&p[12..12 + vlen]) {
+                };
+                if let Some(state) = decode_armors_states(&p[12..end]) {
                     let eid = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                    record_armor_state_point(&mut tracks, &mut order, eid, *clock, state);
+                    record_armor_state_point(&mut tracks, eid, *clock, state);
                 }
             }
             _ => {}
         }
     }
-    order.sort_unstable();
-    order
-        .into_iter()
-        .filter_map(|eid| tracks.remove(&eid))
+    tracks
+        .into_values()
         .filter(|tr| tr.state.iter().any(|&s| s != 0))
         .collect()
 }
@@ -2967,6 +2893,12 @@ mod loadout_tests {
         assert_eq!(consumable_slot_of(&v, 0x0E), None, "给养不占消耗品槽");
         assert_eq!(consumable_slot_of(&v, 0x67), None, "模式能力不占消耗品槽");
         assert_eq!(consumable_slot_of(&v, 0xFE), None, "未知线码不猜槽位");
+    }
+
+    #[test]
+    fn short_type5_packet_does_not_panic() {
+        let packets: Vec<(u32, f32, &[u8])> = vec![(5, 1.0, &[]), (5, 2.0, &[1, 2, 3])];
+        assert!(collect_vehicle_loadout(&packets).is_empty());
     }
 }
 

@@ -68,6 +68,13 @@ pub fn frame_packets(data: &[u8]) -> Result<Vec<RawPacket>> {
     Ok(packets)
 }
 
+/// 把原始包切片映射为各收集器/管线通用的 `(packet_type, clock_secs, payload)` 元组流。
+pub fn packet_tuples(raw: &[RawPacket]) -> Vec<(u32, f32, &[u8])> {
+    raw.iter()
+        .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
+        .collect()
+}
+
 /// 测试助手：把 crate `Replay::read_data()` 的反序列化产物映射为 `(type, clock, payload)`
 /// 元组流（映射式与本库管线一致；仅 ignored 探针测试用——管线一律走 [`read_raw_packets`]，
 /// 不吃 crate 反序列化，见本文件头注的连坐说明）。

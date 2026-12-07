@@ -86,9 +86,15 @@ impl DvplFile {
             1 | 2 => lz4_decompress(payload, decoded_size)?,
             3 => {
                 use std::io::Read;
-                let mut decoder = flate2::read::ZlibDecoder::new(payload);
+                let mut decoder =
+                    flate2::read::ZlibDecoder::new(payload).take((MAX_DECODED_SIZE + 1) as u64);
                 let mut buf = Vec::with_capacity(decoded_size);
                 decoder.read_to_end(&mut buf)?;
+                if buf.len() > MAX_DECODED_SIZE {
+                    return Err(anyhow!(
+                        "DVPL zlib stream exceeds cap {MAX_DECODED_SIZE}"
+                    ));
+                }
                 buf
             }
             // 上面的 comp_type > 3 已拦掉未知类型，此处为穷尽性兜底
@@ -222,7 +228,6 @@ pub struct CollisionData {
     pub gun_bbox: Option<BoundingBox>,
     pub chassis_bbox: Option<BoundingBox>,
     pub average_thickness_hull: Option<f32>,
-    pub average_thickness_turret: Option<f32>,
     #[serde(default)]
     pub hull_points: Option<[f32; 3]>,
     #[serde(default)]
@@ -306,13 +311,10 @@ impl ArmorModel {
     }
 }
 
-/// 装甲板标签匹配（`<armor_N>厚度`），进程内只编译一次。
-static ARMOR_PLATE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"<armor_(\d+)>\s*(\d+(?:\.\d+)?)").expect("armor plate regex should compile")
-});
-
 /// 遍历 `<armor_N>VALUE</armor_N>` 装甲板：厚度入 plates；板内容含 vehicleDamageFactor
 /// 的（spaced 装甲）记入 spaced。hull / turret / gun 三处装甲块解析共用。
+///
+/// 纯 `&str` 扫描等价于正则 `<armor_(\d+)>\s*(\d+(?:\.\d+)?)`（省去整棵 `regex` 依赖）。
 fn parse_armor_plates(
     armor_block: &str,
 ) -> (
@@ -321,19 +323,44 @@ fn parse_armor_plates(
 ) {
     let mut plates = std::collections::BTreeMap::new();
     let mut spaced = std::collections::BTreeSet::new();
-    for cap in ARMOR_PLATE_RE.captures_iter(armor_block) {
-        let plate_id = cap.get(1).unwrap().as_str().to_string();
-        let thickness: f32 = cap.get(2).unwrap().as_str().parse().unwrap_or(0.0);
-        plates.insert(plate_id.clone(), thickness);
-        let plate_end =
-            armor_block[cap.get(0).unwrap().end()..].find(&format!("</armor_{}>", plate_id));
-        if let Some(end_pos) = plate_end {
-            let plate_content =
-                &armor_block[cap.get(0).unwrap().end()..cap.get(0).unwrap().end() + end_pos];
-            if plate_content.contains("vehicleDamageFactor") {
-                spaced.insert(plate_id);
+    let mut pos = 0;
+    while let Some(rel) = armor_block[pos..].find("<armor_") {
+        let id_start = pos + rel + "<armor_".len();
+        let id_len = armor_block[id_start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if id_len == 0 || !armor_block[id_start + id_len..].starts_with('>') {
+            pos = id_start + id_len;
+            continue;
+        }
+        let plate_id = &armor_block[id_start..id_start + id_len];
+        let after_gt = id_start + id_len + 1;
+        let trimmed = armor_block[after_gt..].trim_start();
+        let num_start = after_gt + (armor_block[after_gt..].len() - trimmed.len());
+        let int_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if int_len == 0 {
+            pos = num_start;
+            continue;
+        }
+        let mut num_len = int_len;
+        if let Some(after_dot) = trimmed[int_len..].strip_prefix('.') {
+            let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if frac_len > 0 {
+                num_len += 1 + frac_len;
             }
         }
+        let match_end = num_start + num_len;
+        let thickness: f32 = armor_block[num_start..match_end].parse().unwrap_or(0.0);
+        let plate_id_str = plate_id.to_string();
+        plates.insert(plate_id_str.clone(), thickness);
+        let close_tag = format!("</armor_{plate_id}>");
+        if let Some(end_pos) = armor_block[match_end..].find(&close_tag) {
+            if armor_block[match_end..match_end + end_pos].contains("vehicleDamageFactor") {
+                spaced.insert(plate_id_str);
+            }
+        }
+        pos = match_end;
     }
     (plates, spaced)
 }
@@ -499,7 +526,6 @@ impl CollisionData {
             gun_bbox: None,
             chassis_bbox: None,
             average_thickness_hull: None,
-            average_thickness_turret: None,
             hull_points: None,
             turret_points: None,
             gun_points: None,
@@ -544,20 +570,22 @@ impl CollisionData {
     }
 }
 
-/// 解析某部件的 min/max 包围盒（限 400 字符搜索范围）。
+/// 解析某部件的 min/max 包围盒（限 400 字节搜索范围）。
+/// 段名必须命中**真段头**（见 [`find_section_header`]）——否则 averageThickness 块的
+/// 厚度引用行（`turret_01: 186.08`）会抢先命中，400 字节窗口抓到后续段（常为 chassis）的包围盒。
 fn parse_section_bbox(text: &str, section_name: &str) -> Option<BoundingBox> {
-    parse_section_bbox_from(text, 0, section_name)
+    parse_bbox_at(text, find_section_header(text, section_name)?)
 }
 
-/// 从 `from` 偏移起找段名并解析 min/max 包围盒（供同段名多处出现时按位置区分）。
-/// 段名必须命中**真段头**（见 [`find_section_header`]）——否则 averageThickness 块的
-/// 厚度引用行（`turret_01: 186.08`）会抢先命中，400 字符窗口抓到后续段（常为 chassis）的包围盒。
-fn parse_section_bbox_from(text: &str, from: usize, section_name: &str) -> Option<BoundingBox> {
-    let section_idx = find_section_header(text.get(from..)?, section_name)? + from;
+/// 从已定位的段头偏移 `section_idx` 起解析 min/max 包围盒。
+fn parse_bbox_at(text: &str, section_idx: usize) -> Option<BoundingBox> {
     let section = section_window(text, section_idx);
 
     let min_idx = section.find("min:")?;
     let max_idx = section.find("max:")?;
+    if max_idx < min_idx + 4 {
+        return None;
+    }
 
     let min_str = &section[min_idx + 4..max_idx];
     let max_str = &section[max_idx + 4..];
@@ -575,15 +603,18 @@ fn parse_section_bbox_from(text: &str, from: usize, section_name: &str) -> Optio
     Some(BoundingBox { min, max })
 }
 
+/// 冒号后仅空白直至行尾 → 真段头（排除 `turret_01: 186.08` 等厚度引用行）。
+fn is_header_tail(after_colon: &str) -> bool {
+    let tail = after_colon.trim_start_matches([' ', '\t']);
+    tail.starts_with('\n') || tail.starts_with("\r\n")
+}
+
 /// `name`（含冒号）首次作为**真段头**出现的偏移：冒号后仅空白直至行尾。
-/// 排除 averageThickness 块里的厚度引用行（`turret_01: 186.08`——冒号后跟数值）；
-/// 与 [`parse_numbered_section_bboxes`] 的头行判定同规则。
 fn find_section_header(text: &str, name: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(rel) = text[from..].find(name) {
         let idx = from + rel;
-        let tail = text[idx + name.len()..].trim_start_matches([' ', '\t']);
-        if tail.starts_with('\n') || tail.starts_with("\r\n") {
+        if is_header_tail(&text[idx + name.len()..]) {
             return Some(idx);
         }
         from = idx + name.len();
@@ -592,8 +623,7 @@ fn find_section_header(text: &str, name: &str) -> Option<usize> {
 }
 
 /// 收集 collision 段内全部 `turret_NN:` / `gun_NN:` 部件头及其包围盒。
-/// 头行判定 = 名称+节点号后紧跟冒号且行尾（排除 hull 段 averageThickness 里的
-/// `turret_02: 186.08` 引用行——那行冒号后跟数值，不是行尾）。
+/// 头行判定与 [`find_section_header`] 同规（排除 averageThickness 块里的厚度引用行）。
 pub(crate) fn parse_numbered_section_bboxes(text: &str, prefix: &str) -> Vec<NumberedBBox> {
     let mut out: Vec<NumberedBBox> = Vec::new();
     let mut search_from = 0;
@@ -608,16 +638,13 @@ pub(crate) fn parse_numbered_section_bboxes(text: &str, prefix: &str) -> Vec<Num
         let Ok(node) = after[..digits].parse::<u32>() else {
             continue;
         };
-        let rest = &after[digits..];
-        let is_header = rest.starts_with(":\n")
-            || rest.starts_with(":\r\n")
-            || rest.starts_with(':') && rest[1..].trim_start_matches('\r').starts_with('\n');
-        if !is_header {
+        let Some(after_colon) = after[digits..].strip_prefix(':') else {
+            continue;
+        };
+        if !is_header_tail(after_colon) {
             continue;
         }
-        // 段名用原始数字串（YAML 零填充：turret_02: 而非 turret_2:）；node 存数值供 models.pb 匹配
-        let name = format!("{prefix}{}:", &after[..digits]);
-        if let Some(bb) = parse_section_bbox_from(text, idx, &name) {
+        if let Some(bb) = parse_bbox_at(text, idx) {
             if !out.iter().any(|n| n.node == node) {
                 out.push(NumberedBBox { node, bbox: bb });
             }
@@ -1044,21 +1071,34 @@ collision:
         assert!(ok > 0, "目录里没有可解码的 DVPL：{}", dir.display());
         assert!(failed.is_empty(), "{} 个合法客户端文件被拒", failed.len());
     }
-}
 
-/// 未知 DVPL 压缩类型的诊断守护：必须报"不支持"，不得被下游的长度/CRC 校验报成"损坏"。
-#[cfg(test)]
-mod dvpl_type_tests {
-    use super::*;
+    /// 倒序的 max:/min: 不得切片 panic，返回 None。
+    #[test]
+    fn reversed_max_before_min_returns_none_without_panic() {
+        let yaml = "collision:\n  hull:\n    max: [1.0, 2.0, 3.0]\n    min: [-1.0, -2.0, -3.0]\n";
+        let c = CollisionData::parse_from_yaml(yaml).expect("parse");
+        assert!(c.hull_bbox.is_none());
+    }
 
-    fn blob(comp_type: u32, decoded_size: u32, payload: &[u8]) -> Vec<u8> {
-        let mut out = payload.to_vec();
-        out.extend_from_slice(&decoded_size.to_le_bytes());
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
-        out.extend_from_slice(&comp_type.to_le_bytes());
-        out.extend_from_slice(b"DVPL");
-        out
+    /// 纯 `&str` 装甲板扫描边界：整数/小数/空白/spaced/畸形标签。
+    #[test]
+    fn armor_plates_scanner_matches_edge_cases() {
+        let block = "\
+<armor_1> 62.5 </armor_1>\
+<armor_2>100</armor_2>\
+<armor_3>15.25<vehicleDamageFactor>0.0</vehicleDamageFactor></armor_3>\
+<armor_4>12.</armor_4>\
+<armor_x>99</armor_x>\
+<armor_5>notnum</armor_5>";
+        let (plates, spaced) = parse_armor_plates(block);
+        assert_eq!(plates.get("1"), Some(&62.5));
+        assert_eq!(plates.get("2"), Some(&100.0));
+        assert_eq!(plates.get("3"), Some(&15.25));
+        assert_eq!(plates.get("4"), Some(&12.0));
+        assert!(!plates.contains_key("x"));
+        assert!(!plates.contains_key("5"));
+        assert!(spaced.contains("3"));
+        assert_eq!(spaced.len(), 1);
     }
 
     /// type 4（外部资料：分块 LZ4）的 footer 长度/CRC 不具权威性——先判类型，
@@ -1067,21 +1107,14 @@ mod dvpl_type_tests {
     fn unknown_type_reports_unsupported_not_corrupt() {
         // 故意把 encoded_size 写错成 4096，模拟真实 type 4 的 footer 形态
         let payload = b"payload bytes";
-        let mut b = blob(4, 9, payload);
+        let mut b = dvpl_blob(4, 9, payload);
         let n = b.len();
         b[n - 20 + 4..n - 20 + 8].copy_from_slice(&4096u32.to_le_bytes());
-        // 不用 expect_err：它要求 T: Debug，而 DvplFile 不派生 Debug（避免失败输出
-        // 把整块载荷字节倒出来）——加个显式分支
-        let msg = match DvplFile::parse(&b) {
-            Ok(_) => panic!("type 4 应被拒，实际解出成功"),
-            Err(e) => e.to_string(),
-        };
+        let msg = parse_err(&b);
         assert!(
             msg.contains("Unsupported DVPL compression type 4"),
             "应报不支持类型，实际: {msg}"
         );
-        // 判据是"不得出现长度/CRC **不匹配**"这类误导性结论（消息里的解释文字本身含
-        // "CRC" 字样，不能按单词判）
         assert!(
             !msg.contains("mismatch"),
             "不得报成误导性的长度/CRC 错: {msg}"
@@ -1091,30 +1124,10 @@ mod dvpl_type_tests {
     /// 已知类型不受影响：type 3 走 zlib，正常解出。
     #[test]
     fn known_types_still_decode() {
-        use flate2::write::ZlibEncoder;
-        use std::io::Write;
         let text = b"zlib payload for type 3 round trip";
-        let mut e = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        e.write_all(text).unwrap();
-        let z = e.finish().unwrap();
-        let f = DvplFile::parse(&blob(3, text.len() as u32, &z)).expect("type 3 应解出");
+        let z = zlib(text);
+        let f = DvplFile::parse(&dvpl_blob(3, text.len() as u32, &z)).expect("type 3 应解出");
         assert_eq!(f.data, text);
-    }
-}
-
-/// 解压分配上限守护。
-#[cfg(test)]
-mod dvpl_cap_tests {
-    use super::*;
-
-    fn blob(comp_type: u32, decoded_size: u32, payload: &[u8]) -> Vec<u8> {
-        let mut out = payload.to_vec();
-        out.extend_from_slice(&decoded_size.to_le_bytes());
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
-        out.extend_from_slice(&comp_type.to_le_bytes());
-        out.extend_from_slice(b"DVPL");
-        out
     }
 
     /// footer 自述的 decoded_size 超过 512 MiB 上限 → 拒绝，且**在分配之前**拒绝。
@@ -1122,11 +1135,8 @@ mod dvpl_cap_tests {
     #[test]
     fn decoded_size_over_cap_is_rejected() {
         let payload = b"tiny";
-        let b = blob(0, u32::MAX, payload); // 自述 4 GiB
-        let msg = match DvplFile::parse(&b) {
-            Ok(_) => panic!("超过上限应被拒"),
-            Err(e) => e.to_string(),
-        };
+        let b = dvpl_blob(0, u32::MAX, payload); // 自述 4 GiB
+        let msg = parse_err(&b);
         assert!(msg.contains("exceeds cap"), "err = {msg}");
     }
 
@@ -1134,7 +1144,7 @@ mod dvpl_cap_tests {
     #[test]
     fn size_within_cap_still_decodes() {
         let payload = b"within cap";
-        let f = DvplFile::parse(&blob(0, payload.len() as u32, payload)).expect("应解出");
+        let f = DvplFile::parse(&dvpl_blob(0, payload.len() as u32, payload)).expect("应解出");
         assert_eq!(f.data, payload);
     }
 }

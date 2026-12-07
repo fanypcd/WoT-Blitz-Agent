@@ -1,6 +1,6 @@
 //! 3D 查看器与资产端点的 HTTP 面（自 wargaming/viewer.rs 收敛——表现层归 web/，
 //! 见架构债文档第 3 节）：查看器路由、GLB/坦克图片的缓存-下载-伺服链、
-//! 坦克数据/弹表/穿透判定端点、热力图就绪门控。
+//! 坦克数据/弹表/穿透判定端点。
 
 use std::path::Path;
 
@@ -9,14 +9,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use crate::wargaming::heatmap_ready::{mark_session_ready, session_ready};
 use crate::wargaming::penetration::{self, PenetrationRequest};
-use crate::wargaming::tank_configs::{model_cache_path, set_global_resolver, tank_data_value};
+use crate::wargaming::tank_configs::{
+    model_cache_path, set_global_resolver, tank_data_value, GLB_CACHE_DIR,
+};
 use crate::wargaming::tank_resolver::TankResolver;
 
-const GLB_CACHE_DIR: &str = "cache/models";
 const GLB_FILES: [&str; 2] = ["collision.glb", "model.glb"];
 
+#[cfg(target_os = "linux")]
 pub(crate) fn wsl_ip() -> String {
     std::process::Command::new("hostname")
         .arg("-I")
@@ -25,6 +26,11 @@ pub(crate) fn wsl_ip() -> String {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|s| s.split_whitespace().next().map(|s| s.to_string()))
         .unwrap_or_else(|| "localhost".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn wsl_ip() -> String {
+    "localhost".to_string()
 }
 
 pub fn build_viewer_router(
@@ -75,8 +81,6 @@ pub fn build_viewer_router(
         .route("/api/tank_image/{tank_id}", get(tank_image_handler))
         .route("/api/shells/{tank_id}", get(shells_handler))
         .route("/api/penetrate", post(penetrate_handler))
-        .route("/api/hold", get(hold_handler))
-        .route("/api/ready", get(ready_handler))
         .with_state(())
 }
 
@@ -98,14 +102,6 @@ pub(crate) async fn ensure_glb_bytes(tank_id: u32, filename: &str) -> Result<Vec
             "[glb-cache] 缓存文件损坏（缺 glTF magic），重新下载: {}",
             cache_path.display()
         );
-    }
-    // 宿主内置资产兜底（宿主注入 reader 时生效）：直读不落盘，免大文件复制
-    if let Some(bytes) =
-        crate::data::read_embedded(&format!("data/cache/models/{tank_id}/{filename}"))
-    {
-        if bytes.starts_with(b"glTF") {
-            return Ok(bytes);
-        }
     }
 
     let url = format!("https://api.blitzkit.app/tanks/{}/{}", tank_id, filename);
@@ -152,20 +148,24 @@ pub(crate) async fn ensure_glb_bytes(tank_id: u32, filename: &str) -> Result<Vec
     // curl（不同 TLS 栈）可完整拉取同一资源。
     eprintln!("[glb-cache] reqwest 失败，尝试系统 curl 回退...");
     let tmp_path = cache_path.with_extension("download");
-    // tokio 异步子进程：同步 output() 会在 async worker 上阻塞最长 --max-time 180s
-    let out = tokio::process::Command::new("curl")
-        .args([
-            "-sfL",
-            "--max-time",
-            "180",
-            "-o",
-            tmp_path.to_string_lossy().as_ref(),
-            &url,
-        ])
-        .output()
-        .await;
+    let tmp_arg = tmp_path.clone();
+    let url_arg = url.clone();
+    // 放到 blocking 线程池执行同步子进程：不阻塞 async worker，也无需 tokio 的 process 特性
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("curl")
+            .args([
+                "-sfL",
+                "--max-time",
+                "180",
+                "-o",
+                tmp_arg.to_string_lossy().as_ref(),
+                &url_arg,
+            ])
+            .output()
+    })
+    .await;
     match out {
-        Ok(o) if o.status.success() && tmp_path.exists() => match std::fs::read(&tmp_path) {
+        Ok(Ok(o)) if o.status.success() && tmp_path.exists() => match std::fs::read(&tmp_path) {
             Ok(bytes) if !bytes.is_empty() && bytes.starts_with(b"glTF") => {
                 let _ = std::fs::create_dir_all(&cache_dir);
                 let _ = std::fs::write(&cache_path, &bytes);
@@ -183,7 +183,7 @@ pub(crate) async fn ensure_glb_bytes(tank_id: u32, filename: &str) -> Result<Vec
             Ok(_) => last_err = "curl 回退：响应体为空".to_string(),
             Err(e) => last_err = format!("curl 回退：读取失败 {}", e),
         },
-        Ok(o) => {
+        Ok(Ok(o)) => {
             last_err = format!(
                 "curl 回退失败（exit {:?}: {}）",
                 o.status.code(),
@@ -193,7 +193,8 @@ pub(crate) async fn ensure_glb_bytes(tank_id: u32, filename: &str) -> Result<Vec
                     .collect::<String>()
             );
         }
-        Err(e) => last_err = format!("curl 回退不可用: {}", e),
+        Ok(Err(e)) => last_err = format!("curl 回退不可用: {}", e),
+        Err(e) => last_err = format!("curl 回退任务失败: {}", e),
     }
     let _ = std::fs::remove_file(&tmp_path);
     Err(format!(
@@ -229,7 +230,7 @@ pub(crate) async fn tank_image_handler(
     }
 
     let url = format!("https://api.blitzkit.app/tanks/{}/icons/big.webp", tank_id);
-    match reqwest::get(&url).await {
+    match glb_http_client().get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.bytes().await {
             Ok(bytes) => {
                 let vec = bytes.to_vec();
@@ -319,14 +320,9 @@ pub(crate) async fn shells_handler(
     // 以及列表 `shells` 同档；取初始炮会与同屏渲染的顶级炮塔装甲对不上。
     // 口径/转正角/跳弹角随弹透出（等效厚度判定输入，缺项消费方按 0° 兜底）。
     let result: Value = crate::wargaming::blitzkit::tank_full(tank_id)
-        .and_then(|t| t.turrets.last().and_then(|tur| tur.guns.last()).map(|g| {
+        .and_then(|t| t.top_gun().map(|g| {
             // 口径权威 = 弹表自带弹径（与 configs[].caliber 同源）；无弹径即 null，不按炮名猜。
-            let caliber_mm = g
-                .shells
-                .iter()
-                .map(|s| s.caliber)
-                .find(|c| *c > 0.0)
-                .map(|c| c.round() as u32);
+            let caliber_mm = g.caliber_mm();
             let shells: Vec<Value> = g.shells.iter().map(|s| json!({
                 "type": s.shell_type,
                 // 全局弹种 id（与回放 shell_id 同域）：射击复现按 shell_id 反查槽位弹种用。
@@ -345,34 +341,4 @@ pub(crate) async fn shells_handler(
         }))
         .unwrap_or(json!({ "caliber": null, "shells": [] }));
     Json(result)
-}
-
-// ---------- 热力图截图就绪门控（自 wargaming/heatmap_ready.rs 收敛 HTTP 面） ----------
-/// GET /api/hold?sess=X —— 长轮询：挂起直到会话就绪或超时（60s）。
-/// 挂起的 XHR 扣住 Chrome 虚拟时间，让截图等待模型加载 + 热力图渲染。
-pub async fn hold_handler(
-    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let sess = q.get("sess").map(|s| s.as_str()).unwrap_or("");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        if session_ready(sess) {
-            return "ready".into_response();
-        }
-        if std::time::Instant::now() >= deadline {
-            return "timeout".into_response();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    }
-}
-
-/// GET /api/ready?sess=X —— 页面通知服务器：热力图已渲染完成。
-pub async fn ready_handler(
-    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let sess = q.get("sess").map(|s| s.as_str()).unwrap_or("");
-    mark_session_ready(sess);
-    "ok".into_response()
 }

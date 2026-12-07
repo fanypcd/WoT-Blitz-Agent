@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::wargaming::dvpl::BoundingBox;
 
 // BlitzKit tanks.pb / models.pb 自实现 Protobuf 解析器：逐字段解析二进制
-// 坦克数据库（tier/类型/国家/名称/血量/炮塔/主炮），支持批量下载封面图。
+// 坦克数据库（tier/类型/国家/名称/血量/炮塔/主炮）。
 
 const PB_URL: &str = "https://api.blitzkit.app/definitions/tanks.pb";
 /// BlitzKit `models.pb` 模型定义文件的下载地址（含炮塔/主炮→模型节点编号的权威映射）。
@@ -17,6 +17,10 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
     fn varint(&mut self) -> Result<u64> {
         let mut result: u64 = 0;
         let mut shift = 0u32;
@@ -34,14 +38,37 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn u32(&mut self) -> Result<u32> {
+        Ok(self.varint()? as u32)
+    }
+
     fn bytes(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self.pos + len;
-        if end > self.buf.len() {
-            anyhow::bail!("pb truncated (len)");
-        }
+        let end = self
+            .pos
+            .checked_add(len)
+            .filter(|&e| e <= self.buf.len())
+            .context("pb truncated (len)")?;
         let out = &self.buf[self.pos..end];
         self.pos = end;
         Ok(out)
+    }
+
+    fn len_bytes(&mut self) -> Result<&'a [u8]> {
+        let len = self.varint()? as usize;
+        self.bytes(len)
+    }
+
+    fn string(&mut self) -> Result<String> {
+        Ok(String::from_utf8_lossy(self.len_bytes()?).into_owned())
+    }
+
+    fn f32(&mut self) -> Result<f32> {
+        let b = self.bytes(4)?;
+        Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn f64(&mut self) -> Result<f64> {
+        Ok(self.f32()? as f64)
     }
 
     fn tag(&mut self) -> Option<Result<(u32, u8)>> {
@@ -49,7 +76,7 @@ impl<'a> Reader<'a> {
             return None;
         }
         Some((|| {
-            let t = self.varint()? as u32;
+            let t = self.u32()?;
             Ok((t >> 3, (t & 7) as u8))
         })())
     }
@@ -63,8 +90,7 @@ impl<'a> Reader<'a> {
                 self.bytes(8)?;
             }
             2 => {
-                let l = self.varint()? as usize;
-                self.bytes(l)?;
+                self.len_bytes()?;
             }
             5 => {
                 self.bytes(4)?;
@@ -75,8 +101,42 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 下载 BlitzKit `tanks.pb` + `models.pb` 到 data/ 目录（`fetch-blitzkit` 命令）。
-/// tanks.pb 是唯一坦克数据源；models.pb 提供炮塔/主炮→模型节点编号的权威映射。
+/// 解析 protobuf `map<uint32, Message>` 条目：`{1: varint u32, 2: bytes}`。
+fn parse_map_entry_u32_bytes(buf: &[u8]) -> Result<(Option<u32>, Option<&[u8]>)> {
+    let mut r = Reader::new(buf);
+    let (mut key, mut val) = (None, None);
+    while let Some(res) = r.tag() {
+        let (f, w) = res?;
+        match (f, w) {
+            (1, 0) => key = Some(r.u32()?),
+            (2, 2) => val = Some(r.len_bytes()?),
+            _ => r.skip_field(w)?,
+        }
+    }
+    Ok((key, val))
+}
+
+/// 解析三元 fixed32 float 消息（field1/2/3；缺失分量记 0，全缺返回 None）。
+/// 用于 Vector3 / InitialRotationInfo / PitchExtremaInfo / 弹夹三元组。
+fn parse_f32_triple(buf: &[u8]) -> Result<Option<[f32; 3]>> {
+    let mut r = Reader::new(buf);
+    let mut v = [0.0f32; 3];
+    let mut any = false;
+    while let Some(res) = r.tag() {
+        let (f, w) = res?;
+        match (f, w) {
+            (1..=3, 5) => {
+                v[(f - 1) as usize] = r.f32()?;
+                any = true;
+            }
+            _ => r.skip_field(w)?,
+        }
+    }
+    Ok(any.then_some(v))
+}
+
+/// 从 BlitzKit CDN 下载 `tanks.pb` + `models.pb` 到 data/ 目录（`fetch-blitzkit` 命令；
+/// 现役流程由本机客户端编码生成，此命令作对照/兜底）。
 pub async fn fetch_and_save(output: &Path) -> Result<usize> {
     eprintln!("Downloading {} ...", PB_URL);
     let resp = reqwest::get(PB_URL).await?.error_for_status()?;
@@ -183,6 +243,17 @@ pub struct GunData {
     pub reload: GunReload,
 }
 
+impl GunData {
+    /// 权威口径（mm，四舍五入整数）：取弹表首个 >0 的弹径；无弹径返回 None，不从炮名猜。
+    pub fn caliber_mm(&self) -> Option<u32> {
+        self.shells
+            .iter()
+            .map(|s| s.caliber)
+            .find(|c| *c > 0.0)
+            .map(|c| c.round() as u32)
+    }
+}
+
 /// 一个引擎（来自坦克条目 field21）。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineData {
@@ -249,6 +320,28 @@ pub struct TankFullData {
     pub turrets: Vec<TurretData>,
     pub engines: Vec<EngineData>,
     pub tracks: Vec<TrackData>,
+}
+
+impl TankFullData {
+    /// 顶级炮塔（库存→顶级序的末位）。
+    pub fn top_turret(&self) -> Option<&TurretData> {
+        self.turrets.last()
+    }
+
+    /// 顶级炮塔的顶级主炮。
+    pub fn top_gun(&self) -> Option<&GunData> {
+        self.top_turret().and_then(|t| t.guns.last())
+    }
+
+    /// 顶级履带。
+    pub fn top_track(&self) -> Option<&TrackData> {
+        self.tracks.last()
+    }
+
+    /// 基准总血量 = 车体 health + 顶级炮塔 health（不含强化树/配件加成）。
+    pub fn total_base_hp(&self) -> u32 {
+        self.hp + self.top_turret().map(|t| t.health).unwrap_or(0)
+    }
 }
 
 /// 炮管俯仰极值（PitchLimitsExtrema，度）：朝向某方向的俯仰范围。
@@ -391,15 +484,22 @@ fn decode_class_code(code: u32) -> String {
 }
 
 /// 解析 `tanks.pb` 完整数据，供运行时直接使用（一次遍历，无需中间 JSON）。
-/// 字段语义：
-///   坦克级：field1=id, field2=dev_name, field10=hp, field11=nation, field16=tier,
-///           field17=类别码, field25=前速, field26=倒速, field27=车体旋(rad/s), field31=重量, field32=名称
-///   炮塔级(field20)：field1=module, field2=重量, field3=视野, field4=转速, field8=? 主炮在 field9 内
-///   主炮级：field4=module, field5=口径系数, field9=弹数, field10=弹种, field12=瞄准, field13=百米精度；
-///           field1(内嵌)=单发装填, field2(内嵌)=弹夹[装填,间隔,容量], field3(内嵌)=弹鼓[各发...,间隔,容量]
-///   弹种级(field10)：field2=名称, field4=伤害, field5=模块伤害, field6=口径, field7=类型, field8.内嵌1=穿透
+/// 字段语义（与下方 parse_* 同步）：
+///   坦克级：field1=id, field2=dev_name(slug), field10=车体hp, field11=nation,
+///           field12=本地化名, field13=车种(1金币/2收藏), field16=tier, field17=类别码,
+///           field20=炮塔, field21=引擎, field22=履带, field25=前速, field26=倒速,
+///           field27=静止迷彩分数, field31=重量, field32=游戏模型名
+///   炮塔级(field20)：field1=module_id, field2=health, field3=视野, field4=转速,
+///                    field8=重量, field9=主炮
+///   主炮级(field9)：field1=单发装填, field2=弹夹, field3=弹鼓, field4=module_id,
+///                   field5=rotation_speed, field8=本地化名, field9=tier, field10=弹种,
+///                   field12=瞄准, field13=百米精度, field18=弹容, field20=连发组(burst)
+///   弹种级(field10)：field1=items_id, field2=本地化名, field3=弹速, field4=伤害,
+///                    field5=模块伤害, field6=弹径, field7=icon串, field8=穿深(1近/2远),
+///                    field9=ShellType枚举, field10=转正角, field11=跳弹角, field12=爆炸半径,
+///                    field13=射程
 pub fn parse_tanks_pb(buf: &[u8]) -> Result<Vec<TankFullData>> {
-    let mut r = Reader { buf, pos: 0 };
+    let mut r = Reader::new(buf);
     let mut out = Vec::new();
 
     while let Some(res) = r.tag() {
@@ -407,23 +507,10 @@ pub fn parse_tanks_pb(buf: &[u8]) -> Result<Vec<TankFullData>> {
         if f != 1 || w != 2 {
             anyhow::bail!("unexpected top-level field {} wire {}", f, w);
         }
-        let len = r.varint()? as usize;
-        let entry = r.bytes(len)?;
-        let mut er = Reader { buf: entry, pos: 0 };
-
-        let mut tank_id: u32 = 0;
-        while let Some(res2) = er.tag() {
-            let (f2, w2) = res2?;
-            match (f2, w2) {
-                (1, 0) => tank_id = er.varint()? as u32,
-                (2, 2) => {
-                    let slen = er.varint()? as usize;
-                    let sub = er.bytes(slen)?;
-                    if let Some(tank) = parse_tank_main(sub, tank_id)? {
-                        out.push(tank);
-                    }
-                }
-                _ => er.skip_field(w2)?,
+        let (tank_id, sub) = parse_map_entry_u32_bytes(r.len_bytes()?)?;
+        if let Some(sub) = sub {
+            if let Some(tank) = parse_tank_main(sub, tank_id.unwrap_or(0))? {
+                out.push(tank);
             }
         }
     }
@@ -431,7 +518,7 @@ pub fn parse_tanks_pb(buf: &[u8]) -> Result<Vec<TankFullData>> {
 }
 
 fn parse_tank_main(sub: &[u8], tank_id: u32) -> Result<Option<TankFullData>> {
-    let mut sr = Reader { buf: sub, pos: 0 };
+    let mut sr = Reader::new(sub);
     let mut tank = TankFullData {
         tank_id,
         dev_name: String::new(),
@@ -459,46 +546,32 @@ fn parse_tank_main(sub: &[u8], tank_id: u32) -> Result<Option<TankFullData>> {
             (1, 0) => {
                 let _ = sr.varint()?;
             } // tank_id 重复
-            (2, 2) => {
-                let l = sr.varint()? as usize;
-                tank.dev_name = String::from_utf8_lossy(sr.bytes(l)?).into_owned();
-            }
-            (10, 0) => tank.hp = sr.varint()? as u32,
-            (11, 2) => {
-                let l = sr.varint()? as usize;
-                tank.nation = String::from_utf8_lossy(sr.bytes(l)?).into_owned();
-            }
-            (12, 2) => {
-                let l = sr.varint()? as usize;
-                localized_name = extract_name(sr.bytes(l)?);
-            }
+            (2, 2) => tank.dev_name = sr.string()?,
+            (10, 0) => tank.hp = sr.u32()?,
+            (11, 2) => tank.nation = sr.string()?,
+            (12, 2) => localized_name = extract_name(sr.len_bytes()?),
             (13, 0) => {
                 let v = sr.varint()?;
                 tank.is_premium = v == 1;
                 tank.is_collector = v == 2;
             }
-            (16, 0) => tank.tier = sr.varint()? as u32,
-            (17, 0) => tank.tank_type = decode_class_code(sr.varint()? as u32),
+            (16, 0) => tank.tier = sr.u32()?,
+            (17, 0) => tank.tank_type = decode_class_code(sr.u32()?),
+            (20, 2) => {
+                if let Some(tur) = parse_turret(sr.len_bytes()?)? {
+                    tank.turrets.push(tur);
+                }
+            }
             (21, 2) => {
                 // 引擎: field2=名字, field5=起火率(0~1 的概率, fixed32), field6=功率(马力), field7=重量(kg)
-                let l = sr.varint()? as usize;
-                let eb = sr.bytes(l)?;
-                let mut name = String::new();
-                let mut power = 0.0f64;
-                let mut fire = 0.0f64;
-                let mut er = Reader { buf: eb, pos: 0 };
+                let (mut name, mut power, mut fire) = (String::new(), 0.0f64, 0.0f64);
+                let mut er = Reader::new(sr.len_bytes()?);
                 while let Some(res) = er.tag() {
                     let (f, w) = res?;
                     match (f, w) {
-                        (2, 2) => {
-                            let nl = er.varint()? as usize;
-                            let nb = er.bytes(nl)?;
-                            name = extract_name(nb);
-                        }
+                        (2, 2) => name = extract_name(er.len_bytes()?),
+                        (5, 5) => fire = er.f64()?,
                         (6, 0) => power = er.varint()? as f64,
-                        (5, 5) => {
-                            fire = f32::from_le_bytes(er.bytes(4)?.try_into().unwrap()) as f64
-                        }
                         _ => er.skip_field(w)?,
                     }
                 }
@@ -510,65 +583,22 @@ fn parse_tank_main(sub: &[u8], tank_id: u32) -> Result<Option<TankFullData>> {
                     });
                 }
             }
-            (25, 5) => {
-                tank.speed_forward = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64;
-            }
-            (26, 5) => {
-                tank.speed_reverse = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64;
-            }
-            (27, 5) => {
-                // = camouflage_still（静止迷彩系数），**不是**车体转速。旧实现把它当转速
-                // 并在 tank_resolver 里 ×180/π 透出，已更正（hull_traverse 改取 tracks）。
-                tank.camouflage_still = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64;
-            }
-            (31, 0) => tank.weight = sr.varint()? as f64,
-            (32, 2) => {
-                let l = sr.varint()? as usize;
-                tank.model_name = String::from_utf8_lossy(sr.bytes(l)?).into_owned();
-                tank.name = tank.model_name.clone();
-                has_name = true;
-            }
-            (20, 2) => {
-                let tlen = sr.varint()? as usize;
-                let turret_bytes = sr.bytes(tlen)?;
-                if let Some(tur) = parse_turret(turret_bytes)? {
-                    tank.turrets.push(tur);
-                }
-            }
             (22, 2) => {
                 // 履带: field1=模块id, field2=tier, field3=本地化名, field4=重量(kg), field5=车体旋速(deg/s),
                 // field7/8=散步系数(非阻力), field9/10/11=地形阻力 硬/中/软
-                let l = sr.varint()? as usize;
-                let tb = sr.bytes(l)?;
-                let mut module_id = 0u32;
-                let mut name = String::new();
-                let mut weight = 0.0f64;
-                let mut traverse_speed = 0.0f64;
-                let mut resistance_hard = None;
-                let mut resistance_medium = None;
-                let mut tr = Reader { buf: tb, pos: 0 };
+                let (mut module_id, mut name, mut weight, mut traverse_speed) =
+                    (0u32, String::new(), 0.0f64, 0.0f64);
+                let (mut resistance_hard, mut resistance_medium) = (None, None);
+                let mut tr = Reader::new(sr.len_bytes()?);
                 while let Some(res) = tr.tag() {
                     let (f, w) = res?;
                     match (f, w) {
-                        (1, 0) => module_id = tr.varint()? as u32,
-                        (3, 2) => {
-                            let nl = tr.varint()? as usize;
-                            let nb = tr.bytes(nl)?;
-                            name = extract_name(nb);
-                        }
+                        (1, 0) => module_id = tr.u32()?,
+                        (3, 2) => name = extract_name(tr.len_bytes()?),
                         (4, 0) => weight = tr.varint()? as f64,
-                        (5, 5) => {
-                            traverse_speed =
-                                f32::from_le_bytes(tr.bytes(4)?.try_into().unwrap()) as f64
-                        }
-                        (9, 5) => {
-                            resistance_hard =
-                                Some(f32::from_le_bytes(tr.bytes(4)?.try_into().unwrap()) as f64)
-                        }
-                        (10, 5) => {
-                            resistance_medium =
-                                Some(f32::from_le_bytes(tr.bytes(4)?.try_into().unwrap()) as f64)
-                        }
+                        (5, 5) => traverse_speed = tr.f64()?,
+                        (9, 5) => resistance_hard = Some(tr.f64()?),
+                        (10, 5) => resistance_medium = Some(tr.f64()?),
                         _ => tr.skip_field(w)?,
                     }
                 }
@@ -582,6 +612,16 @@ fn parse_tank_main(sub: &[u8], tank_id: u32) -> Result<Option<TankFullData>> {
                         resistance_medium,
                     });
                 }
+            }
+            (25, 5) => tank.speed_forward = sr.f64()?,
+            (26, 5) => tank.speed_reverse = sr.f64()?,
+            // = camouflage_still（静止迷彩系数），**不是**车体转速。
+            (27, 5) => tank.camouflage_still = sr.f64()?,
+            (31, 0) => tank.weight = sr.varint()? as f64,
+            (32, 2) => {
+                tank.model_name = sr.string()?;
+                tank.name = tank.model_name.clone();
+                has_name = true;
             }
             _ => sr.skip_field(w)?,
         }
@@ -601,7 +641,7 @@ fn parse_tank_main(sub: &[u8], tank_id: u32) -> Result<Option<TankFullData>> {
 }
 
 fn parse_turret(tb: &[u8]) -> Result<Option<TurretData>> {
-    let mut tr = Reader { buf: tb, pos: 0 };
+    let mut tr = Reader::new(tb);
     let mut turret = TurretData {
         module_id: 0,
         name: String::new(),
@@ -615,21 +655,13 @@ fn parse_turret(tb: &[u8]) -> Result<Option<TurretData>> {
     while let Some(res) = tr.tag() {
         let (f, w) = res?;
         match (f, w) {
-            (1, 0) => turret.module_id = tr.varint()? as u32,
-            (2, 0) => turret.health = tr.varint()? as u32,
+            (1, 0) => turret.module_id = tr.u32()?,
+            (2, 0) => turret.health = tr.u32()?,
             (3, 0) => turret.view_range = tr.varint()? as f64,
-            (4, 5) => {
-                turret.traverse_speed = f32::from_le_bytes(tr.bytes(4)?.try_into().unwrap()) as f64
-            }
+            (4, 5) => turret.traverse_speed = tr.f64()?,
             (8, 0) => turret.weight = tr.varint()? as f64,
-            (6, 2) => {
-                let l = tr.varint()? as usize;
-                let _ = tr.bytes(l)?;
-            }
             (9, 2) => {
-                let glen = tr.varint()? as usize;
-                let gb = tr.bytes(glen)?;
-                if let Some(g) = parse_gun(gb)? {
+                if let Some(g) = parse_gun(tr.len_bytes()?)? {
                     turret.guns.push(g);
                     has_gun = true;
                 }
@@ -637,14 +669,11 @@ fn parse_turret(tb: &[u8]) -> Result<Option<TurretData>> {
             _ => tr.skip_field(w)?,
         }
     }
-    if has_gun {
-        Ok(Some(turret))
-    } else {
-        Ok(None)
-    }
+    Ok(has_gun.then_some(turret))
 }
+
 fn parse_gun(gb: &[u8]) -> Result<Option<GunData>> {
-    let mut gr = Reader { buf: gb, pos: 0 };
+    let mut gr = Reader::new(gb);
     let mut gun = GunData {
         module_id: 0,
         name: String::new(),
@@ -671,14 +700,11 @@ fn parse_gun(gb: &[u8]) -> Result<Option<GunData>> {
         let (f5, w5) = res5?;
         match (f5, w5) {
             (1, 2) => {
-                let ilen = gr.varint()? as usize;
-                let inner = gr.bytes(ilen)?;
-                let mut ir = Reader { buf: inner, pos: 0 };
+                let mut ir = Reader::new(gr.len_bytes()?);
                 while let Some(res6) = ir.tag() {
                     let (f6, w6) = res6?;
                     if f6 == 1 && w6 == 5 {
-                        gun.reload.reload =
-                            f32::from_le_bytes(ir.bytes(4)?.try_into().unwrap()) as f64;
+                        gun.reload.reload = ir.f64()?;
                     } else {
                         ir.skip_field(w6)?;
                     }
@@ -686,108 +712,65 @@ fn parse_gun(gb: &[u8]) -> Result<Option<GunData>> {
                 // 单发：is_burst 保持 false（除非后续 field2/field3 覆盖为弹夹/弹鼓）
             }
             (2, 2) => {
-                let ilen = gr.varint()? as usize;
-                let inner = gr.bytes(ilen)?;
-                let mut ir = Reader { buf: inner, pos: 0 };
-                let mut mag_reload = None;
-                let mut interval = 0.0;
-                let mut size = 0.0;
-                while let Some(res6) = ir.tag() {
-                    let (f6, w6) = res6?;
-                    if w6 == 5 {
-                        let v = f32::from_le_bytes(ir.bytes(4)?.try_into().unwrap()) as f64;
-                        if f6 == 1 {
-                            mag_reload = Some(v);
-                        } else if f6 == 2 {
-                            interval = v;
-                        } else if f6 == 3 {
-                            size = v;
-                        }
-                    } else {
-                        ir.skip_field(w6)?;
-                    }
-                }
+                let [mag_reload, interval, size] =
+                    parse_f32_triple(gr.len_bytes()?)?.unwrap_or([0.0; 3]);
                 gun.reload.is_burst = true;
                 gun.reload.is_drum = false;
-                gun.reload.reload = mag_reload.unwrap_or(0.0);
-                gun.reload.burst_interval = interval;
-                gun.reload.burst_size = size;
-                gun.reload.burst_reloads = Vec::new();
+                gun.reload.reload = mag_reload as f64;
+                gun.reload.burst_interval = interval as f64;
+                gun.reload.burst_size = size as f64;
+                gun.reload.burst_reloads.clear();
             }
             // gun.burst（proto 字段 20）：连发组。只看时序语义（组内弹间秒 + 每组发数），
             // 不用它判 is_burst（铁律：is_burst 只认车辆内联 <clip>/<pumpGunMode>）。
             (20, 2) => {
-                let ilen = gr.varint()? as usize;
-                let inner = gr.bytes(ilen)?;
-                let mut ir = Reader { buf: inner, pos: 0 };
+                let mut ir = Reader::new(gr.len_bytes()?);
                 while let Some(res6) = ir.tag() {
                     let (f6, w6) = res6?;
-                    if f6 == 1 && w6 == 0 {
-                        gun.reload.burst_group_count = ir.varint()? as u32;
-                    } else if f6 == 2 && w6 == 5 {
-                        gun.reload.burst_group_interval =
-                            f32::from_le_bytes(ir.bytes(4)?.try_into().unwrap()) as f64;
-                    } else {
-                        ir.skip_field(w6)?;
+                    match (f6, w6) {
+                        (1, 0) => gun.reload.burst_group_count = ir.u32()?,
+                        (2, 5) => gun.reload.burst_group_interval = ir.f64()?,
+                        _ => ir.skip_field(w6)?,
                     }
                 }
             }
             (3, 2) => {
-                let ilen = gr.varint()? as usize;
-                let inner = gr.bytes(ilen)?;
-                let mut ir = Reader { buf: inner, pos: 0 };
-                let mut shots = Vec::new();
-                let mut interval = 0.0;
-                let mut size = 0.0;
+                let mut ir = Reader::new(gr.len_bytes()?);
+                let (mut shots, mut interval, mut size) = (Vec::new(), 0.0, 0.0);
                 while let Some(res6) = ir.tag() {
                     let (f6, w6) = res6?;
-                    if w6 == 5 {
-                        let v = f32::from_le_bytes(ir.bytes(4)?.try_into().unwrap()) as f64;
-                        if f6 == 1 {
-                            shots.push(v);
-                        } else if f6 == 2 {
-                            interval = v;
-                        } else if f6 == 3 {
-                            size = v;
-                        }
-                    } else {
-                        ir.skip_field(w6)?;
+                    match (f6, w6) {
+                        (1, 5) => shots.push(ir.f64()?),
+                        (2, 5) => interval = ir.f64()?,
+                        (3, 5) => size = ir.f64()?,
+                        _ => ir.skip_field(w6)?,
                     }
                 }
                 gun.reload.is_burst = true;
                 gun.reload.is_drum = true;
                 gun.reload.burst_interval = interval;
                 gun.reload.burst_size = size;
-                gun.reload.reload = shots.iter().cloned().fold(0.0f64, f64::max);
+                gun.reload.reload = shots.iter().copied().fold(0.0f64, f64::max);
                 gun.reload.burst_reloads = shots;
             }
-            (4, 0) => gun.module_id = gr.varint()? as u32,
+            (4, 0) => gun.module_id = gr.u32()?,
             (5, 5) => {
-                gun.rotation_speed = f32::from_le_bytes(gr.bytes(4)?.try_into().unwrap()) as f64;
-                // 有效性闸门：无合法 rotation_speed 的记录视为占位条目（见下方 saw_* 判定）
+                gun.rotation_speed = gr.f64()?;
+                // 有效性闸门：无合法 rotation_speed 的记录视为占位条目
                 if gun.rotation_speed > 1.0 {
                     saw_rotation = true;
                 }
             }
-            (8, 2) => {
-                let l = gr.varint()? as usize;
-                name_bytes = gr.bytes(l)?;
-            }
-            (9, 0) => gun.tier = gr.varint()? as u32, // field9 = tier（曾误读为 shell_count）
-            (18, 0) => gun.shell_capacity = gr.varint()? as u32, // field18 = 真正的弹容
+            (8, 2) => name_bytes = gr.len_bytes()?,
+            (9, 0) => gun.tier = gr.u32()?,
+            (18, 0) => gun.shell_capacity = gr.u32()?,
             (10, 2) => {
-                let l = gr.varint()? as usize;
-                let sb = gr.bytes(l)?;
-                if let Some(s) = parse_shell(sb)? {
+                if let Some(s) = parse_shell(gr.len_bytes()?)? {
                     gun.shells.push(s);
                 }
             }
-            (12, 5) => {
-                gun.aim_time = f32::from_le_bytes(gr.bytes(4)?.try_into().unwrap()) as f64;
-            }
-            (13, 5) => {
-                gun.dispersion = f32::from_le_bytes(gr.bytes(4)?.try_into().unwrap()) as f64;
-            }
+            (12, 5) => gun.aim_time = gr.f64()?,
+            (13, 5) => gun.dispersion = gr.f64()?,
             _ => gr.skip_field(w5)?,
         }
     }
@@ -799,7 +782,7 @@ fn parse_gun(gb: &[u8]) -> Result<Option<GunData>> {
 }
 
 fn parse_shell(sb: &[u8]) -> Result<Option<ShellData>> {
-    let mut sr = Reader { buf: sb, pos: 0 };
+    let mut sr = Reader::new(sb);
     let mut shell = ShellData {
         id: 0,
         name: String::new(),
@@ -817,160 +800,51 @@ fn parse_shell(sb: &[u8]) -> Result<Option<ShellData>> {
         explosion_radius: 0.0,
     };
     let mut name_bytes: &[u8] = &[];
-    let mut type_bytes: &[u8] = &[];
     while let Some(res) = sr.tag() {
         let (f, w) = res?;
         match (f, w) {
-            (1, 0) => shell.id = sr.varint()? as u32, // 弹种局部 id（shells.xml 域）
-            (2, 2) => {
-                let l = sr.varint()? as usize;
-                name_bytes = sr.bytes(l)?;
-            }
-            (3, 0) => shell.velocity = sr.varint()? as f64, // 弹速 m/s
+            (1, 0) => shell.id = sr.u32()?,
+            (2, 2) => name_bytes = sr.len_bytes()?,
+            (3, 0) => shell.velocity = sr.varint()? as f64,
             (4, 0) => shell.damage = sr.varint()? as f64,
             (5, 0) => shell.module_damage = sr.varint()? as f64,
-            (7, 2) => {
-                let l = sr.varint()? as usize;
-                type_bytes = sr.bytes(l)?;
-            }
-            // field9 = ShellType 枚举（0=AP/1=APCR/2=HEAT/3=HE）——弹种判定的权威来源。
-            // field7 的 icon 串（ap/ap_cr_premium/hc_premium/he…）只作显示标签保留。
-            (9, 0) => shell.shell_type_id = Some(sr.varint()? as u32),
+            (6, 5) => shell.caliber = sr.f64()?,
+            (7, 2) => shell.shell_type = sr.string()?,
             (8, 2) => {
-                let l = sr.varint()? as usize;
-                let pb = sr.bytes(l)?;
                 // 穿透在 field8 内嵌：field1(float)=近距穿深、field2(float)=远距穿深
-                let mut pr = Reader { buf: pb, pos: 0 };
+                let mut pr = Reader::new(sr.len_bytes()?);
                 while let Some(res2) = pr.tag() {
                     let (f2, w2) = res2?;
-                    if f2 == 1 && w2 == 5 {
-                        shell.penetration =
-                            f32::from_le_bytes(pr.bytes(4)?.try_into().unwrap()) as f64;
-                    } else if f2 == 2 && w2 == 5 {
-                        shell.penetration_far =
-                            f32::from_le_bytes(pr.bytes(4)?.try_into().unwrap()) as f64;
-                    } else {
-                        pr.skip_field(w2)?;
+                    match (f2, w2) {
+                        (1, 5) => shell.penetration = pr.f64()?,
+                        (2, 5) => shell.penetration_far = pr.f64()?,
+                        _ => pr.skip_field(w2)?,
                     }
                 }
             }
-            (13, 0) => shell.range = sr.varint()? as f64, // 射程 m
-            (6, 5) => shell.caliber = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64, // 弹径 mm
-            (10, 5) => {
-                shell.normalization = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64
-            } // 转正角度
-            (11, 5) => shell.ricochet = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64, // 跳弹临界角
-            (12, 5) => {
-                shell.explosion_radius = f32::from_le_bytes(sr.bytes(4)?.try_into().unwrap()) as f64
-            } // HE 爆炸半径 m
+            // field9 = ShellType 枚举（0=AP/1=APCR/2=HEAT/3=HE）——弹种判定的权威来源。
+            (9, 0) => shell.shell_type_id = Some(sr.u32()?),
+            (10, 5) => shell.normalization = sr.f64()?,
+            (11, 5) => shell.ricochet = sr.f64()?,
+            (12, 5) => shell.explosion_radius = sr.f64()?,
+            (13, 0) => shell.range = sr.varint()? as f64,
             _ => sr.skip_field(w)?,
         }
     }
-    shell.shell_type = String::from_utf8_lossy(type_bytes).into_owned();
     shell.name = extract_name(name_bytes);
     Ok(Some(shell))
 }
 
 /// 从本地化 name 块提取英文名（在 `en` 本地化子消息中，格式 `\x02en\x12<len><name>`）。
 fn extract_name(name_bytes: &[u8]) -> String {
-    let marker: [u8; 4] = [0x02, b'e', b'n', 0x12];
-    if let Some(pos) = name_bytes.windows(4).position(|w| w == marker) {
-        let mut j = pos + 4;
-        if let Some(nlen) = read_varint(name_bytes, &mut j) {
-            if j + nlen as usize <= name_bytes.len() {
-                return String::from_utf8_lossy(&name_bytes[j..j + nlen as usize]).into_owned();
-            }
+    const MARKER: [u8; 4] = [0x02, b'e', b'n', 0x12];
+    if let Some(pos) = name_bytes.windows(4).position(|w| w == MARKER) {
+        let mut r = Reader::new(&name_bytes[pos + 4..]);
+        if let Ok(s) = r.string() {
+            return s;
         }
     }
     String::new()
-}
-
-fn read_varint(b: &[u8], i: &mut usize) -> Option<u64> {
-    let mut r = 0u64;
-    let mut s = 0u32;
-    while *i < b.len() {
-        let x = b[*i];
-        *i += 1;
-        r |= ((x & 0x7f) as u64) << s;
-        if x & 0x80 == 0 {
-            return Some(r);
-        }
-        s += 7;
-        if s > 63 {
-            return None;
-        }
-    }
-    None
-}
-
-/// 封面图并发下载线程数（避免触发限流）。
-const ICON_DOWNLOAD_CONCURRENCY: usize = 8;
-
-/// 批量下载全部坦克封面图到 `{dir}/{id}.webp`（阻塞）。
-/// 已存在的文件跳过（除非 `force`）；单张失败不中断；并发下载，
-/// 结果逐 id 记录以便按原 id 顺序汇总。返回 `(下载数, 缓存数, 失败数)`。
-pub fn download_all_icons(dir: &Path, force: bool) -> Result<(usize, usize, usize)> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
-    std::fs::create_dir_all(dir)?;
-    // 用本地 tanks.pb（唯一数据源）枚举 tank_id，无需重复下载。
-    let ids: Vec<u32> = load_tanks().keys().copied().collect();
-    let total = ids.len();
-
-    // 结果逐 id 记录（None=已缓存跳过 / Some(true)=成功 / Some(false)=失败）
-    let next = AtomicUsize::new(0);
-    let outcomes: Mutex<Vec<Option<bool>>> = Mutex::new(vec![None; total]);
-    std::thread::scope(|s| {
-        for _ in 0..ICON_DOWNLOAD_CONCURRENCY {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                if i >= total {
-                    break;
-                }
-                let tid = ids[i];
-                let path = dir.join(format!("{}.webp", tid));
-                if path.exists() && !force {
-                    continue;
-                }
-                let url = format!("https://api.blitzkit.app/tanks/{}/icons/big.webp", tid);
-                let ok = match reqwest::blocking::get(&url) {
-                    Ok(resp) if resp.status().is_success() => match resp.bytes() {
-                        Ok(bytes) if !bytes.is_empty() => std::fs::write(&path, &bytes).is_ok(),
-                        _ => false,
-                    },
-                    _ => false,
-                };
-                outcomes.lock().unwrap()[i] = Some(ok);
-            });
-        }
-    });
-
-    let mut downloaded = 0usize;
-    let mut cached = 0usize;
-    let mut failed = 0usize;
-    for (i, o) in outcomes.into_inner().unwrap().into_iter().enumerate() {
-        match o {
-            None => cached += 1,
-            Some(true) => downloaded += 1,
-            Some(false) => failed += 1,
-        }
-        if (i + 1) % 50 == 0 {
-            eprintln!(
-                "  [{}/{}] downloaded={} cached={} failed={}",
-                i + 1,
-                total,
-                downloaded,
-                cached,
-                failed
-            );
-        }
-    }
-    eprintln!(
-        "Icons done: downloaded={} cached={} failed={}",
-        downloaded, cached, failed
-    );
-    Ok((downloaded, cached, failed))
 }
 
 /// 读取并解析 tanks.pb → tank_id 映射；OnceLock 进程内缓存（解析成本较高），
@@ -998,8 +872,9 @@ pub fn load_tanks() -> &'static std::collections::HashMap<u32, TankFullData> {
     tanks_map()
 }
 
-pub fn tank_full(tank_id: u32) -> Option<TankFullData> {
-    tanks_map().get(&tank_id).cloned()
+/// tank_id → TankFullData 共享引用（进程内缓存，零克隆）。
+pub fn tank_full(tank_id: u32) -> Option<&'static TankFullData> {
+    tanks_map().get(&tank_id)
 }
 
 /// 解析 BlitzKit `models.pb`：每辆坦克每套炮塔+主炮 → 模型节点编号的权威映射
@@ -1009,14 +884,12 @@ pub fn tank_full(tank_id: u32) -> Option<TankFullData> {
 /// field5(repeated)=主炮{field1=模块id, field2=field3=主炮节点号}}}。
 pub fn parse_models_pb(buf: &[u8]) -> Result<Vec<TankModelInfo>> {
     let mut result = Vec::new();
-    let mut top = Reader { buf, pos: 0 };
+    let mut top = Reader::new(buf);
     while let Some(res) = top.tag() {
         let (f, w) = res?;
         match (f, w) {
             (1, 2) => {
-                let tlen = top.varint()? as usize;
-                let tb = top.bytes(tlen)?;
-                if let Some(info) = parse_model_tank_entry(tb)? {
+                if let Some(info) = parse_model_tank_entry(top.len_bytes()?)? {
                     result.push(info);
                 }
             }
@@ -1029,25 +902,20 @@ pub fn parse_models_pb(buf: &[u8]) -> Result<Vec<TankModelInfo>> {
 /// Armor = { map<uint32,float> thickness=1; repeated uint32 spaced=2 }；field2 支持 packed 或逐项 varint。
 /// 厚度条目 value 缺省（序列化器省略 0 值板）不入表——与 BlitzKit 语义一致。
 fn parse_armor(ab: &[u8]) -> Result<(BTreeMap<u32, f32>, Vec<u32>)> {
-    let mut ar = Reader { buf: ab, pos: 0 };
+    let mut ar = Reader::new(ab);
     let mut plates: BTreeMap<u32, f32> = BTreeMap::new();
     let mut spaced = Vec::new();
     while let Some(res) = ar.tag() {
         let (f, w) = res?;
         match (f, w) {
             (1, 2) => {
-                let l = ar.varint()? as usize;
-                let eb = ar.bytes(l)?;
-                let mut er = Reader { buf: eb, pos: 0 };
+                let mut er = Reader::new(ar.len_bytes()?);
                 let (mut kid, mut val) = (None, None);
                 while let Some(res2) = er.tag() {
                     let (f2, w2) = res2?;
                     match (f2, w2) {
-                        (1, 0) => kid = Some(er.varint()? as u32),
-                        (2, 5) => {
-                            let b = er.bytes(4)?;
-                            val = Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                        }
+                        (1, 0) => kid = Some(er.u32()?),
+                        (2, 5) => val = Some(er.f32()?),
                         _ => er.skip_field(w2)?,
                     }
                 }
@@ -1056,14 +924,12 @@ fn parse_armor(ab: &[u8]) -> Result<(BTreeMap<u32, f32>, Vec<u32>)> {
                 }
             }
             (2, 2) => {
-                let l = ar.varint()? as usize;
-                let pb = ar.bytes(l)?;
-                let mut pr = Reader { buf: pb, pos: 0 };
+                let mut pr = Reader::new(ar.len_bytes()?);
                 while pr.pos < pr.buf.len() {
-                    spaced.push(pr.varint()? as u32);
+                    spaced.push(pr.u32()?);
                 }
             }
-            (2, 0) => spaced.push(ar.varint()? as u32),
+            (2, 0) => spaced.push(ar.u32()?),
             _ => ar.skip_field(w)?,
         }
     }
@@ -1072,75 +938,24 @@ fn parse_armor(ab: &[u8]) -> Result<(BTreeMap<u32, f32>, Vec<u32>)> {
 
 /// BoundingBox 消息（{1: Vec3 min, 2: Vec3 max}，分量 fixed32）。
 fn parse_bounding_box(vb: &[u8]) -> Result<Option<BoundingBox>> {
-    let mut br = Reader { buf: vb, pos: 0 };
+    let mut br = Reader::new(vb);
     let (mut min, mut max) = (None, None);
     while let Some(res) = br.tag() {
         let (f, w) = res?;
         match (f, w) {
-            (1, 2) => {
-                let l = br.varint()? as usize;
-                min = parse_vec3(br.bytes(l)?)?;
-            }
-            (2, 2) => {
-                let l = br.varint()? as usize;
-                max = parse_vec3(br.bytes(l)?)?;
-            }
+            (1, 2) => min = parse_f32_triple(br.len_bytes()?)?,
+            (2, 2) => max = parse_f32_triple(br.len_bytes()?)?,
             _ => br.skip_field(w)?,
         }
     }
-    Ok(match (min, max) {
-        (Some(min), Some(max)) => Some(BoundingBox { min, max }),
-        _ => None,
-    })
-}
-
-/// 解析 Vector3 消息（field1/2/3 均为 fixed32 float；缺失分量记 0）。
-fn parse_vec3(vb: &[u8]) -> Result<Option<[f32; 3]>> {
-    let mut vr = Reader { buf: vb, pos: 0 };
-    let mut v = [0.0f32; 3];
-    let mut any = false;
-    while let Some(res) = vr.tag() {
-        let (f, w) = res?;
-        match (f, w) {
-            (1, 5) => {
-                let b = vr.bytes(4)?;
-                v[0] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                any = true;
-            }
-            (2, 5) => {
-                let b = vr.bytes(4)?;
-                v[1] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                any = true;
-            }
-            (3, 5) => {
-                let b = vr.bytes(4)?;
-                v[2] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                any = true;
-            }
-            _ => vr.skip_field(w)?,
-        }
-    }
-    Ok(if any { Some(v) } else { None })
+    Ok(min.zip(max).map(|(min, max)| BoundingBox { min, max }))
 }
 
 fn parse_model_tank_entry(tb: &[u8]) -> Result<Option<TankModelInfo>> {
-    let mut tr = Reader { buf: tb, pos: 0 };
-    let mut tank_id = 0u32;
-    let mut content: Option<&[u8]> = None;
-    while let Some(res) = tr.tag() {
-        let (f, w) = res?;
-        match (f, w) {
-            (1, 0) => tank_id = tr.varint()? as u32,
-            (2, 2) => {
-                let l = tr.varint()? as usize;
-                content = Some(tr.bytes(l)?);
-            }
-            _ => tr.skip_field(w)?,
-        }
-    }
-    let Some(content) = content else {
+    let (tank_id, Some(content)) = parse_map_entry_u32_bytes(tb)? else {
         return Ok(None);
     };
+    let tank_id = tank_id.unwrap_or(0);
 
     let mut hull_spaced = Vec::new();
     let mut hull_plates: BTreeMap<u32, f32> = BTreeMap::new();
@@ -1149,99 +964,45 @@ fn parse_model_tank_entry(tb: &[u8]) -> Result<Option<TankModelInfo>> {
     let mut turret_origin: Option<[f32; 3]> = None;
     let mut initial_turret_rotation: Option<InitialRotationInfo> = None;
     let mut turrets = Vec::new();
-    let mut cr = Reader {
-        buf: content,
-        pos: 0,
-    };
+    let mut cr = Reader::new(content);
     while let Some(res) = cr.tag() {
         let (f, w) = res?;
         match (f, w) {
             // ModelDefinition.armor（field1）= 车体 Armor（thickness map + spaced）
             (1, 2) => {
-                let l = cr.varint()? as usize;
-                let (plates, spaced) = parse_armor(cr.bytes(l)?)?;
+                let (plates, spaced) = parse_armor(cr.len_bytes()?)?;
                 hull_plates = plates;
                 hull_spaced = spaced;
             }
             // ModelDefinition.turret_origin（field2）——全 0 的 origin 可能被序列化器
             // 省略为空消息，此时按 (0,0,0) 处理
             (2, 2) => {
-                let l = cr.varint()? as usize;
-                turret_origin = Some(parse_vec3(cr.bytes(l)?)?.unwrap_or([0.0, 0.0, 0.0]));
+                turret_origin = Some(parse_f32_triple(cr.len_bytes()?)?.unwrap_or([0.0; 3]));
             }
             // ModelDefinition.initial_turret_rotation（field3）= {yaw=1, pitch=2, roll=3}（度）
             (3, 2) => {
-                let l = cr.varint()? as usize;
-                let ib = cr.bytes(l)?;
-                let mut ir = Reader { buf: ib, pos: 0 };
-                let mut rot = InitialRotationInfo {
-                    yaw: 0.0,
-                    pitch: 0.0,
-                    roll: 0.0,
-                };
-                while let Some(res2) = ir.tag() {
-                    let (f2, w2) = res2?;
-                    match (f2, w2) {
-                        (1, 5) => {
-                            let b = ir.bytes(4)?;
-                            rot.yaw = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        (2, 5) => {
-                            let b = ir.bytes(4)?;
-                            rot.pitch = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        (3, 5) => {
-                            let b = ir.bytes(4)?;
-                            rot.roll = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        _ => ir.skip_field(w2)?,
-                    }
-                }
-                initial_turret_rotation = Some(rot);
+                let [yaw, pitch, roll] = parse_f32_triple(cr.len_bytes()?)?.unwrap_or([0.0; 3]);
+                initial_turret_rotation = Some(InitialRotationInfo { yaw, pitch, roll });
             }
             (4, 2) => {
-                let tl = cr.varint()? as usize;
-                let tb = cr.bytes(tl)?;
-                if let Some(tur) = parse_model_turret(tb)? {
+                if let Some(tur) = parse_model_turret(cr.len_bytes()?)? {
                     turrets.push(tur);
                 }
             }
             // ModelDefinition.tracks（field5）= map<uint32, TrackModelDefinition{thickness=1, origin=2}>
             (5, 2) => {
-                let l = cr.varint()? as usize;
-                let kb = cr.bytes(l)?;
-                let mut k = None;
-                let mut thickness: Option<f32> = None;
-                let mut origin: Option<[f32; 3]> = None;
-                let mut kr = Reader { buf: kb, pos: 0 };
-                while let Some(res2) = kr.tag() {
-                    let (f2, w2) = res2?;
-                    match (f2, w2) {
-                        (1, 0) => {
-                            k = Some(kr.varint()? as u32);
+                let (k, trb) = parse_map_entry_u32_bytes(cr.len_bytes()?)?;
+                let (mut thickness, mut origin) = (None, None);
+                if let Some(trb) = trb {
+                    let mut trr = Reader::new(trb);
+                    while let Some(res3) = trr.tag() {
+                        let (f3, w3) = res3?;
+                        match (f3, w3) {
+                            (1, 5) => thickness = Some(trr.f32()?),
+                            (1, 0) => thickness = Some(trr.varint()? as f32),
+                            (2, 2) => origin = parse_f32_triple(trr.len_bytes()?)?,
+                            _ => trr.skip_field(w3)?,
                         }
-                        (2, 2) => {
-                            let l2 = kr.varint()? as usize;
-                            let trb = kr.bytes(l2)?;
-                            let mut trr = Reader { buf: trb, pos: 0 };
-                            while let Some(res3) = trr.tag() {
-                                let (f3, w3) = res3?;
-                                match (f3, w3) {
-                                    (1, 5) => {
-                                        let b = trr.bytes(4)?;
-                                        thickness =
-                                            Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                                    }
-                                    (1, 0) => thickness = Some(trr.varint()? as f32),
-                                    (2, 2) => {
-                                        let l3 = trr.varint()? as usize;
-                                        origin = parse_vec3(trr.bytes(l3)?)?;
-                                    }
-                                    _ => trr.skip_field(w3)?,
-                                }
-                            }
-                        }
-                        _ => kr.skip_field(w2)?,
                     }
                 }
                 if let Some(module_id) = k {
@@ -1253,10 +1014,7 @@ fn parse_model_tank_entry(tb: &[u8]) -> Result<Option<TankModelInfo>> {
                 }
             }
             // ModelDefinition field6 = 车体碰撞盒（BoundingBox，模型原点系）
-            (6, 2) => {
-                let l = cr.varint()? as usize;
-                hull_bbox = parse_bounding_box(cr.bytes(l)?)?;
-            }
+            (6, 2) => hull_bbox = parse_bounding_box(cr.len_bytes()?)?,
             _ => cr.skip_field(w)?,
         }
     }
@@ -1273,23 +1031,10 @@ fn parse_model_tank_entry(tb: &[u8]) -> Result<Option<TankModelInfo>> {
 }
 
 fn parse_model_turret(tb: &[u8]) -> Result<Option<TurretModelInfo>> {
-    let mut tr = Reader { buf: tb, pos: 0 };
-    let mut tmod = 0u32;
-    let mut content: Option<&[u8]> = None;
-    while let Some(res) = tr.tag() {
-        let (f, w) = res?;
-        match (f, w) {
-            (1, 0) => tmod = tr.varint()? as u32,
-            (2, 2) => {
-                let l = tr.varint()? as usize;
-                content = Some(tr.bytes(l)?);
-            }
-            _ => tr.skip_field(w)?,
-        }
-    }
-    let Some(content) = content else {
+    let (tmod, Some(content)) = parse_map_entry_u32_bytes(tb)? else {
         return Ok(None);
     };
+    let tmod = tmod.unwrap_or(0);
 
     let mut model_node = 0u32;
     let mut turret_spaced = Vec::new();
@@ -1298,59 +1043,30 @@ fn parse_model_turret(tb: &[u8]) -> Result<Option<TurretModelInfo>> {
     let mut gun_origin: Option<[f32; 3]> = None;
     let mut yaw_limits: Option<YawLimitsInfo> = None;
     let mut guns = Vec::new();
-    let mut cr = Reader {
-        buf: content,
-        pos: 0,
-    };
+    let mut cr = Reader::new(content);
     while let Some(res) = cr.tag() {
         let (f, w) = res?;
         match (f, w) {
-            (3, 0) => model_node = cr.varint()? as u32,
+            (3, 0) => model_node = cr.u32()?,
             // TurretModelDefinition.field1 = 炮塔碰撞盒（部件枢轴系）
-            (1, 2) => {
-                let l = cr.varint()? as usize;
-                bbox = parse_bounding_box(cr.bytes(l)?)?;
-            }
+            (1, 2) => bbox = parse_bounding_box(cr.len_bytes()?)?,
             // TurretModelDefinition.armor（field2）= 炮塔 Armor（thickness map + spaced）
             (2, 2) => {
-                let l = cr.varint()? as usize;
-                let (plates, spaced) = parse_armor(cr.bytes(l)?)?;
+                let (plates, spaced) = parse_armor(cr.len_bytes()?)?;
                 turret_plates = plates;
                 turret_spaced = spaced;
             }
             // TurretModelDefinition.gun_origin（field4）
-            (4, 2) => {
-                let l = cr.varint()? as usize;
-                gun_origin = parse_vec3(cr.bytes(l)?)?;
+            (4, 2) => gun_origin = parse_f32_triple(cr.len_bytes()?)?,
+            (5, 2) => {
+                if let Some(g) = parse_model_gun(cr.len_bytes()?)? {
+                    guns.push(g);
+                }
             }
             // TurretModelDefinition.yaw（field6）= YawLimits{min=1, max=2}（度）
             (6, 2) => {
-                let l = cr.varint()? as usize;
-                let yb = cr.bytes(l)?;
-                let mut yr = Reader { buf: yb, pos: 0 };
-                let mut yl = YawLimitsInfo { min: 0.0, max: 0.0 };
-                while let Some(res2) = yr.tag() {
-                    let (f2, w2) = res2?;
-                    match (f2, w2) {
-                        (1, 5) => {
-                            let b = yr.bytes(4)?;
-                            yl.min = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        (2, 5) => {
-                            let b = yr.bytes(4)?;
-                            yl.max = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        _ => yr.skip_field(w2)?,
-                    }
-                }
-                yaw_limits = Some(yl);
-            }
-            (5, 2) => {
-                let gl = cr.varint()? as usize;
-                let gb = cr.bytes(gl)?;
-                if let Some(g) = parse_model_gun(gb)? {
-                    guns.push(g);
-                }
+                let [min, max, _] = parse_f32_triple(cr.len_bytes()?)?.unwrap_or([0.0; 3]);
+                yaw_limits = Some(YawLimitsInfo { min, max });
             }
             _ => cr.skip_field(w)?,
         }
@@ -1369,20 +1085,8 @@ fn parse_model_turret(tb: &[u8]) -> Result<Option<TurretModelInfo>> {
 
 /// 解析 models.pb 中单个主炮条目（GunModelDefinition：1=armor 2=thickness 3=model_id 4=pitch 5=mask）。
 fn parse_model_gun(gb: &[u8]) -> Result<Option<GunModelInfo>> {
-    let mut gr = Reader { buf: gb, pos: 0 };
-    let mut gmod = 0u32;
-    let mut inner: Option<&[u8]> = None;
-    while let Some(res) = gr.tag() {
-        let (f, w) = res?;
-        match (f, w) {
-            (1, 0) => gmod = gr.varint()? as u32,
-            (2, 2) => {
-                let l = gr.varint()? as usize;
-                inner = Some(gr.bytes(l)?);
-            }
-            _ => gr.skip_field(w)?,
-        }
-    }
+    let (gmod, inner) = parse_map_entry_u32_bytes(gb)?;
+    let gmod = gmod.unwrap_or(0);
     let Some(inner) = inner else {
         return Ok(Some(GunModelInfo {
             gun_module_id: gmod,
@@ -1395,7 +1099,7 @@ fn parse_model_gun(gb: &[u8]) -> Result<Option<GunModelInfo>> {
         }));
     };
 
-    let mut ir = Reader { buf: inner, pos: 0 };
+    let mut ir = Reader::new(inner);
     let mut model_node = 0u32;
     let mut thickness = None;
     let mut mask = None;
@@ -1405,27 +1109,18 @@ fn parse_model_gun(gb: &[u8]) -> Result<Option<GunModelInfo>> {
     while let Some(res) = ir.tag() {
         let (f, w) = res?;
         match (f, w) {
-            (3, 0) => model_node = ir.varint()? as u32,
-            (2, 5) => {
-                let b = ir.bytes(4)?;
-                thickness = Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            }
-            (5, 5) => {
-                let b = ir.bytes(4)?;
-                mask = Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            }
+            (3, 0) => model_node = ir.u32()?,
+            (2, 5) => thickness = Some(ir.f32()?),
+            (5, 5) => mask = Some(ir.f32()?),
             // GunModelDefinition.armor（field1）= 炮管 Armor（thickness map + spaced）
             (1, 2) => {
-                let l = ir.varint()? as usize;
-                let (plates, spaced) = parse_armor(ir.bytes(l)?)?;
+                let (plates, spaced) = parse_armor(ir.len_bytes()?)?;
                 gun_plates = plates;
                 gun_spaced = spaced;
             }
             // GunModelDefinition.pitch（field4）= PitchLimits{min=1, max=2, front=3, back=4, transition=5}
             (4, 2) => {
-                let l = ir.varint()? as usize;
-                let pb = ir.bytes(l)?;
-                let mut pr = Reader { buf: pb, pos: 0 };
+                let mut pr = Reader::new(ir.len_bytes()?);
                 let mut pl = PitchLimitsInfo {
                     min: 0.0,
                     max: 0.0,
@@ -1434,55 +1129,17 @@ fn parse_model_gun(gb: &[u8]) -> Result<Option<GunModelInfo>> {
                     transition: None,
                 };
                 let extrema = |b: &[u8]| -> Result<PitchExtremaInfo> {
-                    let mut er = Reader { buf: b, pos: 0 };
-                    let mut e = PitchExtremaInfo {
-                        min: 0.0,
-                        max: 0.0,
-                        range: 0.0,
-                    };
-                    while let Some(res2) = er.tag() {
-                        let (f2, w2) = res2?;
-                        match (f2, w2) {
-                            (1, 5) => {
-                                let b = er.bytes(4)?;
-                                e.min = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                            }
-                            (2, 5) => {
-                                let b = er.bytes(4)?;
-                                e.max = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                            }
-                            (3, 5) => {
-                                let b = er.bytes(4)?;
-                                e.range = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                            }
-                            _ => er.skip_field(w2)?,
-                        }
-                    }
-                    Ok(e)
+                    let [min, max, range] = parse_f32_triple(b)?.unwrap_or([0.0; 3]);
+                    Ok(PitchExtremaInfo { min, max, range })
                 };
                 while let Some(res2) = pr.tag() {
                     let (f2, w2) = res2?;
                     match (f2, w2) {
-                        (1, 5) => {
-                            let b = pr.bytes(4)?;
-                            pl.min = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        (2, 5) => {
-                            let b = pr.bytes(4)?;
-                            pl.max = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                        }
-                        (3, 2) => {
-                            let l2 = pr.varint()? as usize;
-                            pl.front = Some(extrema(pr.bytes(l2)?)?);
-                        }
-                        (4, 2) => {
-                            let l2 = pr.varint()? as usize;
-                            pl.back = Some(extrema(pr.bytes(l2)?)?);
-                        }
-                        (5, 5) => {
-                            let b = pr.bytes(4)?;
-                            pl.transition = Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                        }
+                        (1, 5) => pl.min = pr.f32()?,
+                        (2, 5) => pl.max = pr.f32()?,
+                        (3, 2) => pl.front = Some(extrema(pr.len_bytes()?)?),
+                        (4, 2) => pl.back = Some(extrema(pr.len_bytes()?)?),
+                        (5, 5) => pl.transition = Some(pr.f32()?),
                         _ => pr.skip_field(w2)?,
                     }
                 }
@@ -1524,8 +1181,7 @@ pub fn model_info(tank_id: u32) -> Option<&'static TankModelInfo> {
     models_map().as_ref().and_then(|m| m.get(&tank_id))
 }
 
-/// models.pb 内全部坦克 id（升序去重）——有模型车辆的权威清单，
-/// `fetch-models` 全量预热以此为枚举源（tank_cache 含无模型车，比它更准）。
+/// models.pb 内全部坦克 id（升序去重）——有模型车辆的权威清单。
 pub fn load_model_ids() -> Vec<u32> {
     let mut ids: Vec<u32> = models_map()
         .as_ref()
@@ -1738,7 +1394,7 @@ mod parse_tests {
 }
 
 /// 弹种双路径等价性守护（独立模块，避免与既有 `parse_tests` 的内联断言混在一起）。
-#[cfg(test)]
+#[cfg(all(test, feature = "web-debug"))]
 mod shell_type_tests {
     use super::parse_tanks_pb;
     use crate::wargaming::penetration::ShellType;

@@ -104,35 +104,40 @@ pub struct Diagnostics {
     pub shots_others: usize,
 }
 
+/// 从 `BattleSummary` 投影全战斗者结算行（`ReplayDataset` 与 `AiReviewFacet` 共享，
+/// 避免评审切面为取结算行构造整份 `ReplayDataset`）。
+pub fn settlement_players_from_summary(summary: &BattleSummary) -> Vec<PlayerSettlementRow> {
+    summary
+        .players
+        .iter()
+        .map(|p| PlayerSettlementRow {
+            account_id: p.account_id,
+            nickname: p.nickname.clone(),
+            team: p.team,
+            tank_id: p.tank_id,
+            tank_name: p.tank_name.clone(),
+            damage_dealt: p.damage_dealt,
+            kills: p.n_enemies_destroyed,
+            death_reason: p.death_reason,
+            survived: p.survived,
+            life_time_secs: p.life_time_secs,
+            killer_id: p.killer_id,
+            n_enemies_spotted: p.n_enemies_spotted,
+            destruction_assistance: p.destruction_assistance,
+            gun_marks: p.gun_marks,
+            n_shots: p.n_shots,
+            n_hits: p.n_hits_dealt,
+            n_penetrations: p.n_penetrations_dealt,
+            damage_blocked: p.damage_blocked,
+            damage_assisted_total: p.damage_assisted_1 + p.damage_assisted_2,
+        })
+        .collect()
+}
+
 impl ReplayDataset {
     /// 从 BattleSummary（meta + battle_results 联表产物）投影 metadata/settlement。
     /// diagnostics 由调用方补充（需包流/射击复现数据）。
     pub fn from_summary(summary: &BattleSummary) -> Self {
-        let settlement_players = summary
-            .players
-            .iter()
-            .map(|p| PlayerSettlementRow {
-                account_id: p.account_id,
-                nickname: p.nickname.clone(),
-                team: p.team,
-                tank_id: p.tank_id,
-                tank_name: p.tank_name.clone(),
-                damage_dealt: p.damage_dealt,
-                kills: p.n_enemies_destroyed,
-                death_reason: p.death_reason,
-                survived: p.survived,
-                life_time_secs: p.life_time_secs,
-                killer_id: p.killer_id,
-                n_enemies_spotted: p.n_enemies_spotted,
-                destruction_assistance: p.destruction_assistance,
-                gun_marks: p.gun_marks,
-                n_shots: p.n_shots,
-                n_hits: p.n_hits_dealt,
-                n_penetrations: p.n_penetrations_dealt,
-                damage_blocked: p.damage_blocked,
-                damage_assisted_total: p.damage_assisted_1 + p.damage_assisted_2,
-            })
-            .collect();
         ReplayDataset {
             metadata: DatasetMetadata {
                 file_name: summary.file_name.clone(),
@@ -150,7 +155,7 @@ impl ReplayDataset {
                     author_team: summary.author_team,
                     author_won: summary.author_won,
                 },
-                players: settlement_players,
+                players: settlement_players_from_summary(summary),
             },
             diagnostics: Diagnostics::default(),
         }

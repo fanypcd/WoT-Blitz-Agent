@@ -18,8 +18,8 @@
 
 use serde::Serialize;
 
-/// type=8 实体方法包（replay/packets.rs 线格式；collect.rs 内联判型同值）
-const METHOD_PACKET: u32 = 8;
+use super::pb::method_args;
+
 /// Avatar method 0x2f：聊天频道表（pickle）
 const AVATAR_CHAT_CHANNELS: u32 = 0x2F;
 /// Avatar method 0x2b：聊天文本消息
@@ -227,17 +227,9 @@ fn parse_chat_action(args: &[u8]) -> Option<RawChatAction> {
 pub fn collect_chat_events(packets: &[(u32, f32, &[u8])]) -> Vec<RawChatAction> {
     let mut out = Vec::new();
     for (kind, clock, p) in packets {
-        if *kind != METHOD_PACKET || p.len() < 12 {
+        let Some((_eid, args)) = method_args(*kind, p, AVATAR_CHAT_CHANNELS) else {
             continue;
-        }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != AVATAR_CHAT_CHANNELS {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if 12 + alen > p.len() {
-            continue;
-        }
-        let args = &p[12..12 + alen];
+        };
         if args.len() >= 300 {
             continue; // 频道表（pickle 列表）
         }
@@ -339,8 +331,9 @@ fn pickle_parse(data: &[u8]) -> Option<PickleVal> {
 
     macro_rules! need {
         ($n:expr) => {
-            if pos + $n > data.len() {
-                return None;
+            match pos.checked_add($n) {
+                Some(end) if end <= data.len() => {}
+                _ => return None,
             }
         };
     }
@@ -437,11 +430,12 @@ fn pickle_parse(data: &[u8]) -> Option<PickleVal> {
                         if !items.len().is_multiple_of(2) {
                             return None;
                         }
-                        for pair in items.chunks(2) {
-                            let PickleVal::Str(key) = &pair[0] else {
+                        let mut it = items.into_iter();
+                        while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                            let PickleVal::Str(key) = k else {
                                 return None; // 非字符串键：本子集不支持
                             };
-                            entries.push((key.clone(), pair[1].clone()));
+                            entries.push((key, v));
                         }
                     }
                     PickleVal::List(list) if op == OP_APPENDS => {
@@ -537,17 +531,9 @@ fn pickle_channels(args: &[u8]) -> Option<Vec<ChatChannel>> {
 pub fn collect_chat_channels(packets: &[(u32, f32, &[u8])]) -> Vec<ChatChannel> {
     let mut out = Vec::new();
     for (kind, _clock, p) in packets {
-        if *kind != METHOD_PACKET || p.len() < 12 {
+        let Some((_eid, args)) = method_args(*kind, p, AVATAR_CHAT_CHANNELS) else {
             continue;
-        }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != AVATAR_CHAT_CHANNELS {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if 12 + alen > p.len() {
-            continue;
-        }
-        let args = &p[12..12 + alen];
+        };
         if let Some(channels) = pickle_channels(args) {
             out.extend(channels);
         }
@@ -559,17 +545,12 @@ pub fn collect_chat_channels(packets: &[(u32, f32, &[u8])]) -> Vec<ChatChannel> 
 pub fn collect_chat_messages(packets: &[(u32, f32, &[u8])]) -> Vec<RawChatMessage> {
     let mut out = Vec::new();
     for (kind, clock, p) in packets {
-        if *kind != METHOD_PACKET || p.len() < 12 {
+        let Some((_eid, args)) = method_args(*kind, p, AVATAR_CHAT_MESSAGE) else {
+            continue;
+        };
+        if args.len() < 10 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != AVATAR_CHAT_MESSAGE {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if alen < 10 || 12 + alen > p.len() {
-            continue;
-        }
-        let args = &p[12..12 + alen];
         let tag = args[0];
         let seq = u64::from_le_bytes(args[1..9].try_into().expect("u64 slice"));
         let text_len = args[9] as usize;
@@ -593,18 +574,10 @@ pub fn collect_chat_messages(packets: &[(u32, f32, &[u8])]) -> Vec<RawChatMessag
 pub fn collect_notifications(packets: &[(u32, f32, &[u8])]) -> Vec<RawNotification> {
     let mut out = Vec::new();
     for (kind, clock, p) in packets {
-        if *kind != METHOD_PACKET || p.len() < 12 {
+        let Some((_eid, args)) = method_args(*kind, p, AVATAR_NOTIFICATION) else {
             continue;
-        }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != AVATAR_NOTIFICATION {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if alen != 12 || 12 + alen > p.len() {
-            continue;
-        }
-        let args = &p[12..12 + alen];
-        if args[6..12].iter().any(|&b| b != 0) {
+        };
+        if args.len() != 12 || args[6..12].iter().any(|&b| b != 0) {
             continue;
         }
         out.push(RawNotification {
@@ -660,45 +633,62 @@ mod tests {
         }
     }
 
+    fn wrap_method(method: u32, args: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(12 + args.len());
+        pkt.extend_from_slice(&1u32.to_le_bytes());
+        pkt.extend_from_slice(&method.to_le_bytes());
+        pkt.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        pkt.extend_from_slice(args);
+        pkt
+    }
+
     #[test]
     fn chat_message_shape_gate() {
         // 真实样本：tag=01 / seq=0xba754b3d / len=24 / UTF-8 中文文本
         let args = hex(ARGS_2B);
-        let text = std::str::from_utf8(&args[10..]).expect("utf8");
-        assert_eq!(text, "爱玩游戏的屑南凉"); // 屑：e5 b1 91（语料原文，非「屌」）
-        assert_eq!(args[9] as usize, args.len() - 10);
+        let good_pkt = wrap_method(AVATAR_CHAT_MESSAGE, &args);
+        let msgs = collect_chat_messages(&[(8, 12.5, good_pkt.as_slice())]);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].clock, 12.5);
+        assert_eq!(msgs[0].tag, 1);
+        assert_eq!(msgs[0].seq, 0xba75_4b3d);
+        assert_eq!(msgs[0].text, "爱玩游戏的屑南凉"); // 屑：e5 b1 91（语料原文，非「屌」）
 
         // 门禁反例 1：len 与剩余字节数不符 → 拒收
-        let mut bad = args.clone();
-        bad[9] = 23;
-        let mut pkt = Vec::new();
-        pkt.extend_from_slice(&8u32.to_le_bytes());
-        pkt.extend_from_slice(&0x2bu32.to_le_bytes());
-        pkt.extend_from_slice(&(bad.len() as u32).to_le_bytes());
-        pkt.extend_from_slice(&bad);
-        let alen = u32::from_le_bytes(pkt[8..12].try_into().unwrap()) as usize;
-        let a = &pkt[12..12 + alen];
-        assert_ne!(a[9] as usize, a.len() - 10);
+        let mut bad_len = args.clone();
+        bad_len[9] = 23;
+        let bad_len_pkt = wrap_method(AVATAR_CHAT_MESSAGE, &bad_len);
+        assert!(collect_chat_messages(&[(8, 1.0, bad_len_pkt.as_slice())]).is_empty());
 
         // 门禁反例 2：非 UTF-8 → 拒收
-        let mut bad2 = args.clone();
-        bad2[12] = 0xFF;
-        assert!(std::str::from_utf8(&bad2[10..]).is_err());
+        let mut bad_utf8 = args.clone();
+        bad_utf8[12] = 0xFF;
+        let bad_utf8_pkt = wrap_method(AVATAR_CHAT_MESSAGE, &bad_utf8);
+        assert!(collect_chat_messages(&[(8, 1.0, bad_utf8_pkt.as_slice())]).is_empty());
+
+        // 门禁反例 3：非 type=8 包 → 拒收
+        assert!(collect_chat_messages(&[(7, 1.0, good_pkt.as_slice())]).is_empty());
     }
 
     #[test]
     fn notification_shape_gate() {
         // 真实样本：subject=0x16661a / code=0x2CFB
         let args = hex("1a661600fb2c000000000000");
-        assert_eq!(args.len(), 12);
-        assert_eq!(u32::from_le_bytes(args[0..4].try_into().unwrap()), 0x16661A);
-        assert_eq!(u16::from_le_bytes(args[4..6].try_into().unwrap()), 0x2CFB);
-        assert!(args[6..12].iter().all(|&b| b == 0));
+        let good_pkt = wrap_method(AVATAR_NOTIFICATION, &args);
+        let out = collect_notifications(&[(8, 33.25, good_pkt.as_slice())]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].clock, 33.25);
+        assert_eq!(out[0].subject, 0x16661A);
+        assert_eq!(out[0].code, 0x2CFB);
 
-        // 门禁反例：尾 6 字节非零 → 拒收
+        // 门禁反例 1：尾 6 字节非零 → 拒收
         let mut bad = args.clone();
         bad[8] = 1;
-        assert!(bad[6..12].iter().any(|&b| b != 0));
+        let bad_pkt = wrap_method(AVATAR_NOTIFICATION, &bad);
+        assert!(collect_notifications(&[(8, 1.0, bad_pkt.as_slice())]).is_empty());
+
+        // 门禁反例 2：非 type=8 包 → 拒收
+        assert!(collect_notifications(&[(7, 1.0, good_pkt.as_slice())]).is_empty());
     }
 
     #[test]

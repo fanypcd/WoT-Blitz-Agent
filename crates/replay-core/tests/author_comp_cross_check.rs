@@ -3,15 +3,13 @@
 //! （investigation/client-usage-vs-agent-implementation.md §2.2 P2-2）——两源独立
 //! （crate `Meta.tank_id` / `PlayerSettlement.tank_id`），实测逐值一致。
 
-use std::path::PathBuf;
+mod common;
 
 use wotb_replay_core::replay::parser::ReplayParser;
 
 #[test]
 fn author_comp_descriptor_sources_agree_on_fixture() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join("2.wotbreplay");
+    let path = common::fixture("2.wotbreplay");
     let summary = ReplayParser::new()
         .parse_file(&path)
         .expect("夹具回放必须可解析");

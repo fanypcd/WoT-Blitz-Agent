@@ -1,9 +1,7 @@
 //! 切面导出的服务端胶水：投影与互验在核心库（`wotb-replay-core::facets`），
 //! 本模块只保留 CLI 导出与写盘 IO（路径/坦克名解析/地图显示名都是服务端能力）。
 
-pub use wotb_replay_core::facets::{
-    cross_check_author_counters, AiReviewFacet, CrossCheck, PlaybackFacet,
-};
+use wotb_replay_core::facets::{cross_check_author_counters, AiReviewFacet};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

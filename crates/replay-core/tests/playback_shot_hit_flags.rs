@@ -11,28 +11,23 @@
 //! 断言两层：①回放切面每发作者射击的 hit_flags 与严格路径提取逐发一致（映射不变量）；
 //! ②定点复核 + JSON 序列化面（消费方直接读 `shots[].hit_flags`）。
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::PathBuf;
 
 use wotb_replay_core::replay::combat::{
     author_nick_from_battle_results, extract_shot_replays_auto_with_limits, GunPitchLimits,
 };
-use wotb_replay_core::replay::packets::read_raw_packets;
+use wotb_replay_core::replay::packets::packet_tuples;
 use wotb_replay_core::replay::playback::{build_playback_data, PlaybackInput, PlaybackPlayer};
 use wotbreplay_parser::replay::Replay;
 
 #[test]
 fn playback_shots_carry_author_hit_flags() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join("20260902_2045__Anonyme_J39_Type_5_Exp_3354568815024678.wotbreplay");
-    let bytes = std::fs::read(&path).expect("样本必须在库内");
-    let raw = read_raw_packets(&bytes).expect("分帧");
-    let tuples: Vec<(u32, f32, &[u8])> = raw
-        .iter()
-        .map(|pk| (pk.packet_type, pk.clock_secs, pk.payload.as_slice()))
-        .collect();
+    let path = common::fixture("20260902_2045__Anonyme_J39_Type_5_Exp_3354568815024678.wotbreplay");
+    let raw = common::load_raw_packets(&path);
+    let tuples = packet_tuples(&raw);
 
     let mut replay = Replay::open(File::open(&path).expect("打开回放")).expect("回放容器");
     let br = replay.read_battle_results().expect("battle_results");

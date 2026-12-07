@@ -59,8 +59,6 @@ pub struct DeathRecord {
 pub struct Timeline {
     /// DetachedTurret class-8 ownership and AoI materialization (raw rigid body).
     pub detached_turrets: Vec<super::detached_turrets::DetachedTurretRecord>,
-    /// Known class-8 eids must never enter vehicle fallback, including rejected tracks.
-    pub detached_turret_eids: std::collections::HashSet<u32>,
     /// Type5 class=2 战斗车辆实体集合（协议权威实体类型；类冲突的实体已剔除）。
     /// 车辆身份只取这里——type=10 位姿流也出现在相机/区域/炮塔残骸上，
     /// 炮塔角流只在炮塔转动时存在，二者都不是"是不是车"的判据。
@@ -144,8 +142,6 @@ pub struct ReplayModel {
     /// 实体静态档案（eid 升序）
     pub entities: Vec<EntityRecord>,
     pub timeline: Timeline,
-    /// 包类型直方图（诊断层原料）
-    pub packet_histogram: BTreeMap<u32, u64>,
 }
 
 /// 模型扫描输入
@@ -158,20 +154,14 @@ pub struct ScanInput<'a> {
     pub pitch_limits: &'a GunPitchLimits,
 }
 
-fn r2(x: f32) -> f32 {
-    (x * 100.0).round() / 100.0
-}
-
 impl ReplayModel {
     /// 单次扫描构建模型。fail 点与原全场回放构建一致：弹道提取的作者严格路径内部
     /// 已降级宽松路径，本函数实际只因包流结构性缺失（非回放文件）而失败。
     pub fn scan(input: &ScanInput) -> anyhow::Result<Self> {
         let packets = input.packets;
 
-        let mut packet_histogram: BTreeMap<u32, u64> = Default::default();
         let mut detached_scan = super::detached_turrets::DetachedTurretScan::default();
         for (kind, clock, payload) in packets {
-            *packet_histogram.entry(*kind).or_insert(0) += 1;
             detached_scan.observe(*kind, *clock, payload);
         }
 
@@ -245,8 +235,7 @@ impl ReplayModel {
         );
         let hp_events = &shared.hp_events;
         let initial_hp = &shared.initial_hp;
-        let equipment = &shared.vehicle_equipment;
-        let loadouts = combat::collect_vehicle_loadout(packets);
+        let loadouts = &shared.vehicle_loadouts;
         // 消耗品事件 → loadout 槽位（0..2）：同一 eid 的消耗品线码在开局 loadout 中唯一；
         // 未知线码/模式能力不占 3 个消耗品槽（slot=None），留给消费方按 ability 单列。
         for c in &mut consumables {
@@ -286,7 +275,7 @@ impl ReplayModel {
         }
         for e in hp_events {
             // overkill 时服务器 HP 略负（int16 语义），按 u16 读出回绕 → 一律钳 0
-            let hp_v = if e.hp > 32767 { 0 } else { e.hp };
+            let hp_v = hp_terminal_normalized(e.hp);
             raw_hp
                 .entry(e.victim)
                 .or_default()
@@ -301,7 +290,7 @@ impl ReplayModel {
         let mut hp_series: BTreeMap<u32, Vec<(f32, u16)>> = BTreeMap::new();
         for (eid, mut evs) in raw_hp {
             // 稳定排序：同 (clock, 快照先) 内保持收集序（method1 = 包流序）
-            evs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then_with(|| a.2.cmp(&b.2)));
+            evs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
             let mut series: Vec<(f32, u16)> = Vec::with_capacity(evs.len());
             // 死亡证据与显示去重**分离**：method1 归零是否立 zero_hit 看**上一条 method1
             // 更新**的值（同值归零 = 同一次死亡的 overkill 重复，不重复立死），与夹在
@@ -330,8 +319,8 @@ impl ReplayModel {
         let mut death_records: BTreeMap<u32, Vec<DeathRecord>> = BTreeMap::new();
         for (eid, mut hits) in zero_hits {
             let mut bs = broadcasts.remove(&eid).unwrap_or_default();
-            hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            bs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            bs.sort_by(f32::total_cmp);
             let mut records: Vec<DeathRecord> = Vec::new();
             if bs.len() == 1 && hits.len() == 1 {
                 records.push(DeathRecord {
@@ -347,12 +336,7 @@ impl ReplayModel {
                         .enumerate()
                         .filter(|(i, _)| !hit_used[*i])
                         .filter(|(_, (t, _, _))| (t - bt).abs() <= 5.0)
-                        .min_by(|a, b| {
-                            (a.1 .0 - bt)
-                                .abs()
-                                .partial_cmp(&(b.1 .0 - bt).abs())
-                                .unwrap()
-                        });
+                        .min_by(|a, b| (a.1 .0 - bt).abs().total_cmp(&(b.1 .0 - bt).abs()));
                     match best {
                         Some((i, (_, source, cause))) => {
                             hit_used[i] = true;
@@ -379,7 +363,7 @@ impl ReplayModel {
                     }
                 }
             }
-            records.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+            records.sort_by(|a, b| a.t.total_cmp(&b.t));
             death_records.insert(eid, records);
         }
         for (eid, ts) in broadcasts {
@@ -389,7 +373,7 @@ impl ReplayModel {
                 killer_eid: 0,
                 cause: 255,
             }));
-            records.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+            records.sort_by(|a, b| a.t.total_cmp(&b.t));
         }
         // 既有消费方口径：首次死亡（单死回放 = 唯一死亡，逐位等价）
         let deaths: BTreeMap<u32, DeathRecord> = death_records
@@ -404,7 +388,7 @@ impl ReplayModel {
         {
             let mut merged: BTreeMap<u32, Vec<(f32, u16)>> = BTreeMap::new();
             for e in hp_events.iter() {
-                let hp_v = if e.hp > 32767 { 0 } else { e.hp };
+                let hp_v = hp_terminal_normalized(e.hp);
                 merged.entry(e.victim).or_default().push((e.clock, hp_v));
             }
             for p in prop3_health.iter() {
@@ -414,7 +398,7 @@ impl ReplayModel {
                     .push((p.clock, hp_terminal_normalized(p.hp_raw)));
             }
             for (eid, evs) in &mut merged {
-                evs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                evs.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let Some(ds) = death_records.get(eid) else {
                     continue;
                 };
@@ -460,7 +444,7 @@ impl ReplayModel {
             .chain(shared.prop2.keys().copied())
             .chain(ct.entity_names.keys().copied())
             .chain(initial_hp.keys().copied())
-            .chain(equipment.keys().copied())
+            .chain(loadouts.keys().copied())
             .chain(presence.iter().map(|p| p.eid))
             .collect();
         eids.sort_unstable();
@@ -491,11 +475,14 @@ impl ReplayModel {
                         .and_then(|n| input.roster.iter().find(|p| &p.nickname == n))
                 });
             // 组成 blob 昵称是原始 UTF-8（不经 ascii 过滤），与 type=5 名字表对非 ascii
-            // 昵称可能不交集——按 eid 能联则联，联不上退昵称，再联不上不猜
+            // 昵称可能不交集——按 eid 能联则联，联不上退昵称，再联不上不猜；联表命中时
+            // 校验 tank_id 低 16 位一致（同 annotate_vehicle_comp_locals 契约，防重名串车）
+            let tank_id = joined.map(|p| p.tank_id);
             let comp = comp_by_eid
                 .get(&eid)
                 .copied()
-                .or_else(|| nickname.as_ref().and_then(|n| comps.get(n)));
+                .or_else(|| nickname.as_ref().and_then(|n| comps.get(n)))
+                .filter(|c| tank_id.is_none_or(|tid| (c.tank_id & 0xFFFF) == (tid & 0xFFFF)));
             let is_author = if author_eid != 0 {
                 eid == author_eid
             } else {
@@ -506,9 +493,9 @@ impl ReplayModel {
                 nickname,
                 account_id: joined.map(|p| p.account_id),
                 team: joined.map(|p| p.team),
-                tank_id: joined.map(|p| p.tank_id),
+                tank_id,
                 max_hp: initial_hp.get(&eid).map(|(_, h)| *h),
-                equipment: equipment.get(&eid).copied(),
+                equipment: loadouts.get(&eid).map(|l| l.equipment),
                 loadout: loadouts.get(&eid).cloned(),
                 turret_local: comp.map(|c| c.turret_local),
                 gun_local: comp.map(|c| c.gun_local),
@@ -521,7 +508,6 @@ impl ReplayModel {
             entities,
             timeline: Timeline {
                 detached_turrets: classes.records,
-                detached_turret_eids: classes.detached_eids,
                 vehicle_eids: classes.vehicle_eids,
                 poses: shared.st10,
                 turret: shared.prop2,
@@ -554,7 +540,6 @@ impl ReplayModel {
                 reload_effective,
                 shell_broadcasts: shared.shell_broadcasts,
             },
-            packet_histogram,
         })
     }
 
@@ -579,6 +564,9 @@ impl ReplayModel {
             for d in records {
                 let mut best: Option<(f32, usize)> = None;
                 for (i, k) in cands.iter().enumerate() {
+                    if used[i] {
+                        continue;
+                    }
                     let dt = (d.t - k.clock).abs();
                     if dt <= 5.0 && best.is_none_or(|(bd, _)| dt < bd) {
                         best = Some((dt, i));
@@ -591,7 +579,7 @@ impl ReplayModel {
                 out.push(self.kill_event_of(d.t, d, eid, &wf));
             }
         }
-        out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+        out.sort_by(|a, b| a.t.total_cmp(&b.t));
         out
     }
 
@@ -604,7 +592,7 @@ impl ReplayModel {
         wf: &Option<&KillFeedEvent>,
     ) -> KillEvent {
         KillEvent {
-            t: r2(t),
+            t: playback::r2(t),
             killer_eid: if d.killer_eid != 0 {
                 d.killer_eid
             } else {
@@ -1077,6 +1065,66 @@ mod tests {
             &model.timeline.hp_series[&v],
             &vec![(9.5, 650)],
             "无锚点实体以首个带血量物化快照为链起点（有证据不丢弃）"
+        );
+    }
+
+    /// 复活模式回归：同一受害者 5s 窗口内多次死亡时，每条击杀播报至多归属一次死亡
+    /// （修复 `used[i]` 未判导致的重复归属 Bug）。
+    #[test]
+    fn kill_events_consumes_each_feed_entry_at_most_once() {
+        let mut model = ReplayModel::default();
+        let victim = 0x55u32;
+        model.timeline.death_records.insert(
+            victim,
+            vec![
+                DeathRecord {
+                    t: 10.0,
+                    killer_eid: 0,
+                    cause: 255,
+                },
+                DeathRecord {
+                    t: 13.0,
+                    killer_eid: 0,
+                    cause: 255,
+                },
+            ],
+        );
+        // 仅 1 条击杀播报落入两次死亡的 5s 窗口内：应只归属给第一次死亡，第二次不得复用
+        model.timeline.kill_feed.push(KillFeedEvent {
+            clock: 10.2,
+            victim_eid: victim,
+            killer_eid: 77,
+            assister_eid: Some(88),
+            death_reason: Some(0),
+        });
+        let kills = model.kill_events();
+        assert_eq!(kills.len(), 2);
+        assert_eq!(
+            (kills[0].killer_eid, kills[0].assister_eid, kills[0].death_reason),
+            (77, Some(88), Some(0))
+        );
+        assert_eq!(
+            (kills[1].killer_eid, kills[1].assister_eid, kills[1].death_reason),
+            (0, None, None),
+            "已消费的击杀播报不得重复归属给第二次死亡"
+        );
+
+        // 补充第二条播报（距第二次死亡更远但仍 ≤5s，与第一次播报同时在窗口内）：
+        // 第二次死亡必须选用未被消费的第二条播报，而非复用更近的第一条
+        model.timeline.kill_feed.push(KillFeedEvent {
+            clock: 16.0,
+            victim_eid: victim,
+            killer_eid: 99,
+            assister_eid: None,
+            death_reason: Some(2),
+        });
+        let kills2 = model.kill_events();
+        assert_eq!(kills2.len(), 2);
+        assert_eq!(kills2[0].killer_eid, 77);
+        assert_eq!(
+            (kills2[1].killer_eid, kills2[1].death_reason),
+            (99, Some(2)),
+            "第二次死亡应消费剩余的未消费播报"
         );
     }
 }

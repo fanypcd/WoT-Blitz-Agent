@@ -27,11 +27,7 @@
 //! `coverage` = 有效数据区段（原始采样间隙 >2s 视为
 //! AoI 空洞——滤波器在无输入期会原地站住，前端按此隐藏车辆避免"幽灵车停在过期位置"）。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-/// serde skip_serializing_if 助手：`false` 按缺省处理（= 无已证实目标）
-fn is_false(b: &bool) -> bool {
-    !*b
-}
+use std::collections::{BTreeSet, HashMap, HashSet};
 /// serde skip_serializing_if 助手：死亡时刻表 ≤1 条时按缺省处理（单死已由 `death_t`
 /// 完整表达；≥2 次 = 复活模式才输出，普通回放零扰动）
 fn vehicle_death_times_trivial(v: &[f32]) -> bool {
@@ -42,7 +38,7 @@ use anyhow::bail;
 use serde::Serialize;
 
 use super::combat::{
-    self, AoiPresence, AssaultBaseStateTransition, ConsumableTransition, GunPitchLimits,
+    self, wrap_pi, AoiPresence, AssaultBaseStateTransition, ConsumableTransition, GunPitchLimits,
     ModuleCrewStateEvent, RawReloadDuration, RawReloadPhase, ShotReplayData,
     SupremacyBaseStateTransition, SupremacyPointsSample, VehicleLoadout,
 };
@@ -137,7 +133,7 @@ pub struct VehicleTrack {
     /// 而滤波层不输出侧倾，故本列取**原始 type=10 volatile 采样**的最近邻（与
     /// `combat::anchors::select_anchor_state` 对 pitch/roll 的规则一致：段内不插值，
     /// 不跨 AoI 断段编造中间姿态）；无采样时保持最近已知值。消费端可忽略（0 = 水平）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hull_roll: Vec<f32>,
     /// 炮塔绝对朝向（弧度，解卷绕连续域）= prop2 相对角 + 同刻车体 yaw 再解卷绕 × N
     pub turret_yaw: Vec<f32>,
@@ -151,57 +147,57 @@ pub struct VehicleTrack {
     /// 全部死亡时刻（升序；`death_times[0] == death_t`）。**仅当该车死亡 ≥2 次**
     /// （复活模式，如爆燃）才输出；单死/无死回放整字段省略，既有消费方零扰动。
     /// 第 n 次死亡与第 n-1 次之间必有复活证据（`resurrection_times`）。
-    #[serde(default, skip_serializing_if = "vehicle_death_times_trivial")]
+    #[serde(skip_serializing_if = "vehicle_death_times_trivial")]
     pub death_times: Vec<f32>,
     /// 复活时刻（升序）：死亡后生命证据（method1/prop3 绝对血量）从终态回归正值的时刻。
     /// **仅非空时输出**。生命状态重建：death_t 起死亡，至首个 ≥ 该时刻的复活点回 ALIVE，
     /// 与后续死亡交替——复活证据缺失时该字段缺省，消费方按死亡终态语义处理（fail-closed）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resurrection_times: Vec<f32>,
     /// 该车发射过的弹种全局 id（去重，最多 16 个）——回放事实透传（消费端可自行
     /// 比对弹表；曾用作配置推断证据，2026-10 起配置解析只认 comp blob 精确对号）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shell_ids: Vec<u32>,
     /// 开局 loadout raw item 描述符（Type5 `0A <k>`；恒保留供回滚/未解码字段诊断）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub loadout_items: Vec<[u8; 14]>,
     /// 9 字节装备选择串（每字节 = 装备数值 ID 的 ASCII 码点；缺省不输出）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub equipment: Option<[u8; 9]>,
     /// 开局 loadout 解码视图：3 消耗品 / 0..3 给养 / 模式额外能力 / 配件 ID。
     /// additive（旧消费方忽略；给养与模式能力已按 `f32 -1.0` 静态尾分流）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub loadout: Option<VehicleLoadout>,
     /// 实际搭载的炮塔配置（build_configs dense 索引；None = 证据不足，前端用顶级配置）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turret_index: Option<u32>,
     /// 实际搭载的主炮配置（dense 索引；语义同上）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gun_index: Option<u32>,
     /// 实际搭载配置在坦克数据 `configs[]` 数组中的下标（与 shots 的 `shooter_config_idx`
     /// 同域）：`configs[config_idx].burst_size` = 该车实际搭载主炮的弹夹容量——装填条
     /// 弹容 N 的权威取值（多炮坦克各炮弹容不同，**禁止**跨配置取最大/用剩余弹数+1 推断）。
     /// None = 证据不足（configs 唯一或证据链未命中），消费端回退顶级配置。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub config_idx: Option<u32>,
     /// 实际搭载主炮的弹夹容量（= `configs[config_idx].burst_size` 原值；**0 = 单发**，
     /// 消费端 ≤1 都读作单发）。config_idx 未解析但 configs 唯一时仍给出（唯一配置无歧义）；
     /// None = 坦克数据缺失或配置证据链未命中，消费端按单发（1）处理、不猜。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub burst_size: Option<u32>,
     /// comp blob（ARENA_INFO subtype 1）透传的炮塔模块局部 id（module_id>>8）——
     /// **纯回放证据**，与坦克数据无关：消费端用 `configs[].turret_local` 联表即可在
     /// 无坦克数据注入的路径（WASM 客户端）自行钉定实际搭载配置。None = 无 comp 证据。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turret_local: Option<u16>,
     /// comp blob 透传的主炮模块局部 id（语义同上）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gun_local: Option<u16>,
     /// 有效数据区段 flat [t0, t1, ...]（闭区间对）
     pub coverage: Vec<f32>,
     /// 位姿关键帧折线（渲染层**精确**表示，见 [`PoseKeyframes`]）。旧 facet 缺省 = None，
     /// 消费端此时回退到 10Hz 网格列（`pos`/`hull_yaw`/`hull_pitch`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pose_kf: Option<PoseKeyframes>,
 }
 
@@ -225,7 +221,7 @@ pub struct VehicleTrack {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PoseKeyframes {
     /// Full rigid-body roll for detached turrets only; omitted on vehicle tracks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub roll: Vec<f32>,
     /// 关键帧时刻（秒，回放时钟域，升序）
     pub t: Vec<f32>,
@@ -367,10 +363,10 @@ pub struct PlaybackShot {
     /// 飞行时长（秒）：**折线各段时长之和**（直射弹退化为 |to−from| / |launch_velocity|）
     pub flight_secs: f32,
     /// 弹道折线中间点（跳弹/穿透出射点，按飞行顺序；直射弹缺省）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<[f32; 3]>,
     /// 各段时长（秒）：段 0 = from→via[0]，…，末段 = …→to；`len == via.len() + 1`（缺省 = 单段）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub leg_secs: Vec<f32>,
     pub shell_speed: f32,
     /// 是否命中车辆（有可解析目标）
@@ -399,7 +395,7 @@ pub struct PlaybackShot {
     /// None = 受击车无状态流或弹着早于首个样本（首样本 = 入视野 create 快照；
     /// 更早区间以声明文件 `data/armor_states.json` 的 `<default/>` 态兜底）。仅动态装甲车
     /// （全库 6 辆）会有值；消费方（射击复现）按声明门控后用该态的激活板集做等效装甲。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_armor_state: Option<u8>,
 }
 
@@ -504,17 +500,6 @@ impl CompDescriptor {
     /// 字段（tag 低 3 位 = 0 且 field 4..=10，取 field 7）。任一环节失败 → 0
     ///（消费端 0 = 未识别，退回昵称联表，与全仓 author_eid=0 语义一致）。
     fn entry_identity(args: &[u8], blob_at: usize, scan_from: usize) -> (u32, u64) {
-        let varint = |b: &[u8], o: usize| -> Option<(u64, usize)> {
-            let mut v = 0u64;
-            for k in 0..10 {
-                let byte = *b.get(o + k)?;
-                v |= ((byte & 0x7f) as u64) << (7 * k);
-                if byte & 0x80 == 0 {
-                    return Some((v, k + 1));
-                }
-            }
-            None
-        };
         let mut eid = 0u32;
         for back in 3..=12usize {
             let Some(e) = blob_at.checked_sub(back) else {
@@ -523,12 +508,13 @@ impl CompDescriptor {
             if args[e] != 0x0a {
                 continue;
             }
-            let Some((_, lenlen)) = varint(args, e + 1) else {
+            let mut cs = e + 1;
+            if combat::pb_varint(args, &mut cs).is_none() {
                 continue;
-            };
-            let cs = e + 1 + lenlen;
-            if cs < args.len() && args[cs] == 0x08 {
-                if let Some((v, _)) = varint(args, cs + 1) {
+            }
+            if args.get(cs) == Some(&0x08) {
+                cs += 1;
+                if let Some(v) = combat::pb_varint(args, &mut cs) {
                     eid = v as u32;
                 }
                 break;
@@ -536,18 +522,19 @@ impl CompDescriptor {
         }
         let mut account_id = 0u64;
         let mut j = scan_from;
-        while j < args.len().min(blob_at + 90) {
+        let end = args.len().min(blob_at + 90);
+        while j < end {
             let tag = args[j];
             if tag & 0x07 != 0 || !(4..=10).contains(&(tag >> 3)) {
                 break;
             }
-            let Some((v, used)) = varint(args, j + 1) else {
+            j += 1;
+            let Some(v) = combat::pb_varint(args, &mut j) else {
                 break;
             };
             if tag >> 3 == 7 {
                 account_id = v;
             }
-            j += 1 + used;
         }
         (eid, account_id)
     }
@@ -690,42 +677,41 @@ pub struct DamageEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlaybackData {
     /// Authoritative class-8 detached rigid bodies, linked to vehicles[].eid.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub detached_turrets: Vec<DetachedTurretTrack>,
     /// 切面契约版本（**当前 2**；不兼容变更递增，同版本只加可选字段；消费端按版本门禁拒绝错版）
-    #[serde(default)]
     pub version: u32,
     /// Supremacy 基地状态时间线（争霸模式；非争霸场为空）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supremacy_bases: Vec<SupremacyBaseStateTransition>,
     /// Supremacy 实时点数采样（仅真实广播；非争霸场为空）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supremacy_points: Vec<SupremacyPointsSample>,
     /// 攻防战/遭遇战单基地目标存在性（wrapper8/root8 目标族出现即真，**不要求有进度**）。
     /// 缺省/ false = 无已证实的单基地目标（与 WotbTools `assaultObjectivePresent` 同义）。
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub assault_objective_present: bool,
     /// 攻防战单基地占领进度（wrapper8/root8；非攻防战场次为空）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assault_bases: Vec<AssaultBaseStateTransition>,
     /// 消耗品生命周期事件（Type32 flag=0；非消耗品场次为空）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub consumables: Vec<ConsumableTransition>,
     /// 车辆模块/乘员状态事件（Avatar method16；无事件场次为空）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub module_crew_states: Vec<ModuleCrewStateEvent>,
 
     /// 区域可破坏物实体（100m 格子锚点；type=5 class=3，eid 升序）。
     /// `destructible_events[].area_eid` 联表本列表得事件所属格子。
     /// 契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub destructible_areas: Vec<crate::replay::destructibles::DestructibleArea>,
     /// 区域可破坏物事件（type=32 短广播、envelope=区域实体；时钟升序）。
     /// `object_id` = 服务器侧 u16 物体 id（body_len=5/6 位置已验证；PARTIAL——
     /// 每图窄窗口、与客户端静态表不同域，跨图标定属资产管线）；
     /// `body_len`/`args` 原样透传。事件与车辆 AoI 解耦：未点亮车辆的破坏照常广播
     /// （受控实验 R132 8/8）。契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub destructible_events: Vec<crate::replay::destructibles::AreaDestructibleEvent>,
 
     /// 实时装填相位（arena subtype 15/16/17，**仅本方全队**；相位码 f2 与计数 f4 原样透传）。
@@ -734,24 +720,24 @@ pub struct PlaybackData {
     /// 样本仅 tank 21793 发出、无 f3/f4）；**除 f2=5 外 f4 = 服务器剩余弹数快照**
     /// （消费侧据此重锚，纠正本地外推漂移）。
     /// 契约 additive：同版本只加字段（消费方忽略未知键），不递增 playbacks 契约版本。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reloads: Vec<RawReloadPhase>,
     /// 权威「当前生效完整装填时长」（方法 35/0x23，**仅本方**）：作整夹重装（f2=3）相位的
     /// 时长刻度（相位 f3 只在相位起点给出，配置中途变化只能由本流补上）。
     /// 契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reload_effective: Vec<RawReloadDuration>,
     /// 作者当前弹种时间线（method 0x07 服务器确认；切换即生效，无 selected/loaded 分离）。
     /// 首条 = 开局弹种。**只含作者首次死亡之前的确认**：之后的 0x07 可能属于被观战车辆，
     /// 已在投影时截断；末条之后到首次死亡之间保持末条弹种。
     /// 契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub author_shell_timeline: Vec<AuthorShellEvent>,
     /// 原始 armorsStates 状态轨道（Vehicle propID 16：type=7 更新 + type=5 create 快照，
     /// 仅动态装甲车 `<extras><armorsStatesController>` 产生轨道，状态语义见
     /// data/armor_states.json；静态车为空、字段整体省略）。契约 additive：同版本只加字段，
     /// 消费方忽略未知键。行为学定案与门控要求见 `combat::RawArmorStateTrack` 文档。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub armor_states: Vec<crate::replay::combat::RawArmorStateTrack>,
     pub meta: PlaybackMeta,
     /// 实体 id 升序（确定性输出）
@@ -761,50 +747,50 @@ pub struct PlaybackData {
     /// true = 本场 shots 来自宽松降级路径（作者严格提取失败，缺 method38 增强字段；
     /// is_author 按 shooter_eid 回填）。正常场次为 false 且不序列化——消费端应据此
     /// 透出数据质量提示，不得当作严格路径产物展示。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shots_from_loose_path: bool,
     /// 按时刻排序的击杀事件
     pub kills: Vec<KillEvent>,
     pub periods: Vec<PeriodPoint>,
     /// AoI 可见窗口（仅收录车辆实体；Type33/5 物化开段、Type4 关段，重入 = 多段）。
     /// 语义来源 = collect_aoi_lifecycle（协议精确边界）；渲染插值防护仍看 coverage。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub visibility: Vec<AoiPresence>,
     /// 聊天频道表（Avatar method 0x2f，BigWorld pickle；每场一条，开局建立）。
     /// 形状门禁与证据见 `combat::chat` 头注与 docs/replay-chat-events.md。
     /// 契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chat_channels: Vec<combat::ChatChannel>,
     /// 聊天文本消息（Avatar method 0x2b；形状严格校验，未过校验的包整包跳过）。
     /// `tag`/`seq` 为原样透传的未定语义字段（单样本 provenance，禁猜）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chat_messages: Vec<combat::ChatMessageEvent>,
     /// 单发通知（Avatar method 0x12；`code` 语义未定，原样透传——消费方不得命名/猜测）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notifications: Vec<combat::NotificationEvent>,
     /// 聊天域动作事件（Avatar method 0x2f 全类型，pickle 解码）：聊天正文（code 1）/
     /// 快捷指令（code 20，指令码原样透传）/ 成员进出（0/2）/ 频道建立（7）/ 其他 raw。
     /// 契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chat_events: Vec<combat::ChatEvent>,
     /// 逐模块损伤事件（method38 组件 token；作者路径）：victim/组件/rawState 一一对应，
     /// rawState 0=无新负面 1=受损 2=critical。契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub module_damage_events: Vec<combat::ModuleDamageEvent>,
     /// Confirmed public module auto-repair completions and their corresponding failure.
-    #[serde(default, alias = "track_repair_events", skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub module_repair_events: Vec<combat::ModuleRepairEvent>,
     /// Recorded countdown samples for each disabled module (Avatar method 19).
-    #[serde(default, alias = "track_repair_progress", skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub module_repair_progress: Vec<combat::ModuleRepairProgress>,
     /// 逐次掉血事件（method1 血量链；含攻击者/原因/掉血量）——战斗日志的 damage 类，
     /// 与 blitzinfo 的 ev-damage 同语义。契约 additive：消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub damage_events: Vec<DamageEvent>,
     /// 战场快捷标记（Avatar method 0x2e）：type 1=moving_here（坐标）、4=attack（目标 eid）、
     /// 5=ally_retreat（目标 eid）；未观测类型只保留 marker_type。契约 additive：
     /// 消费方忽略未知键。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<combat::BattleMarkerEvent>,
 }
 
@@ -838,7 +824,7 @@ fn damage_events(model: &crate::replay::model::ReplayModel) -> Vec<DamageEvent> 
         });
         prev_by_victim.insert(ev.victim, ev.hp);
     }
-    out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| a.t.total_cmp(&b.t));
     out
 }
 
@@ -956,7 +942,7 @@ fn roll_nearest(samples: &[combat::St10Sample], t: f32) -> Option<f32> {
     Some(samples[pick].roll)
 }
 
-fn r2(x: f32) -> f32 {
+pub(crate) fn r2(x: f32) -> f32 {
     (x * 100.0).round() / 100.0
 }
 fn r3(x: f32) -> f32 {
@@ -967,18 +953,16 @@ fn r4(x: f32) -> f32 {
     (x * 10000.0).round() / 10000.0
 }
 
-/// 归一化到 [−π, π]（合成角规范化 + 解卷绕差值短弧化；落盘契约 = 解卷绕连续域，非短弧）
-fn wrap_pi(x: f32) -> f32 {
-    const PI: f32 = std::f32::consts::PI;
-    const TAU: f32 = std::f32::consts::TAU;
-    let mut v = x;
-    while v > PI {
-        v -= TAU;
-    }
-    while v < -PI {
-        v += TAU;
-    }
-    v
+fn round_clocks<T: Clone>(items: &[T], mut clock_of: impl FnMut(&mut T) -> &mut f32) -> Vec<T> {
+    items
+        .iter()
+        .cloned()
+        .map(|mut item| {
+            let c = clock_of(&mut item);
+            *c = r2(*c);
+            item
+        })
+        .collect()
 }
 
 /// 相位解卷绕：相对前值走短弧（相邻 0.1s 网格物理角差 ≪ π，连续性由探针 P3 哨兵守护）。
@@ -992,9 +976,8 @@ fn unwrap_angle(prev: Option<f32>, v: f32) -> f32 {
 }
 
 /// 原始采样时刻 → coverage 闭区间对（间隙 > [`COVERAGE_GAP`] 断开）
-fn build_coverage(clocks: &[f32]) -> Vec<f32> {
-    let mut sorted: Vec<f32> = clocks.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+fn build_coverage(mut sorted: Vec<f32>) -> Vec<f32> {
+    sorted.sort_by(f32::total_cmp);
     let mut out = Vec::new();
     let Some(&first) = sorted.first() else {
         return out;
@@ -1169,7 +1152,7 @@ pub fn attach_packet_evidence(data: &mut PlaybackData, packets: &[(u32, f32, &[u
 }
 
 /// 车辆实体集合：**Type5 class=2 ∧ 结算花名册联表成功 ∧ 至少一条 type=10 采样**
-/// （BTreeMap 保证确定性顺序）。
+/// （BTreeSet 保证确定性顺序）。
 ///
 /// class=2 是回放协议对"战斗车辆"的权威实体类型声明（同族 class=3 区域可破坏物、
 /// class=8 炮塔残骸都有 type=10 移动流，不能按流的有无判断）。实体类型与炮塔是否
@@ -1186,10 +1169,10 @@ fn vehicle_candidates(
     st10: &HashMap<u32, Vec<combat::St10Sample>>,
     vehicle_eids: &HashSet<u32>,
     roster_eids: &HashSet<u32>,
-) -> BTreeMap<u32, usize> {
-    st10.iter()
-        .filter(|(eid, _)| vehicle_eids.contains(eid) && roster_eids.contains(eid))
-        .map(|(eid, samples)| (*eid, samples.len()))
+) -> BTreeSet<u32> {
+    st10.keys()
+        .copied()
+        .filter(|eid| vehicle_eids.contains(eid) && roster_eids.contains(eid))
         .collect()
 }
 
@@ -1222,7 +1205,7 @@ pub fn from_model(
         .map(|(eid, _)| *eid)
         .collect();
 
-    // 车辆实体 = Type5 class=2 ∧ 花名册联表成功 ∧ 有 type=10 位姿（BTreeMap 保证
+    // 车辆实体 = Type5 class=2 ∧ 花名册联表成功 ∧ 有 type=10 位姿（BTreeSet 保证
     // 确定性顺序；见 vehicle_candidates——炮塔流是否存在与车辆身份无关）
     let candidates = vehicle_candidates(st10, vehicle_eids, &roster_eids);
     if candidates.is_empty() {
@@ -1232,16 +1215,19 @@ pub fn from_model(
     // 全部弹道（模型一次扫描产物；时间轴末端扩展与列表共用）
     let shots_raw = &model.timeline.shots;
 
-    // 时刻轴：全局 [min覆盖起点, max覆盖终点/阶段末/末弹] 网格
+    // 时刻轴：全局 [min覆盖起点, max覆盖终点/阶段末/末弹] 网格（单遍 fold 避免排序分配）
     let mut t_start = f32::MAX;
     let mut t_end = f32::MIN;
-    for eid in candidates.keys() {
-        let mut clocks: Vec<f32> = st10[eid].iter().map(|s| s.clock).collect();
-        clocks.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        t_start = t_start.min(clocks[0]);
-        // 时间线终点 = build 的末采样 +0.5s 外推域（filter.rs time_range）
-        if let Some(&last) = clocks.last() {
-            t_end = t_end.max(last + 0.5);
+    for &eid in &candidates {
+        let (min_c, max_c) = st10[&eid]
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), s| {
+                (lo.min(s.clock), hi.max(s.clock))
+            });
+        if min_c.is_finite() {
+            t_start = t_start.min(min_c);
+            // 时间线终点 = build 的末采样 +0.5s 外推域（filter.rs time_range）
+            t_end = t_end.max(max_c + 0.5);
         }
     }
     let periods = &model.timeline.periods;
@@ -1269,34 +1255,46 @@ pub fn from_model(
     // 血量链与死亡终态（模型一次扫描产出，循环内查表）
     let initial_hp = &model.timeline.initial_hp;
 
+    // 按 eid 一次预分组 presence 与发射弹种，避免每车循环全表线性扫描
+    let mut presence_by_eid: HashMap<u32, Vec<AoiPresence>> = HashMap::new();
+    for p in &model.timeline.presence {
+        if candidates.contains(&p.eid) {
+            presence_by_eid.entry(p.eid).or_default().push(p.clone());
+        }
+    }
+    let mut shell_ids_by_eid: HashMap<u32, Vec<u32>> = HashMap::new();
+    for s in shots_raw.iter() {
+        if s.shell_id == 0 || !candidates.contains(&s.shooter_eid) {
+            continue;
+        }
+        let ids = shell_ids_by_eid.entry(s.shooter_eid).or_default();
+        if ids.len() < 16 && !ids.contains(&s.shell_id) {
+            ids.push(s.shell_id);
+        }
+    }
+
     let mut vehicles_out: Vec<VehicleTrack> = Vec::with_capacity(candidates.len());
-    for eid in candidates.keys() {
+    for &eid in &candidates {
         // 段化滤波（D1）：按 AoI 在场段独立滤波 + Type5 物化快照段首种子——
         // 客户端每次进 AoI 新建滤波器；整场单实例会让重入帧从上一段末位滑移追赶
-        let presences: Vec<crate::replay::combat::AoiPresence> = model
-            .timeline
-            .presence
-            .iter()
-            .filter(|p| p.eid == *eid)
-            .cloned()
-            .collect();
-        let nickname = entity_names.get(eid).cloned().unwrap_or_default();
+        let presences = presence_by_eid.get(&eid).map(Vec::as_slice).unwrap_or(&[]);
+        let nickname = entity_names.get(&eid).cloned().unwrap_or_default();
         // 身份 = 模型实体并表（scan 期一次 JOIN 的产物；此处只读取不重联）
-        let rec = ent_by_eid.get(eid).copied();
+        let rec = ent_by_eid.get(&eid).copied();
         let is_author = rec.map(|r| r.is_author).unwrap_or(false);
         // 接收突发时间轴重建（v0.4.4 仅作者车 type=10；2026-10-31 用户决策扩展到全部
         // 车辆 + prop2 炮塔流，证据与口径见 filter::respace_same_clock_bursts 文档）：
         // 录制端按到达时间打 clock，网络停摆把 stall 期的 10Hz 快照压成同 clock 连包，
         // 如实重放 = 冻结→跳变/猛冲；按标称 10Hz 回填重建服务器权威快照流的原始时序。
-        let mut st_respaced = st10[eid].clone();
+        let mut st_respaced = st10[&eid].clone();
         filter::respace_same_clock_bursts(&mut st_respaced);
         let st_series: &[combat::St10Sample] = &st_respaced;
-        let Some(tl) = filter::SegmentedPoseTimeline::build(st_series, &presences) else {
+        let Some(tl) = filter::SegmentedPoseTimeline::build(st_series, presences) else {
             continue;
         };
         // 渲染折线单独按 Display 复位重建（段首稳态 0.2s 延迟）：网格列仍取客户端滤波
         // 输出（`tl`），只有 `pose_kf` 消费平滑版；判定锚点不受影响。
-        let tl_display = filter::SegmentedPoseTimeline::build_display(st_series, &presences);
+        let tl_display = filter::SegmentedPoseTimeline::build_display(st_series, presences);
         let clocks: Vec<f32> = st_series.iter().map(|s| s.clock).collect();
         // 俯仰极限锚定：本车昵称优先；作者无锚定时沿用其表项（与作者路径 prop9 兜底同级）。
         // 有效极限 = 基础 models.pb 极限 + 该实体实际携带的俯仰配件（122：+4°仰 / +3°俯；
@@ -1322,7 +1320,7 @@ pub fn from_model(
         // prop2_at 括号语义下中间帧不可达，stall 期整段炮塔旋转会渲染成单格跳变
         // （2026-10-31 神了 Kranvagn 实测 57.07°/0.1s）。判定锚点（prop2_at_arrived）
         // 不走本副本，保持原始到达时序。
-        let prop2_respaced: Option<Vec<(f32, f32, u16)>> = prop2.get(eid).map(|s| {
+        let prop2_respaced: Option<Vec<(f32, f32, u16)>> = prop2.get(&eid).map(|s| {
             let mut v = s.clone();
             filter::respace_same_clock_bursts_prop2(&mut v);
             v
@@ -1381,26 +1379,18 @@ pub fn from_model(
         let hp: Vec<(f32, u16)> = model
             .timeline
             .hp_series
-            .get(eid)
+            .get(&eid)
             .map(|s| s.iter().map(|(t, h)| (r2(*t), *h)).collect())
             .unwrap_or_default();
-        let death = model.timeline.deaths.get(eid);
-        let death_records = model.timeline.death_records.get(eid).map(|v| v.as_slice());
+        let death = model.timeline.deaths.get(&eid);
+        let death_records = model.timeline.death_records.get(&eid).map(|v| v.as_slice());
         let killer_eid = death.map(|d| d.killer_eid).unwrap_or(0);
 
-        // 发射弹种全局 id（配置推断证据；去重上限 16）
-        let mut shell_ids: Vec<u32> = Vec::new();
-        for s in shots_raw.iter() {
-            if s.shooter_eid != *eid || s.shell_id == 0 || shell_ids.len() >= 16 {
-                continue;
-            }
-            if !shell_ids.contains(&s.shell_id) {
-                shell_ids.push(s.shell_id);
-            }
-        }
+        // 发射弹种全局 id（配置推断证据；去重上限 16，已预分组）
+        let shell_ids = shell_ids_by_eid.remove(&eid).unwrap_or_default();
 
         vehicles_out.push(VehicleTrack {
-            eid: *eid,
+            eid,
             account_id: rec.and_then(|r| r.account_id).unwrap_or(0),
             nickname,
             tank_id: rec.and_then(|r| r.tank_id).unwrap_or(0),
@@ -1410,7 +1400,7 @@ pub fn from_model(
                 .unwrap_or_default(),
             team: rec.and_then(|r| r.team).unwrap_or(0),
             is_author,
-            max_hp: initial_hp.get(eid).map(|(_, h)| *h).unwrap_or(0),
+            max_hp: initial_hp.get(&eid).map(|(_, h)| *h).unwrap_or(0),
             pos,
             hull_yaw,
             hull_pitch,
@@ -1428,7 +1418,7 @@ pub fn from_model(
             resurrection_times: model
                 .timeline
                 .resurrections
-                .get(eid)
+                .get(&eid)
                 .map(|ts| ts.iter().map(|t| r2(*t)).collect())
                 .unwrap_or_default(),
             shell_ids,
@@ -1446,7 +1436,7 @@ pub fn from_model(
             //（WASM/在线/切面导出同源；config_idx 等坦克数据增值仍由注入方标注）
             turret_local: rec.and_then(|r| r.turret_local),
             gun_local: rec.and_then(|r| r.gun_local),
-            coverage: build_coverage(&clocks),
+            coverage: build_coverage(clocks),
             pose_kf: tl_display.as_ref().map(pose_keyframes),
         });
     }
@@ -1456,11 +1446,11 @@ pub fn from_model(
     let kills: Vec<KillEvent> = model
         .kill_events()
         .into_iter()
-        .filter(|k| candidates.contains_key(&k.victim_eid))
+        .filter(|k| candidates.contains(&k.victim_eid))
         .collect();
 
     let mut shots: Vec<PlaybackShot> = shots_raw.iter().map(to_playback_shot).collect();
-    shots.sort_by(|a, b| a.t_fire.partial_cmp(&b.t_fire).unwrap());
+    shots.sort_by(|a, b| a.t_fire.total_cmp(&b.t_fire));
 
     let periods_out: Vec<PeriodPoint> = periods
         .iter()
@@ -1477,7 +1467,7 @@ pub fn from_model(
         .timeline
         .presence
         .iter()
-        .filter(|p| candidates.contains_key(&p.eid))
+        .filter(|p| candidates.contains(&p.eid))
         .cloned()
         .collect();
 
@@ -1504,81 +1494,17 @@ pub fn from_model(
         module_repair_progress: Vec::new(),
         damage_events: damage_events(model),
         markers: Vec::new(), // 原始包证据：attach_packet_evidence 回填
-        supremacy_bases: model
-            .timeline
-            .supremacy_bases
-            .iter()
-            .map(|t| SupremacyBaseStateTransition {
-                clock: r2(t.clock),
-                ..t.clone()
-            })
-            .collect(),
-        supremacy_points: model
-            .timeline
-            .supremacy_points
-            .iter()
-            .map(|p| SupremacyPointsSample {
-                clock: r2(p.clock),
-                ..p.clone()
-            })
-            .collect(),
+        supremacy_bases: round_clocks(&model.timeline.supremacy_bases, |t| &mut t.clock),
+        supremacy_points: round_clocks(&model.timeline.supremacy_points, |p| &mut p.clock),
         assault_objective_present: model.timeline.assault_objective_present,
-        assault_bases: model
-            .timeline
-            .assault_bases
-            .iter()
-            .map(|t| AssaultBaseStateTransition {
-                clock: r2(t.clock),
-                ..t.clone()
-            })
-            .collect(),
-        consumables: model
-            .timeline
-            .consumables
-            .iter()
-            .map(|c| ConsumableTransition {
-                clock: r2(c.clock),
-                ..c.clone()
-            })
-            .collect(),
+        assault_bases: round_clocks(&model.timeline.assault_bases, |t| &mut t.clock),
+        consumables: round_clocks(&model.timeline.consumables, |c| &mut c.clock),
         author_shell_timeline: author_shell_timeline(&model.timeline),
-        reload_effective: model
-            .timeline
-            .reload_effective
-            .iter()
-            .map(|d| RawReloadDuration {
-                clock: r2(d.clock),
-                ..d.clone()
-            })
-            .collect(),
-        reloads: model
-            .timeline
-            .reloads
-            .iter()
-            .map(|r| RawReloadPhase {
-                clock: r2(r.clock),
-                ..r.clone()
-            })
-            .collect(),
-        module_crew_states: model
-            .timeline
-            .module_crew_states
-            .iter()
-            .map(|m| ModuleCrewStateEvent {
-                clock: r2(m.clock),
-                ..*m
-            })
-            .collect(),
+        reload_effective: round_clocks(&model.timeline.reload_effective, |d| &mut d.clock),
+        reloads: round_clocks(&model.timeline.reloads, |r| &mut r.clock),
+        module_crew_states: round_clocks(&model.timeline.module_crew_states, |m| &mut m.clock),
         destructible_areas: model.timeline.destructible_areas.clone(),
-        destructible_events: model
-            .timeline
-            .destructible_events
-            .iter()
-            .map(|e| crate::replay::destructibles::AreaDestructibleEvent {
-                clock: r2(e.clock),
-                ..e.clone()
-            })
-            .collect(),
+        destructible_events: round_clocks(&model.timeline.destructible_events, |e| &mut e.clock),
     })
 }
 
@@ -1616,14 +1542,13 @@ pub(crate) fn collect_all_shots(
                 &mut render_cache,
             )?;
             all.extend(others.shots);
-            all.sort_by(|a, b| a.fire_time.partial_cmp(&b.fire_time).unwrap());
+            all.sort_by(|a, b| a.fire_time.total_cmp(&b.fire_time));
             Ok(CollectedShots {
                 shots: all,
                 from_loose_path: false,
             })
         }
-        Err(strict_err) => {
-            eprintln!("[playback] 作者严格路径提取失败（{strict_err:#}），降级宽松全路径");
+        Err(_) => {
             // 宽松路径自身 Err = 内部不变量破坏（代码缺陷），不属本次降级覆盖的数据边界，
             // fail-visible 上抛（collect_all_shots 的降级契约只针对作者路径的数据缺失）
             let mut all = combat::extract_other_shot_replays_from_shared(
@@ -1638,7 +1563,7 @@ pub(crate) fn collect_all_shots(
                     s.is_author = true;
                 }
             }
-            all.sort_by(|a, b| a.fire_time.partial_cmp(&b.fire_time).unwrap());
+            all.sort_by(|a, b| a.fire_time.total_cmp(&b.fire_time));
             Ok(CollectedShots {
                 shots: all,
                 from_loose_path: true,
@@ -1794,7 +1719,7 @@ mod tests {
             })
             .map(|(_, c, _)| *c)
             .collect();
-        clocks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        clocks.sort_by(f32::total_cmp);
         let max_run = clocks
             .chunk_by(|a, b| a == b)
             .map(|c| c.len())
@@ -1898,7 +1823,7 @@ mod tests {
             .expect("夹具应含作者")
             .eid;
         let max_run = |mut clocks: Vec<f32>| -> usize {
-            clocks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            clocks.sort_by(f32::total_cmp);
             clocks
                 .chunk_by(|a, b| a == b)
                 .map(|c| c.len())
@@ -2045,7 +1970,7 @@ mod tests {
         let roster = HashSet::from([stationary, normal, sparse]);
         let got = vehicle_candidates(&st10, &vehicles, &roster);
         assert_eq!(
-            got.keys().copied().collect::<Vec<_>>(),
+            got.into_iter().collect::<Vec<_>>(),
             vec![stationary, normal, sparse],
             "class=2 ∧ 花名册车辆全收（含无 prop2 与单采样）；未联表/非车辆流全排除"
         );
@@ -2184,11 +2109,11 @@ mod tests {
     fn coverage_merges_small_gaps_and_splits_large() {
         // 10Hz 连续 3s → 单段 [10.0, 12.9]
         let c1: Vec<f32> = (0..30).map(|i| 10.0 + i as f32 * 0.1).collect();
-        assert_eq!(build_coverage(&c1), cov(&[&[10.0, 12.9]]));
+        assert_eq!(build_coverage(c1.clone()), cov(&[&[10.0, 12.9]]));
         // 中途 2.6s 空洞 → 两段
-        let mut c3 = c1.clone();
+        let mut c3 = c1;
         c3.extend([15.5, 15.6, 15.7]);
-        let got = build_coverage(&c3);
+        let got = build_coverage(c3);
         assert_eq!(got, cov(&[&[10.0, 12.9], &[15.5, 15.7]]));
         assert!(coverage_contains(&got, 10.0));
         assert!(coverage_contains(&got, 15.6));

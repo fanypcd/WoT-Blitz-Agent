@@ -76,13 +76,9 @@ pub struct AimTrack {
 }
 
 /// Type23 无损序列。
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct ModeTrack {
-    pub t: Vec<f32>,
-    pub raw: Vec<u32>,
-}
+pub type ModeTrack = ScalarTrack<u32>;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ScalarTrack<T> {
     pub t: Vec<f32>,
     pub raw: Vec<T>,
@@ -97,23 +93,82 @@ pub struct ClientCameraOptions {
 /// 从完整 .wotbreplay 字节构建。`Ok(None)` = 作者未解析或结构校验未通过。
 pub fn from_replay_bytes(bytes: &[u8]) -> anyhow::Result<Option<RecorderCamera>> {
     let raw = super::packets::read_raw_packets(bytes)?;
-    let packets: Vec<(u32, f32, &[u8])> = raw
-        .iter()
-        .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
-        .collect();
+    let packets = super::packets::packet_tuples(&raw);
     let author_eid = author::author_eid_from_replay(bytes, &packets)?;
     Ok(from_packets(author_eid, &packets))
 }
 
-/// 包流 → 能力结果（纯逻辑，便于构造负例）。
+/// 包流 → 能力结果（纯逻辑，便于构造负例；单趟分发收集五类流）。
 pub fn from_packets(author_eid: u32, packets: &[(u32, f32, &[u8])]) -> Option<RecorderCamera> {
     if author_eid == 0 {
         return None;
     }
-    let mode = collect_mode(packets)?;
-    let zoom = collect_zoom(packets, &mode)?;
-    let aim = collect_aim(packets)?;
-    let bloom = collect_bloom(packets);
+    let mut mode_samples: Vec<(f32, u32)> = Vec::new();
+    let mut zoom_samples: Vec<(f32, f32)> = Vec::new();
+    let mut aim_frames: Vec<(f32, f32, f32, [f32; 3])> = Vec::new();
+    let mut m36_packets: Vec<(u32, f32, &[u8])> = Vec::new();
+    let mut options_count = 0usize;
+    let mut options_payload: Option<&[u8]> = None;
+
+    for &(kind, clock, payload) in packets {
+        match kind {
+            TYPE_MODE => {
+                let bytes: [u8; MODE_PAYLOAD_LEN] = payload.try_into().ok()?;
+                if !clock.is_finite() {
+                    return None;
+                }
+                mode_samples.push((clock, u32::from_le_bytes(bytes)));
+            }
+            TYPE_ZOOM => {
+                let bytes: [u8; ZOOM_PAYLOAD_LEN] = payload.try_into().ok()?;
+                let value = f32::from_le_bytes(bytes);
+                if !clock.is_finite() || !value.is_finite() {
+                    return None;
+                }
+                zoom_samples.push((clock, value));
+            }
+            TYPE_AIM => {
+                if payload.len() != AIM_PAYLOAD_LEN {
+                    return None;
+                }
+                let f = |o: usize| {
+                    f32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]])
+                };
+                let yaw = f(0).to_radians();
+                let pitch = -f(4).to_radians();
+                let ray = [f(8), f(12), f(16)];
+                if clock.is_finite()
+                    && yaw.is_finite()
+                    && pitch.is_finite()
+                    && ray.iter().all(|v| v.is_finite())
+                {
+                    aim_frames.push((clock, yaw, pitch, ray));
+                }
+            }
+            TYPE_ENTITY_METHOD if payload.len() >= 12 => {
+                let method = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                if method == 0x24 {
+                    m36_packets.push((kind, clock, payload));
+                } else if method == OPTIONS_METHOD {
+                    options_count += 1;
+                    if options_count == 1 {
+                        options_payload = Some(payload);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mode = build_mode(mode_samples)?;
+    let zoom = build_zoom(zoom_samples, &mode)?;
+    let aim = build_aim(aim_frames)?;
+    let bloom = build_bloom(&m36_packets);
+    let backward_zoom = if options_count == 1 {
+        options_payload.and_then(decode_backward_zoom)
+    } else {
+        None
+    };
     Some(RecorderCamera {
         version: RECORDER_CAMERA_VERSION,
         author_eid,
@@ -121,25 +176,12 @@ pub fn from_packets(author_eid: u32, packets: &[(u32, f32, &[u8])]) -> Option<Re
         mode,
         zoom,
         bloom,
-        client_options: ClientCameraOptions {
-            backward_zoom: collect_backward_zoom(packets),
-        },
+        client_options: ClientCameraOptions { backward_zoom },
     })
 }
 
 /// Type23：开局必须是默认值，所有迁移都经过默认值，模式码只有 {0,1}。
-fn collect_mode(packets: &[(u32, f32, &[u8])]) -> Option<ModeTrack> {
-    let mut samples: Vec<(f32, u32)> = Vec::new();
-    for (kind, clock, payload) in packets {
-        if *kind != TYPE_MODE {
-            continue;
-        }
-        let bytes: [u8; MODE_PAYLOAD_LEN] = (*payload).try_into().ok()?;
-        if !clock.is_finite() {
-            return None;
-        }
-        samples.push((*clock, u32::from_le_bytes(bytes)));
-    }
+fn build_mode(mut samples: Vec<(f32, u32)>) -> Option<ModeTrack> {
     samples.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let first = samples.first()?;
@@ -154,10 +196,8 @@ fn collect_mode(packets: &[(u32, f32, &[u8])]) -> Option<ModeTrack> {
     if samples.iter().any(|(_, raw)| raw & MODE_CODE_MASK > 1) {
         return None;
     }
-    Some(ModeTrack {
-        t: samples.iter().map(|s| s.0).collect(),
-        raw: samples.iter().map(|s| s.1).collect(),
-    })
+    let (t, raw) = samples.into_iter().unzip();
+    Some(ModeTrack { t, raw })
 }
 
 /// 开镜 session 列表 `[进入, 退出)`；末尾未退出的 session 延伸到无穷。
@@ -181,19 +221,7 @@ fn scoped_sessions(mode: &ModeTrack) -> Vec<(f32, f32)> {
 }
 
 /// Type31：全量透传，但每个样本都必须落在开镜 session 内。
-fn collect_zoom(packets: &[(u32, f32, &[u8])], mode: &ModeTrack) -> Option<ScalarTrack<f32>> {
-    let mut samples: Vec<(f32, f32)> = Vec::new();
-    for (kind, clock, payload) in packets {
-        if *kind != TYPE_ZOOM {
-            continue;
-        }
-        let bytes: [u8; ZOOM_PAYLOAD_LEN] = (*payload).try_into().ok()?;
-        let value = f32::from_le_bytes(bytes);
-        if !clock.is_finite() || !value.is_finite() {
-            return None;
-        }
-        samples.push((*clock, value));
-    }
+fn build_zoom(mut samples: Vec<(f32, f32)>, mode: &ModeTrack) -> Option<ScalarTrack<f32>> {
     samples.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let sessions = scoped_sessions(mode);
@@ -209,42 +237,25 @@ fn collect_zoom(packets: &[(u32, f32, &[u8])], mode: &ModeTrack) -> Option<Scala
             return None;
         }
     }
-    Some(ScalarTrack {
-        t: samples.iter().map(|s| s.0).collect(),
-        raw: samples.iter().map(|s| s.1).collect(),
-    })
+    let (t, raw) = samples.into_iter().unzip();
+    Some(ScalarTrack { t, raw })
 }
 
 /// Type39：长度必须全部合法；空流 = 不支持。方向解卷绕后按容差抽稀。
-fn collect_aim(packets: &[(u32, f32, &[u8])]) -> Option<AimTrack> {
-    let wrong_shape = packets
-        .iter()
-        .any(|(kind, _, payload)| *kind == TYPE_AIM && payload.len() != AIM_PAYLOAD_LEN);
-    if wrong_shape {
-        return None;
-    }
-    let mut frames = combat::collect_type39_frames(packets);
-    frames.retain(|f| {
-        f.clock.is_finite()
-            && f.gun_yaw.is_finite()
-            && f.gun_pitch_world.is_finite()
-            && f.ray_point.iter().all(|v| v.is_finite())
-    });
-    frames.sort_by(|a, b| a.clock.total_cmp(&b.clock));
+fn build_aim(mut frames: Vec<(f32, f32, f32, [f32; 3])>) -> Option<AimTrack> {
+    frames.sort_by(|a, b| a.0.total_cmp(&b.0));
     // 同钟保留包流最后一帧（sort_by 稳定）。
     frames.reverse();
-    frames.dedup_by(|later, earlier| later.clock == earlier.clock);
+    frames.dedup_by(|later, earlier| later.0 == earlier.0);
     frames.reverse();
     if frames.is_empty() {
         return None;
     }
 
-    let t: Vec<f64> = frames.iter().map(|f| f.clock as f64).collect();
-    let yaw = unwrap_radians(frames.iter().map(|f| f.gun_yaw as f64));
-    let pitch: Vec<f64> = frames.iter().map(|f| f.gun_pitch_world as f64).collect();
-    let ray = |axis: usize| -> Vec<f64> {
-        frames.iter().map(|f| f.ray_point[axis] as f64).collect()
-    };
+    let t: Vec<f64> = frames.iter().map(|f| f.0 as f64).collect();
+    let yaw = unwrap_radians(frames.iter().map(|f| f.1 as f64));
+    let pitch: Vec<f64> = frames.iter().map(|f| f.2 as f64).collect();
+    let ray = |axis: usize| -> Vec<f64> { frames.iter().map(|f| f.3[axis] as f64).collect() };
     let (ray_x, ray_y, ray_z) = (ray(0), ray(1), ray(2));
     let keep = simplify(
         &t,
@@ -318,31 +329,19 @@ fn simplify(t: &[f64], columns: &[(&[f64], f64)]) -> Vec<usize> {
     (0..t.len()).filter(|&i| keep[i]).collect()
 }
 
-fn collect_bloom(packets: &[(u32, f32, &[u8])]) -> ScalarTrack<f64> {
-    let mut samples: Vec<(f32, f64)> = combat::collect_aim_snapshots(packets)
+fn build_bloom(m36_packets: &[(u32, f32, &[u8])]) -> ScalarTrack<f64> {
+    let mut samples: Vec<(f32, f64)> = combat::collect_aim_snapshots(m36_packets)
         .into_iter()
         .filter_map(|(clock, snapshot)| Some((clock, snapshot.bloom?)))
         .filter(|(clock, bloom)| clock.is_finite() && bloom.is_finite())
         .collect();
     samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-    ScalarTrack {
-        t: samples.iter().map(|s| s.0).collect(),
-        raw: samples.iter().map(|s| s.1).collect(),
-    }
+    let (t, raw) = samples.into_iter().unzip();
+    ScalarTrack { t, raw }
 }
 
-/// method49 恰好一条时，解压其 pickle 并读取全部 `BackwardZoom` 分段。
-fn collect_backward_zoom(packets: &[(u32, f32, &[u8])]) -> Option<bool> {
-    let mut messages = packets.iter().filter(|(kind, _, payload)| {
-        *kind == TYPE_ENTITY_METHOD
-            && payload.len() >= 12
-            && u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]])
-                == OPTIONS_METHOD
-    });
-    let (_, _, payload) = messages.next()?;
-    if messages.next().is_some() {
-        return None;
-    }
+/// 解压单条 method49 pickle 并读取全部 `BackwardZoom` 分段。
+fn decode_backward_zoom(payload: &[u8]) -> Option<bool> {
     let args_len = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
     let args = payload.get(12..12usize.checked_add(args_len)?)?;
     let compressed = args.get(OPTIONS_ZLIB_OFFSET..)?;

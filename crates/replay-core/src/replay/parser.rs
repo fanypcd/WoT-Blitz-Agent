@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 use wotbreplay_parser::replay::Replay;
 
@@ -14,18 +14,24 @@ pub struct ReplayParser<'a> {
     tank_resolver: Option<&'a dyn TankNames>,
 }
 
-/// 从回放**原始字节**读取 meta.json 原始 JSON。
+/// 从已打开的 ZIP 容器读取 meta.json 原始 JSON。
 ///
 /// 回放容器是 ZIP（`pk` 魔数），meta.json 为其中一条；上游 crate 的 `Meta` 只反序列化
 /// 部分字段（playerName/arenaUniqueId/battleDuration/tank_id/mapId），且 crate 不暴露原始
 /// 条目访问——故此处自行解 ZIP。meta.json 常含非 UTF-8 字节（昵称等，见 combat::shots），
 /// 严格 UTF-8 会让整份 meta 失败，故按 lossy 解码：非法字节只影响所在字符串，不连坐其它字段。
-fn read_meta_json(raw: &[u8]) -> Option<serde_json::Value> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(raw)).ok()?;
+fn read_meta_json_from_zip<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> Option<serde_json::Value> {
     let mut f = zip.by_name("meta.json").ok()?;
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut f, &mut buf).ok()?;
+    f.read_to_end(&mut buf).ok()?;
     serde_json::from_str(&String::from_utf8_lossy(&buf)).ok()
+}
+
+fn read_meta_json(raw: &[u8]) -> Option<serde_json::Value> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(raw)).ok()?;
+    read_meta_json_from_zip(&mut zip)
 }
 
 fn meta_arena_bonus_type(meta: &serde_json::Value) -> Option<u32> {
@@ -34,8 +40,8 @@ fn meta_arena_bonus_type(meta: &serde_json::Value) -> Option<u32> {
         .map(|x| x as u32)
 }
 
-fn meta_player_vehicle_name(meta: &serde_json::Value) -> Option<String> {
-    meta.get("playerVehicleName")
+fn meta_non_empty_str(meta: &serde_json::Value, key: &str) -> Option<String> {
+    meta.get(key)
         .and_then(|x| x.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -52,14 +58,6 @@ pub fn roster_complete(roster_accounts: &[u32], result_accounts: &[u32]) -> bool
     a == b
 }
 
-fn meta_map_key(meta: &serde_json::Value) -> Option<String> {
-    meta.get("mapName")
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 /// 从回放**原始字节**读取 meta.json 的 `arenaBonusType`（名人堂白名单 {1,7}、
 /// 联赛模式 {2,4} 的判定依据；crate `Meta` 不含该字段）。非 ZIP/无该字段一律 None（unknown ≠ 0）。
 pub fn read_arena_bonus_type(raw: &[u8]) -> Option<u32> {
@@ -70,17 +68,28 @@ pub fn read_arena_bonus_type(raw: &[u8]) -> Option<u32> {
 /// crate 的 `Meta` 把地图反序列化为枚举（未知地图丢失原名），底图/语义/i18n 需要原始代号。
 /// 缺省/空串一律 None。
 pub fn read_map_key(raw: &[u8]) -> Option<String> {
-    read_meta_json(raw).as_ref().and_then(meta_map_key)
+    read_meta_json(raw)
+        .as_ref()
+        .and_then(|m| meta_non_empty_str(m, "mapName"))
 }
 
 /// 把只能从容器原始字节取得的字段（arenaBonusType / 地图代号 / 客户端版本）写入汇总。
-/// meta.json 只解压一次。文件路径与内存字节（WASM）两个宿主共用，新增此类字段只改这里。
+/// ZIP 容器只打开一次。文件路径与内存字节（WASM）两个宿主共用，新增此类字段只改这里。
 pub fn apply_container_fields(summary: &mut BattleSummary, raw: &[u8]) {
-    let meta = read_meta_json(raw);
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(raw)) else {
+        summary.arena_bonus_type = None;
+        summary.map_key = None;
+        summary.author_vehicle_codename = None;
+        summary.client_version = None;
+        return;
+    };
+    let meta = read_meta_json_from_zip(&mut zip);
     summary.arena_bonus_type = meta.as_ref().and_then(meta_arena_bonus_type);
-    summary.map_key = meta.as_ref().and_then(meta_map_key);
-    summary.author_vehicle_codename = meta.as_ref().and_then(meta_player_vehicle_name);
-    summary.client_version = read_client_version(raw);
+    summary.map_key = meta.as_ref().and_then(|m| meta_non_empty_str(m, "mapName"));
+    summary.author_vehicle_codename = meta
+        .as_ref()
+        .and_then(|m| meta_non_empty_str(m, "playerVehicleName"));
+    summary.client_version = read_client_version_from_zip(&mut zip);
 }
 
 /// `killer_id` 是 result/entity ID：经同场 `result_id → account_id` 联表成击杀者账号。
@@ -95,18 +104,13 @@ fn resolve_killer_accounts(players: &mut [PlayerSummary]) {
     }
 }
 
-/// 从回放**原始字节**读取客户端版本串（`data.wotreplay` 头部）。
-///
-/// 布局（crate `Data::from_reader` 同源，实测 `11.20.0`）：
-/// `magic u32(0x12345678) + u64 + [len u8 + client hash] + [len u8 + version] + u8 + packets`。
-/// 只读头部前若干字节，**不解析整包**（data.wotreplay 可达数 MB，为版本解析全包不划算）。
-/// 版本门禁（语义只在 11.19/11.20 验证）依赖此字段。
-pub fn read_client_version(raw: &[u8]) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(raw)).ok()?;
-    let mut f = zip.by_name("data.wotreplay").ok()?;
-    let mut buf = [0u8; 128];
-    let n = std::io::Read::read(&mut f, &mut buf).ok()?;
-    let b = &buf[..n];
+fn read_client_version_from_zip<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> Option<String> {
+    let f = zip.by_name("data.wotreplay").ok()?;
+    let mut buf = Vec::with_capacity(128);
+    f.take(128).read_to_end(&mut buf).ok()?;
+    let b = buf.as_slice();
     if b.len() < 12 || u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0x1234_5678 {
         return None;
     }
@@ -123,6 +127,17 @@ pub fn read_client_version(raw: &[u8]) -> Option<String> {
         .then(|| text.to_string())
 }
 
+/// 从回放**原始字节**读取客户端版本串（`data.wotreplay` 头部）。
+///
+/// 布局（crate `Data::from_reader` 同源，实测 `11.20.0`）：
+/// `magic u32(0x12345678) + u64 + [len u8 + client hash] + [len u8 + version] + u8 + packets`。
+/// 只读头部前 128 字节（`take(128).read_to_end` 防 deflate 短读），**不解析整包**。
+/// 版本门禁（语义只在 11.19/11.20 验证）依赖此字段。
+pub fn read_client_version(raw: &[u8]) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(raw)).ok()?;
+    read_client_version_from_zip(&mut zip)
+}
+
 impl<'a> ReplayParser<'a> {
     /// 构造不带解析器的解析器（坦克名无法翻译，只能显示 id）。
     pub fn new() -> Self {
@@ -135,6 +150,17 @@ impl<'a> ReplayParser<'a> {
         Self {
             tank_resolver: Some(resolver as &'a dyn TankNames),
         }
+    }
+
+    /// 从 `.wotbreplay` 原始字节解析完整汇总（含容器字段），供 [`Self::parse_file`] 与 WASM 共用。
+    pub fn parse_bytes(&self, raw_bytes: &[u8], file_name: &str) -> Result<BattleSummary> {
+        let mut replay = Replay::open(Cursor::new(raw_bytes))
+            .with_context(|| format!("Failed to open replay: {file_name}"))?;
+        let mut summary = self
+            .parse_replay(&mut replay, file_name)
+            .with_context(|| format!("Failed to parse replay: {file_name}"))?;
+        apply_container_fields(&mut summary, raw_bytes);
+        Ok(summary)
     }
 
     /// 解析单个回放文件，返回该场战斗的汇总结构。
@@ -150,13 +176,8 @@ impl<'a> ReplayParser<'a> {
         let raw_bytes = std::fs::read(path)
             .with_context(|| format!("Failed to open replay: {}", path.display()))?;
 
-        let mut replay = Replay::open(Cursor::new(&raw_bytes))
-            .with_context(|| format!("Failed to open replay: {}", path.display()))?;
-        let mut summary = self
-            .parse_replay(&mut replay, &file_name)
-            .with_context(|| format!("Failed to parse replay: {}", path.display()))?;
-        apply_container_fields(&mut summary, &raw_bytes);
-        Ok(summary)
+        self.parse_bytes(&raw_bytes, &file_name)
+            .with_context(|| format!("Failed to parse replay: {}", path.display()))
     }
 
     /// 从已打开的回放对象构建结算汇总（与 [`Self::parse_file`] 同义；供 WASM/内存宿主
@@ -176,23 +197,18 @@ impl<'a> ReplayParser<'a> {
         // buffer = #301 补充字段。两者共用同一次读取。
         let br_dat = replay.read_battle_results_dat().ok();
         let arena_id = br_dat.as_ref().map(|d| d.arena_unique_id.to_string());
-        // 结算根字段（finishReason / 整秒时长）与 #201 段位：同一 buffer 再走两遍，
-        // 结构小、开销可忽略
-        let root_fields = br_dat
+        // 结算根字段（finishReason / 整秒时长）、#201 段位与 #301 补充字段：单趟解析
+        let extras = br_dat
             .as_ref()
-            .map(|d| crate::wargaming::battle_results_extra::parse_root_fields(&d.buffer))
+            .map(|d| crate::wargaming::battle_results_extra::parse_all(&d.buffer))
             .unwrap_or_default();
-        let ranks = br_dat
-            .as_ref()
-            .map(|d| crate::wargaming::battle_results_extra::parse_rank_entries(&d.buffer))
-            .unwrap_or_default();
+        let root_fields = extras.root;
+        let ranks = extras.ranks;
         let settlements: std::collections::HashMap<
             u32,
             crate::wargaming::battle_results_extra::PlayerSettlement,
-        > = br_dat
-            .as_ref()
-            .map(|dat| crate::wargaming::battle_results_extra::parse_settlement_extras(&dat.buffer))
-            .unwrap_or_default()
+        > = extras
+            .players
             .into_iter()
             .map(|s| (s.account_id, s))
             .collect();
@@ -259,13 +275,7 @@ impl<'a> ReplayParser<'a> {
         let author_nickname = meta
             .as_ref()
             .map(|m| m.player_name.clone())
-            .unwrap_or_else(|| {
-                br.players
-                    .iter()
-                    .find(|p| p.account_id == author_account_id)
-                    .map(|p| p.info.nickname.clone())
-                    .unwrap_or_default()
-            });
+            .unwrap_or_else(|| crate::replay::combat::author_nick_from_battle_results(&br));
 
         // —— 遍历全部 14 名玩家 —— team/platoon/clan/nickname 都要去 players 里按账号 ID 关联
         let mut players = Vec::with_capacity(br.player_results.len());

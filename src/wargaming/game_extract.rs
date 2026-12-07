@@ -17,27 +17,6 @@ pub const DEFAULT_GAME_DIRS: &[&str] = &[
     "C:/Program Files (x86)/Steam/steamapps/common/World of Tanks Blitz/Data",
 ];
 
-/// 坦克条目（只取 tank_id/model_name/nation，源自 tanks.pb 唯一数据源）。
-#[derive(Debug, Deserialize)]
-struct PbTankEntry {
-    tank_id: u32,
-    /// 游戏模型名（tanks.pb field32，如 "Sherman_Jumbo"）——定位源文件的唯一依据。
-    /// BlitzKit 的 field2 是 slug（如 "m4a3e2"），与游戏文件名对不上。
-    #[serde(default)]
-    model_name: Option<String>,
-    /// BlitzKit slug（tanks.pb field2）——只写进产物供人工比对，不参与文件定位。
-    #[serde(default)]
-    dev_name: String,
-    #[serde(default)]
-    nation: Option<String>,
-    /// 顶级炮塔模块 id（tanks.pb turrets 末位；0 = 无数据）。
-    #[serde(default)]
-    top_turret_module: u32,
-    /// 顶级主炮模块 id（顶级炮塔下 guns 末位；0 = 无数据）。
-    #[serde(default)]
-    top_gun_module: u32,
-}
-
 /// 一辆坦克的提取结果（可移植的游戏数据替代品）。
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TankGameData {
@@ -211,51 +190,25 @@ pub fn extract_all(
     force: bool,
 ) -> Result<ExtractStats> {
     let game_dir = resolve_game_dir(game_dir)?;
-    let tanks: Vec<PbTankEntry> = crate::wargaming::blitzkit::load_tanks()
-        .values()
-        .map(|t| {
-            let top_turret = t.turrets.last();
-            PbTankEntry {
-                tank_id: t.tank_id,
-                model_name: {
-                    // 文件定位取 field32 游戏模型名；缺失时回退 field2。
-                    let n = if !t.model_name.is_empty() {
-                        &t.model_name
-                    } else {
-                        &t.dev_name
-                    };
-                    if n.is_empty() {
-                        None
-                    } else {
-                        Some(n.clone())
-                    }
-                },
-                dev_name: t.dev_name.clone(),
-                nation: if t.nation.is_empty() {
-                    None
-                } else {
-                    Some(t.nation.clone())
-                },
-                top_turret_module: top_turret.map(|x| x.module_id).unwrap_or(0),
-                top_gun_module: top_turret
-                    .and_then(|x| x.guns.last())
-                    .map(|g| g.module_id)
-                    .unwrap_or(0),
-            }
-        })
-        .collect();
+    let tanks = crate::wargaming::blitzkit::load_tanks();
 
     std::fs::create_dir_all(output_dir)?;
 
     let mut stats = ExtractStats::default();
     let total = tanks.len();
 
-    for (i, tank) in tanks.iter().enumerate() {
-        let (Some(model_name), Some(nation)) = (tank.model_name.as_deref(), tank.nation.as_deref())
-        else {
+    for (i, tank) in tanks.values().enumerate() {
+        // 文件定位取 field32 游戏模型名；缺失时回退 field2。
+        let model_name = if !tank.model_name.is_empty() {
+            tank.model_name.as_str()
+        } else {
+            tank.dev_name.as_str()
+        };
+        if model_name.is_empty() || tank.nation.is_empty() {
             stats.skipped_no_name += 1;
             continue;
-        };
+        }
+        let nation = tank.nation.as_str();
 
         let out_path = output_dir.join(format!("{}.json", tank.tank_id));
         if out_path.exists() && !force {
@@ -305,11 +258,13 @@ pub fn extract_all(
         // 经 models.pb 的 模块id→节点号 映射挑出本车顶级配置对应的段。
         if let Some(ref mut c) = collision {
             let mi = crate::wargaming::blitzkit::model_info(tank.tank_id);
+            let top_turret_module = tank.top_turret().map(|x| x.module_id).unwrap_or(0);
+            let top_gun_module = tank.top_gun().map(|g| g.module_id).unwrap_or(0);
             // 顶级炮塔：models.pb 内按模块 id 匹配，缺失时取末位（BlitzKit 库存→顶级序）
             let top_turret = mi.as_ref().and_then(|m| {
                 m.turrets
                     .iter()
-                    .find(|t| t.module_id == tank.top_turret_module)
+                    .find(|t| t.module_id == top_turret_module)
                     .or_else(|| m.turrets.last())
             });
             if let Some(tur) = top_turret {
@@ -323,7 +278,7 @@ pub fn extract_all(
                 let top_gun = tur
                     .guns
                     .iter()
-                    .find(|g| g.gun_module_id == tank.top_gun_module)
+                    .find(|g| g.gun_module_id == top_gun_module)
                     .or_else(|| tur.guns.last());
                 if let Some(g) = top_gun {
                     if let Some(n) = c.gun_bboxes.iter().find(|n| n.node == g.model_node) {
@@ -435,8 +390,7 @@ pub fn orphan_game_data_ids(output_dir: &Path) -> Vec<u32> {
 /// version.txt.dvpl 的修改时间晚于 game_data/ 里最新的 json → 视为已更新。
 /// game_data 为空/不可读时返回 false（增量提取本来就会补齐全部缺失文件）。
 pub fn game_dir_newer_than_data(game_dir: &Path, game_data_dir: &Path) -> bool {
-    let Ok(vt_mtime) = game_dir
-        .join("version.txt.dvpl")
+    let Ok(vt_mtime) = resolve_client_path(game_dir, "version.txt.dvpl")
         .metadata()
         .and_then(|m| m.modified())
     else {
