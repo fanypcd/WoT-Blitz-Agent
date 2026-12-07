@@ -2,9 +2,12 @@
 
 线上 `11.22.0-20261204-appearance2`（2026-12-04 发布）：在 `11.22.0-20261203-appearance1` 之上以 `cp -al` 硬链接新 release 并叠加 **740 份 `glb/<tank>/phase.json`**（983,079 字节），修复线上动态涂装静止——appearance1 缺全部 phase.json，前端拉取 404 后按 fail-closed 契约禁用脉冲。17,712 件，内容摘要 `sha256:c09898de626ffc4e764cf45934f67a2ebefc434338287bee1c4ad3cacd5f732e`，delta 740 处变更，`dataset.sh link` verify PASS（full=True, tanks=742），公网逐项回读 phase.json 200 且哈希与 manifest 一致。相位文件取自本地 `test-data/datasets/11.22.0`（12-02 导出，逐辆重导 GLB 逐字节校验后写入）；其 glb 与线上 740/742 逐字节一致，`19217` / `20497` 两辆测试集模型为新导出器重导（相位为恒等行）而跳过，线上保持 404（前端 fail-closed，无回归）。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
 
+本地 `11.22.0_1-native-flow`（2026-12-05 导出，2026-12-07 发布）：涂装导出器补齐类型 9 状态切换、原生动画流、定时可见性轨道、固定精灵 flow/noise/mask/循环/长曲线、发射器旋转与静止网格尺寸曲线后的 11.22.0_1 冻结输入全量重导。全量 `camouflage-11220_1-native-flow-full-r3` 19,997 件 / 23,458,396,419 字节（`index.json` SHA-256 `0255610dd59ed084a847de633fc0be727323527ba2e7cdc78464872e648e38d7`，`inventory.json` `f472c6ee9ba476b2a1ee7c1800bac01fa6014bb09d4920d637330ee88d21f3bc`），421 个 GLB；398 个预览状态中 64 个含网格粒子（234 行，82 行为原生流图），14 个状态含 flow 精灵（72 行）、14 个状态含噪声精灵（503 行），`partial` 306（上一代 313）。诊断 `model.json` 的 `sourceEntity` 改为记录序号，重导不再产生与内容无关的字节差异。runtime `camouflage-11220_1-native-flow-runtime-r3` 为 7,939 件 / 9,233,492,773 字节（`index.json` `187262ce4ce19f042c84b48bcc942090c5105bdd5016b7a401b504524a14b54e`，`inventory.json` `134f5cb2e6b2ed7de42c1a74026a03c1ce06714bd16ab5876899ef8f87f5e8f4`）。Carro 45 t（10113）「故障」的受击状态保持炮管、炮盾、炮塔、车体四处网格闪烁与车体三组火花。基础客户端同批重导为 `camouflage-11220-native-flow-full-r1`：19,969 件 / 23,419,343,408 字节（`index.json` `2e5247f3c391d6f6b7ed22975e5f790148f1b84cfd191e84553ae7aae07cf7cd`，`inventory.json` `b2b861471aec61d2c4853060c7a54df71e25fa19c1fe63830f29e2865c407335`），441 个静态预览；runtime `camouflage-11220-native-flow-runtime-r1` 7,933 件 / 9,215,991,796 字节（`index.json` `e6d9e7f978d378ab7bec74f569081b5f3029267fbfe07ff3601e059ce8e1f14e`，`inventory.json` `8e9accb2e3b5d814a2dd7611fc9e09365494592c09d32ffa626afe69fbc05c07`）。三个 11.22 dataset 已发布：`11.22.0-20261207-native-flow1`（18,458 件，digest `sha256:4d80bebb…`，delta 667）、`11.22.0_1-20261207-native-flow1`（18,466 件，digest `sha256:3b9f780e…`，delta 189）、`11.22.0_2-20261207-native-flow1`（18,465 件，digest `sha256:ce456605…`，delta 713）；`_1`/`_2` 同时叠加 20 件 `gun-effects/` 与 24 个新场景 GLB，并删除 42 个旧拍卖批次重复涂装文件。full verify PASS，公网 Carro 45 t、camo index、gun index、旧 19537 同尺寸 `model.json` 与地图场景抽样回读一致，`deploy/assets/verify.sh` PASS。 [导出契约](tank-camouflage-client-re.md#涂装预设的状态动画)
+
 线上 `11.22.0_1-20261204-cosmetic1`（2026-12-04 发布，dataset `11.22.0_1`）：涂装导出器补齐挂件级渲染对齐（部件场景 `require_lod_component=False` + `skip_missing_base`，骨架实体蒙皮批次全被过滤时回缩其 motion 记录）后的 11.22.0_1 冻结输入全量重导。全量 19,997 件 / 23,448,542,122 字节；runtime 7,939 件 / 9,223,638,476 字节，`inventory.json` SHA-256 `de4ce97bd8199870ee06b1a3a1861656f815d2a6b225f4ff956d3c96bfeafd60`。442 预设收敛为 421 个 GLB / 7,961,774,492 字节（拍卖批次与孪生皮肤 21 份字节级重复合并，590,426,452 字节）；101 个动态预设 / 395 个状态保持，全部状态场景孤儿动画通道为 0；相对上一代仅 7 个预设变化——虎 II 猫（5137，+538,060 字节）与 E50 怪物眼（12305，+123,432 字节）蒙皮几何恢复、Object 752（25089）占位枪骨动画回缩、Concept 1B / Wz58T / ISU-152 死骨架动画回缩（蒙皮网格逐一核对完好）、Blizzard BP（9841）无 albedo 批次按挂件契约丢弃。`verify_shared` PASS（含 J29 螺旋桨停止与 10113 开火动作断言）。发布 manifest 19,070→18,444 件（基线 18,487 − 43 删除 + 626 变更，added=0），内容摘要 `sha256:2d25cf4f4b0011bb424a688128e83e8d13672974358e69b3ca104efb10f6cba8`，公网 manifest SHA-256 `232afca056046dcf`（与 version.json 一致），delta.json 669 处变更；`dataset.sh link` 后 6 个 dataset verify PASS，公网逐件回读 r172 新字节与删除 lot 404 均正确，`deploy/assets/verify.sh` 等价断言（全部 dataset version.json 200、根 manifest 与默认 dataset 一致）通过。本地测试数据集 `release/camo-state-publish/consolidated-preview/datasets/11.22.0_1`（18,361 件，full verify PASS）。**发布陷阱（本次实录）**：`cp -al` 克隆后，manifest.json/version.json/delta.json 与上一 release 共享 inode，重算 manifest 必须 **unlink + 临时文件 + os.replace**（用 `open('w')` 截断会同时改坏上一 release 的 manifest——本次已发生并按此修复恢复）；overlay 直传时文件清单要保留命名空间前缀（本次前缀被剥导致 626 件落错层级，已 mv 修复）。本次因磁盘余量走 `mv` 直入 release（未走对象库），后续可用 `asset_store.py adopt` 收敛。挂件域（98.1 MB 单 GLB 版）**未随本版发布**：线上挂件状态为 `{file}` 契约且生产前端正在使用，需等查看器 `{scene}` 支持合入后单独发布。上一代 `camouflage-11220_1-state-runtime`（逐状态 GLB，8,133 件 / 10,026,885,122 字节）与 `camouflage-11220_1-dedup-runtime` 仅留作体积对照。 [导出契约](tank-camouflage-client-re.md#涂装预设的状态动画)
 
 线上 `11.21.0_1-20261204-appearance3`（2026-12-04 发布）：以 11.21.0_1 客户端数据根重导逐辆字节校验后的**按版本相位集合**，17,632 件，内容摘要 `sha256:a89f2180935433e93f55123e01bed623c4d551060be337bbde3ddf2fd457e366`，delta 11 处变更（相对 appearance2 的 728 份共享），`dataset.sh link` verify PASS（full=True, tanks=739），公网回读 phase.json 200 且哈希一致。**739/739 全覆盖、无跳过**：729 辆与 11.22.0 已发布行逐字节一致；9 辆跨版本模型不同源的坦克（12417/12929/13889/20513/29217/4385/4481/5137/9489）按各自 11.21.0_1 模型导出版本行；19217 / 20497 的模型跨版本一致且通过校验，此版补齐（11.22.0 侧因测试集模型重导而跳过的两辆保持 404）；19537（GB_Vickers_Light_105）从 11.21.0_1 数据根无法复现发布模型，保留 11.22.0 验证过的行（其发布模型跨版本逐字节一致，行仍有效）。appearance2（728 份共享，无跳过清单）被本版取代。 [涂装相位](game-data-sources.md#涂装相位-glbltank_idphasejsontools/export_tank_camo_phasepy)
+
 
 本地 `20261203-attachment-effects-expanded-r9` 重导全部 56 套挂件、75 个源场景及 159 个 GLB，对应 9,579 个可加载配对。101 个状态仍有 28 个标为部分覆盖。挂件目录 1,136 件 / 468,272,908 字节，`attachments/inventory.json` SHA-256 `ffdf675218d86a1534e76c381713aeac40ca191ec8fc2a327236741693395ccb`。全包 17,715 件 / 15,372,985,039 字节，2026-12-03T10:07:29Z 生成，内容摘要 `sha256:03f357a8cf0efe38657032e52ccd183fd608ba0fb8de35b952f276547990c345`，manifest SHA-256 `82c9b2ef5c8fabdbf6ac507253f95f67f84b018143b0d4c393b5fb9f9c9047bd`。挂件经本地 HTTP 逐文件回读校验通过。与 r7 对比，只有百变魔术箱的九个状态 GLB 和挂件 inventory 的文件哈希发生变化。 [百变魔术箱](game-data-sources.md#百变魔术箱) · [魂引者条带](game-data-sources.md#魂引者条带)
 
@@ -169,13 +172,13 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-04 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-06 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 断带资产和伤情图标 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261204-standard2` | 742 / 18480 | 同版重导 742 辆，七组界面资产逐件一致；涂装/挂件目录名按动态本地化载荷回填（standard2，delta 4 件） |
-| `11.22.0_1` | `11.22.0_1-20261204-standard1` | 742 / 18487 | SmartDLC 7418925/7420271：Vickers Light 105 Coldstone（19537，模型随 DLC 基础 sc2 更新重导 + 相位复核）与 ny_2027 节日车库，742 辆断带 |
-| `11.22.0_2` | `11.22.0_2-20261204-standard1` | 742 / 18487 | SmartDLC 7425021/7425023；独立重导后查看器静态资产与 `_1` 逐字节一致，delta 仅 `data/data_version.json` 换版 |
+| `11.22.0`（默认） | `11.22.0-20261207-native-flow1` | 742 / 18458 | 基础客户端 native-flow 涂装重导（7,933 件 runtime）+ 射击域 `gun-effects/`（20 件）+ 24 个地图场景 GLB；删除 42 个旧拍卖批次重复涂装文件；full verify PASS、公网抽样回读 PASS |
+| `11.22.0_1` | `11.22.0_1-20261207-native-flow1` | 742 / 18466 | SmartDLC 7418925/7420271；native-flow 涂装 r3（7,938 件 runtime）+ `gun-effects/` + 24 个新场景；删除 42 个旧拍卖批次重复涂装文件；full verify PASS |
+| `11.22.0_2` | `11.22.0_2-20261207-native-flow1` | 742 / 18465 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3 + `gun-effects/` + 24 个新场景，删除 42 个旧重复涂装文件；full verify PASS |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18395 | 同版重导 739 辆，七组界面资产逐件一致；涂装/挂件目录名同批回填（standard2，delta 4 件） |
 | `11.21.0` | `11.21.0-20261204-standard1` | 738 / 8571 | Steam 原版输入验证 737 辆断带和七组 UI，两张大厅图标替换为同版字节。17793 缺原版 SC2；无涂装域 |
 | `11.4.0.138-r5`（超测） | `t11r3-20261125-ui3` | 747 / 6244 | 混合基线，34 张界面资源。继续显式选择 |
@@ -184,6 +187,16 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 （`_1` 224 变更件、`_2` 1 变更件），compare 端点两邻边 HTTP 200，默认入口保持 `11.22.0`。
 `standard2` 的名字回填只重写 `camouflage/`、`attachments/` 的 `index.json`/`inventory.json`（各 4 件），
 媒体与模型字节零变化；11.22.0→11.22.0_1 比对的 identity 幻影由 61 条降为 0。
+`shot-effects1` 以 `standard2` 为基座 `cp -al` 克隆，先叠加 `gun-effects/` 20 件
+（`index.json` + 19 个 GLB，49,438,509 字节），`delta.json` 为 20 added；随后
+`map-shot-effects1` 在同一 release 上叠加 24 个 `map/*/scenery.glb`（708,799,260 字节，
+替换旧场景 611,689,608 字节），`delta.json` 为 24 modified。最终 release 共 18,500 件 /
+15,705,414,943 字节，manifest SHA-256
+`8b6620baf422a04571c6cd5b1be97bdcb44d7876cdb51ca059c4ec9366987bac`，内容摘要
+`sha256:0415cc40c0ac8c9f8de33d2a735a8a808f46da4346a026bf8665be62a02e57d3`；full verify PASS，
+公网 24/24 场景 GLB 与 20/20 射击文件逐件 SHA-256 与本地一致。
+地图与射击增量均已进入正式 release；候选包另有 4 个涂装/挂件索引和 2 个 19217/20497 模型
+属于旧基座差异，线上保留 standard2 的较新版本，未覆盖。
 origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
 `/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
 涂装+挂件目录索引由 25.8MB 原始降至 ~1.5MB 压缩传输；二进制（`.webp`/`.glb`/`.apk`）不压缩，
@@ -507,3 +520,13 @@ GLB，共享贴图、网格及相同的动画数据。五个实车样本的 23 �
 解 DAVA 容器）；装甲 / 碰撞 / 底图在 `src/wargaming/`（Rust，CLI 驱动）；
 `scripts/export_asset_pack.py` 收口，按 §2.1 发布到 Alibaba origin 的新 release；
 `tools/upload_asset_pack_cos.py` 仅用于 COS legacy 维护。
+
+## 本地地图候选
+
+2026-12-05 射击候选 `11.22.0-20261205-map-and-tank-shot-effects-local-r3` 继承上一份地图候选的 16,972 件，增加 `gun-effects/index.json` 和 19 个独立射击粒子 GLB，新增 49,438,509 字节。合计 16,992 件、15,517,581,501 字节，manifest SHA-256 `9a084ceadb09f49b2ac93ebb2c5375580bdb5b49a87145662703b0f9f7ea7654`，内容摘要 `sha256:8870c6511c0e02d0a533c0d2b682fafc1b2e768d618bcdc6e44acdef8e53a9ad`。738 辆含 1,557 个炮塔／炮配置和 1,667 个炮口，709 辆含 1,345 条后坐记录，19 个 GLB 共 105 条粒子层（r2/r3 为 Oth50_STT 补出两条长火光和一条拖曳+湍流火星）。导出和合包见 [数据契约](game-data-sources.md#回放坦克射击和炮管后坐)，逐项差异见 [差异报告](replay-effects-diff-11.22.0.md)。
+
+该候选的 `gun-effects/` 与 24 个 `map/*/scenery.glb` 已叠加到线上 `11.22.0`（release `11.22.0-20261206-map-shot-effects1`，18,500 件 / 15,705,414,943 字节，manifest `8b6620ba…`，内容摘要 `sha256:0415cc40…`，delta 24 modified，full verify 与公网 24/24 场景 + 20/20 射击回读 PASS）；候选内其余差异为旧基座的 4 个索引和 2 个模型，线上保留 standard2 的较新字节。
+
+`11.22.0-20261204-map-effects-boat-impacts-local` 基于正式 `11.22.0-20261203-appearance1`。包内共 16,972 件、15,468,142,992 字节。24 个 `map/*/scenery.glb` 有作者地图动效差异，其余 16,948 件逐字节复用正式数据。manifest SHA-256 为 `009b3d46616cd76aa44623bae6d3e25ad65aeeaba100b332036f91fd8dd2f67b`，内容摘要为 `sha256:e7c45b708473c65d48415f64e84a7c6e0eda630f600d7e56baa5b4f63a8b12d8`，生成于 2026-12-04T15:37:00Z。
+
+诺曼底两份 GLB 共用 74 条精灵或速率层、七条骨骼动作及残骸切换。矿山四个地图键共用 20 层开战粒子，其中一层为速度拉伸炮口火焰，另外包含一层场景背景光晕、四条场景进场飞行动作、九对完整船体与残骸骨骼动作及 18 条撞毁尘土层及一条矿塔倒塌动作和两条矿塔可见性记录。荒原保留动态雾曲线及 46 层进场粒子，46 层均按作者开关禁用雾采样。荷兰包含八层软精灵、一层开战发射、一层场景背景光晕、五层网格流图、三个风车骨架、一个飞艇骨架、两对完整船体与残骸骨架、两条撞毁尘土层与四条状态可见性记录。 [来源与兼容范围](game-data-sources.md#地图动作事件和动态雾)

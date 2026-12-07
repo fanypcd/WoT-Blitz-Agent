@@ -119,6 +119,9 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
             if not isinstance(action, dict) or "act.type" not in action:
                 continue
             trigger, kind = action.get("act.event"), action["act.type"]
+            # Steam 11.22.0 dispatches both codes to the same switch handler.
+            if kind == 9:
+                kind = 8
             event = "" if trigger == 1 else action.get("act.userEventId", "")
             if kind not in (1, 4, 6, 7, 8, 10):
                 if report_unsupported:
