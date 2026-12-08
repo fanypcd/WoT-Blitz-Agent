@@ -918,7 +918,8 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
   仍走 `constantForces`（mode 1/2）。拖曳是速度阻尼（`velocity *= 1 - strength`），
   曲线拖曳没有运行时载荷时显式丢弃并保留同层风，不冒充加速度。持续（无
   `mapSingleCycle`/`layerLoop`）且带力的行写 `forceCycle = effectDuration`，供运行时
-  在效果重启后重放作者的风/重力时间窗。
+  在效果重启后重放作者的风/重力时间窗（已发布的 2026-12-08 场景包生成于该字段之前，
+  运行时按地图构建路径推导同一周期）。
 - **网格粒子**：`export_map_mesh_particles.py` 按 `_mesh_particle_entry` /
   `_stationary_mesh_entry` / `_flow_mesh_entry` 三类导出并带实体世界旋转；不支持的
   mesh 子类回退为同一图集的相机朝向 billboard（纹理、帧、尺寸/透明曲线、LOD 保留，
