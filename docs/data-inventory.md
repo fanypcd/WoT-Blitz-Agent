@@ -197,6 +197,12 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 公网 24/24 场景 GLB 与 20/20 射击文件逐件 SHA-256 与本地一致。
 地图与射击增量均已进入正式 release；候选包另有 4 个涂装/挂件索引和 2 个 19217/20497 模型
 属于旧基座差异，线上保留 standard2 的较新版本，未覆盖。
+2026-12-08 全地图场景按 `tools/export_map_ambient_sprites.py` 重导：36 个空间（55 个注册
+地图 id / 36 个资产 key）替换 36 个 `map/<key>/scenery.glb`，合计 917,290,816 字节
+（逐件 SHA-256 见发布清单）。新增 Fort（164 条）、Erlenberg（2 条）以及缩放实体上的
+场景效果；全量共 24 条固定精灵、1,466 条速率粒子、8 条网格粒子，仅 karieri、moon、
+iceworld、savanna_old 四个无源启动效果的场景保持为零。契约与已知近似见
+[game-data-sources.md](game-data-sources.md) §5.6c。
 origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
 `/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
 涂装+挂件目录索引由 25.8MB 原始降至 ~1.5MB 压缩传输；二进制（`.webp`/`.glb`/`.apk`）不压缩，

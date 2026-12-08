@@ -69,6 +69,16 @@
 
 ## 使用文档（随项目演进，保持最新）
 
+- 全地图动态效果补全（2026-12-08）。地图导出器现在解析父实体指向子效果的
+  `SCENE_ADDED` 启动、接受均匀缩放的效果实体、把单粒子哨兵寿命/速率曲线/简化力/
+  重力曲线映射到运行时契约，并让不支持的 mesh 子类回退到图集 billboard。
+  36 个地图空间（55 个注册地图 id / 36 个资产 key）共 24 条固定精灵、1,466 条速率
+  粒子、8 条网格粒子；仅 karieri、moon、iceworld、savanna_old 四个无源启动效果的
+  场景保持为空。WotbTools 运行时已接受 steady wind/gravity 与 30 s `simpleForce`
+  （`frontend/src/scene/playback/ambientParticleSchema.ts`）。资产 release
+  `11.22.0-20261208-map-all-fx1`（及 `_1` / `_2` 同内容）替换 36 个
+  `map/<key>/scenery.glb`（917,290,816 字节）；旧 release 保留回滚。
+  [粒子与动效契约](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)
 - 研究模块导出保留车辆 XML 的显式零值并按末次定义取值。XI 顶级弹槽旁路的导出和缓存读取已对齐。见[数据来源](game-data-sources.md)。
 - 本地装甲预览资源服务（2026-12-02）。Windows 拒绝打开 `garage/index.json` 时，未处理的读取错误曾使整个本地资产服务退出。现在缺失文件返回 404，权限错误返回 403，其他读取错误返回 500。后续请求仍可读取其他资产。此修复影响本机预览服务。[本地资产伺服](game-data-sources.md#本地资产伺服)
 - 装甲查看器默认车库预览（2026-12-02）。支持车库资源的数据集按 `garage/index.json` 的 `default` 进入车库。可用「车库」按钮切换场景，或选「无」回到中性展台。切换时继续显示当前涂装和挂件。影响 WotbTools 装甲查看器，Android 工作区版本 5.11.0。[车库与展台照明](tank-garage-client-re.md#车库光照)

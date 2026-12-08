@@ -1433,6 +1433,38 @@ WotbTools 资产源门禁和公网回读 12 个版本化 GLB、3 个根路径 GL
   `ParticlePropertyLine.h` Keyframes；速度按曲线积分推进位移）。`sizeOverLife` 必须始终是
   关键帧列表——源层没有 `sizeOverLife3ds` 时写 `[[0,1]]`；裸 `[0,1]` 会被运行时校验整层
   拒绝（挂件粒子曾因此只剩模型）。
+- **场景启动动作解析**（2026-12-08）：`ActionComponent` 的
+  `SCENE_ADDED + PARTICLE_START` 可以指向子实体（`act.entityName` 按 DAVA 目标路径解析，
+  如 Fort 的 `tree_*_leaf1`、Lagoon 的篝火）。导出器在父实体上解析唯一目标；目标歧义、
+  多个启动/停止控制同一实体、非零 `delayVariation`、有限重复次数或状态条件不属于当前
+  契约时 fail-closed。此前只导出 `*** Self ***`，Fort 164 层、Erlenberg lighthouse 与
+  Lagoon 等外部启动层整批缺失。
+- **实体缩放**：`GenerateNewParticle` 对出生偏移和速度使用
+  `TransformPerserveLength`（`ParticleEffectSystem.cpp:1264-1265`），世界缩放不缩放
+  粒子位置/尺寸。半径、速度、精灵尺寸均按作者值导出；均匀正缩放的实体（Erlenberg
+  lighthouse `0.4475`、Fort 树 `0.7635`）仍按精确效果导出，非均匀缩放会剪切保留长度的
+  方向，继续 fail-closed。
+- **单粒子/长寿命**：`TYPE_SINGLE_PARTICLE` 的一次性粒子可以活过发射窗口（发射停止后
+  存活到寿命结束）。战场哨兵寿命（>30 s）在 `_scene_rate_layer` 中按 30 s 回收为稳态
+  单实例（`count = 1/life`），避免共享 shader 的力积分步数爆炸；`isLong` 与简化力/
+  常力同时出现时保留拉伸。
+- **速率曲线**：`number` 的 `PropertyLineKeyframes`（`ParticlePropertyLine.h`）按线性
+  关键帧积分取时间平均；引擎的 5 元关键帧尾随切线仍按线性插值，不是 step。
+  `[0, "game_time", …]` 动态速率没有确定的回放时钟语义，仍不导出。
+- **力**：`simplifiedForces` 的单条常向量 + 可选 `forceOverLife` 标量曲线映射到
+  `simpleForce`（axes + overLife）。世界重力按客户端 `down * value.x`
+  （`ParticleForces.cpp ApplyGravity`）只落 Z 轴：`ovr_prt` 曲线写
+  `simpleForce.overLife`，`ovr_layer` 曲线按层时长换算成秒写 Z 轴；常向量拖曳/重力
+  仍走 `constantForces`（mode 1/2）。拖曳是速度阻尼（`velocity *= 1 - strength`），
+  曲线拖曳没有运行时载荷时显式丢弃并保留同层风，不冒充加速度。
+- **网格粒子**：`export_map_mesh_particles.py` 按 `_mesh_particle_entry` /
+  `_stationary_mesh_entry` / `_flow_mesh_entry` 三类导出并带实体世界旋转；不支持的
+  mesh 子类回退为同一图集的相机朝向 billboard（纹理、帧、尺寸/透明曲线、LOD 保留，
+  仅轮廓与面外旋转近似）。
+- **覆盖**：2026-12-08 全量导出 36 个空间 / 55 个注册地图 id（36 个资产 key）共
+  24 条 `ambientSprites`、1,466 条 `ambientParticles`、8 条 `ambientMeshParticles`；
+  仅 karieri、moon、iceworld、savanna_old 四个源场景没有任何场景启动粒子而保持零效果。
+  此前空效果的 key（含 Fort、Erlenberg、Lagoon 外部启动与缩放实体）已消除。
 - 颜色 / 帧 / 自转：`colorOverLife` 若是 `PropertyLine<Color>` 则导出 R/G/B 三条曲线
   （渲染时按 overLife 求值；alpha 由 `alphaOverLife` 覆盖，与客户端
   `ParticleRenderObject.cpp` 一致），打包为整数时仍导出 `color/alpha`。
