@@ -520,6 +520,24 @@ def test_drag_is_not_folded_into_simple_force():
     assert "simpleForce" not in sprite and "constantForces" not in sprite
 
 
+def test_steady_force_row_marks_the_effect_cycle():
+    from export_map_ambient_sprites import _scene_rate_layer
+
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 1., "number": 4., "startTime": 0., "endTime": 10.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "simplifiedForces": [{"force": [0, 0, -1], "worldAlign": False}],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, particles = _scene_rate_layer(layer, emitter, 10., looping=True)
+    assert particles and sprite["simpleForce"] == {
+        "axes": [[[0., 0.]], [[0., 0.]], [[0., -1.]]], "world": False,
+    }
+    assert sprite["forceCycle"] == 10.
+
+
 def test_long_sentinel_single_becomes_one_steady_particle():
     from export_map_ambient_sprites import _scene_rate_layer
 

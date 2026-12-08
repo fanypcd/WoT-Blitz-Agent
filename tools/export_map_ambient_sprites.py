@@ -1113,6 +1113,11 @@ def _scene_rate_layer(layer, emitter, duration, *, looping):
             return None, False
         sprite["count"] = 1.0 / max(life, 1.0 / 60.0)
         sprite["countVariation"] = 0.0
+    if any(sprite.get(key) for key in ("frequencyWinds", "constantForces", "simpleForce")):
+        # Steady rows have no birth/loop clock; make the effect cycle explicit
+        # so the runtime repeats the authored force/wind windows after the
+        # effect restarts (consumer schema `forceCycle`).
+        sprite["forceCycle"] = duration
     return sprite, True
 
 
