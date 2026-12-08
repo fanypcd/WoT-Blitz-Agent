@@ -129,9 +129,10 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
    退居对照校验源与休眠兜底（[data-inventory.md](data-inventory.md) · [decoupling-status.md](decoupling-status.md)）。
 2. **唯一生产 origin 与多版本发布**：静态资产统一发布于 `https://assets.wotbtools.com`（Alibaba 主机
    不可变 release + 内容寻址对象库去重 + 按游戏版本 dataset 通道），COS 仅作旧 APK 回滚；三个 11.22
-   dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261208-map-all-fx1`，合入涂装原生动画流与粒子、
-   36 图全量场景动效/动态雾及 `gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
-   [asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
+dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261208-map-anim1`，合入涂装原生动画流与粒子、
+36 图全量场景动效/动态雾、262 条 `mapMotions`（含 Dead Rail 高射炮/飞机等 215 条内联 `AnimationComponent`）及
+`gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
+[asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
 3. **地图与环境资产**：覆盖对战地图 GLB、逐图光照/IBL、可破坏物与多变体目录物化、草系统、水体/投影贴花/
    地图边界、进场/开战/破坏骨骼动作与可见性切换、嵌套与网格流图粒子、荒原线性动态雾，以及与俯视合成和 2D 战术底图
    严格排序的派生链（[game-data-sources.md#地图动作事件和动态雾](game-data-sources.md#地图动作事件和动态雾) ·
