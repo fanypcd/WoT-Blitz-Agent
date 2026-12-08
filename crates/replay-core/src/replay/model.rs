@@ -14,8 +14,8 @@ use super::combat::{
     self, hp_terminal_normalized, AoiPresence, ArenaPeriod, AssaultBaseStateTransition,
     CombatEventType, CombatTimeline, ConsumableTransition, FeedbackCounterEvent, GunPitchLimits,
     HpEvent, KillFeedEvent, ModuleCrewStateEvent, RawReloadDuration, RawReloadPhase,
-    ShotReplayData, St10Sample, SupremacyBaseStateTransition, SupremacyPointsSample,
-    VehicleLoadout,
+    RawReloadState, ShotReplayData, St10Sample, SupremacyBaseStateTransition,
+    SupremacyPointsSample, VehicleLoadout,
 };
 use super::playback::{self, KillEvent, PlaybackPlayer};
 
@@ -130,6 +130,8 @@ pub struct Timeline {
     pub destructible_events: Vec<crate::replay::destructibles::AreaDestructibleEvent>,
     /// 实时装填相位（arena subtype 15/16/17，**仅本方全队**；相位码 f2 与计数 f4 原样透传）
     pub reloads: Vec<RawReloadPhase>,
+    /// 装填状态快照（arena subtype 15/17 的无 f2 条目：下一发装填节奏时长 + 已装填发数）
+    pub reload_states: Vec<RawReloadState>,
     /// 权威「当前生效完整装填时长」（方法 35；时间升序）
     pub reload_effective: Vec<RawReloadDuration>,
     /// Avatar method 0x07 弹种确认流（a0=0/1，时间升序）：观战中跟随被观战车辆，归属止于作者首次死亡
@@ -220,6 +222,8 @@ impl ReplayModel {
         // 目标存在性与进度分开：无占领活动的攻防/遭遇战场次 progress 为空但目标已在
         // 实时装填相位（原样透传；消费方只认已闭环子集 f2∈{3,4,7}、f4=1）
         let reloads = combat::reload_phases_from_updates(&arena_updates);
+        // 无 f2 的装填状态快照（开局满弹清单 + 装填完成/消耗品改变的当前节奏与已装填发数）
+        let reload_states = combat::reload_states_from_updates(&arena_updates);
         // 权威有效装填时长（方法 35；独立于 arena 族，直接从包流收集）
         let reload_effective = combat::reload_durations_from_packets(packets);
         let assault_objective_present = combat::has_assault_objective(&assault_updates);
@@ -537,6 +541,7 @@ impl ReplayModel {
                 destructible_areas,
                 destructible_events,
                 reloads,
+                reload_states,
                 reload_effective,
                 shell_broadcasts: shared.shell_broadcasts,
             },

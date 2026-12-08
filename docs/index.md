@@ -61,7 +61,7 @@
 
 | 版本 | 核心变更与契约影响 | 专题文档 |
 |---|---|---|
-| `Unreleased`（`main`，自 `v0.5.4` 起） | **模块维修 + 命中位图（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传） | [replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [总集 §4.1](回放与射击逆向总集.md) |
+| `Unreleased`（`main`，自 `v0.5.4` 起） | **模块维修 + 命中位图 + 装填状态快照（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传）；新增 `reload_states[]`（arena subtype 15/17 无 f2 状态快照：已装填发数 + 下一发装填节奏，补齐“整场未开火本方车无装填遥测”） | [契约 §12](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [契约 §13](replay-contract-v2-supremacy-type39.md#13-装填状态快照additive2026-12-08) · [总集 §4.1](回放与射击逆向总集.md) · [装填裁决 §六](wotbtools-cross-reference.md) |
 | `v0.5.4` | **战场快捷标记（additive）**：Playback 新增 `markers[]`（Avatar method 0x2e，`moving_here`/`attack`/`ally_retreat`，未观测类型保留 raw） | [replay-chat-events.md](replay-chat-events.md) §1.3 |
 | `v0.5.3` | **快捷指令语义闭合（additive）**：`chat_events[].command_name` 从客户端注册表闭合 19 项指令语义，未映射 id fail-closed 省略 | [replay-chat-events.md](replay-chat-events.md) §1.2 |
 | `v0.5.2` | **掉血事件（additive）**：Playback 新增 `damage_events[]`（method1 血量链投影 `{t, victim_eid, damage, hp, source_eid, cause}`） | [总集 §4.2](回放与射击逆向总集.md) |
@@ -120,7 +120,7 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
 - **血量、伤害与命中**：method8 结算伤害优先、隐藏段重入快照在 `t_in` 落台阶；`hp_state` 为血量终态
   唯一权威分类；命中通知按同射手弹着区间顺序归属，保留多交互 `hits[]` 与无对应发射的 `unattached_hits[]`。
 - **状态、战场与交互**：`armor_states`（propID 16）、复活轨道 `death_times`/`resurrection_times`、
-  独立炮塔 `detached_turrets`、`author_shell_timeline`、`visibility[]`、`reloads`/`reload_effective`、
+  独立炮塔 `detached_turrets`、`author_shell_timeline`、`visibility[]`、`reloads`/`reload_states`/`reload_effective`、
   `destructible_*`、`supremacy_*`、聊天/标记/掉血/模块损伤与自动维修事件流。
 
 ## 当前数据面现状（索引摘要）

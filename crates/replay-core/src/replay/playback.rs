@@ -39,8 +39,8 @@ use serde::Serialize;
 
 use super::combat::{
     self, wrap_pi, AoiPresence, AssaultBaseStateTransition, ConsumableTransition, GunPitchLimits,
-    ModuleCrewStateEvent, RawReloadDuration, RawReloadPhase, ShotReplayData,
-    SupremacyBaseStateTransition, SupremacyPointsSample, VehicleLoadout,
+    ModuleCrewStateEvent, RawReloadDuration, RawReloadPhase, RawReloadState,
+    ShotReplayData, SupremacyBaseStateTransition, SupremacyPointsSample, VehicleLoadout,
 };
 use super::filter;
 
@@ -722,6 +722,15 @@ pub struct PlaybackData {
     /// 契约 additive：同版本只加字段（消费方忽略未知键），不递增 playbacks 契约版本。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reloads: Vec<RawReloadPhase>,
+    /// 装填**状态快照**（arena subtype 15/17 中**无 f2** 的条目，**仅本方全队**）：
+    /// `duration_s` = 该状态下**下一发的装填节奏时长**（单发=完整装填；弹夹/弹鼓=当前生效的
+    /// 装填间隔——满弹为夹内间隔、空夹为整夹/补槽时长；含消耗品/乘员修正），`count` = 已装填发数。
+    /// 开局 subtype 17 列表 = 全队满弹清单（单发 1、弹夹 = `burst_size`），之后在装填完成/
+    /// 装填时长变化时更新。它证明“该车装填状态已知”，消费方不得把只有本字段的车当作
+    /// “无装填遥测”（典型：整场未开火的本方车，只有开局快照）。
+    /// 契约 additive：消费方忽略未知键。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reload_states: Vec<RawReloadState>,
     /// 权威「当前生效完整装填时长」（方法 35/0x23，**仅本方**）：作整夹重装（f2=3）相位的
     /// 时长刻度（相位 f3 只在相位起点给出，配置中途变化只能由本流补上）。
     /// 契约 additive：消费方忽略未知键。
@@ -1502,6 +1511,7 @@ pub fn from_model(
         author_shell_timeline: author_shell_timeline(&model.timeline),
         reload_effective: round_clocks(&model.timeline.reload_effective, |d| &mut d.clock),
         reloads: round_clocks(&model.timeline.reloads, |r| &mut r.clock),
+        reload_states: round_clocks(&model.timeline.reload_states, |s| &mut s.clock),
         module_crew_states: round_clocks(&model.timeline.module_crew_states, |m| &mut m.clock),
         destructible_areas: model.timeline.destructible_areas.clone(),
         destructible_events: round_clocks(&model.timeline.destructible_events, |e| &mut e.clock),
