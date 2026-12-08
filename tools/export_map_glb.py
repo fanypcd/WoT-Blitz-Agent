@@ -1604,7 +1604,10 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         collect_battle_motion_switches, collect_fragment_switches,
         write_battle_motion_visibility, write_fragment_visibility,
     )
-    from export_map_motion import collect_map_motion, collect_motion_wreck_paths, write_map_motion
+    from export_map_motion import (
+        collect_inline_animations, collect_map_motion, collect_motion_wreck_paths,
+        write_inline_animations, write_map_motion,
+    )
 
     entities = list(iter_entities_recursive(scene))
     crashes = collect_fragment_switches(entities, component_by_type)
@@ -1633,6 +1636,8 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         sibling_entries = [entry]
     variant_by_map_id = resolve_variant_map(sibling_entries, scene)
     variant_labels: dict = renderables.get("variant_labels") or {}
+    inline_animations, skipped_inline = collect_inline_animations(
+        entities, component_by_type, scene.get("#dataNodes", []), variant_labels)
 
     # 00_global_content 装饰贴图索引（stem → 路径）：env_*/dec_* 装饰材质的
     # albedo 按约定与实体同名存放在全局内容目录（如 env_kr_cactus.pvr）
@@ -1704,6 +1709,7 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         for path, switch in timed_switches.items()
     }
     motion_nodes: dict[str, list[int]] = {}
+    inline_nodes: dict[str, list[int]] = {}
     state_nodes: dict[str, list[int]] = {}
     for name, transform, datasource, material_id, _path, cls, lod, sh_l0 in instances:
         inst_variant = variant_labels.get(_path)
@@ -2202,6 +2208,8 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             for mi in (existing if isinstance(existing, tuple) else (existing,)):
                 if _path in motions:
                     motion_nodes.setdefault(_path, []).append(len(glb.nodes))
+                if _path in inline_animations:
+                    inline_nodes.setdefault(_path, []).append(len(glb.nodes))
                 if _path in state_branches:
                     state_nodes.setdefault(_path, []).append(len(glb.nodes))
                 glb.add_node(mi, transform, name, inst_variant, lm_uv)
@@ -2260,6 +2268,8 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         for mi in created:
             if _path in motions:
                 motion_nodes.setdefault(_path, []).append(len(glb.nodes))
+            if _path in inline_animations:
+                inline_nodes.setdefault(_path, []).append(len(glb.nodes))
             if _path in state_branches:
                 state_nodes.setdefault(_path, []).append(len(glb.nodes))
             glb.add_node(mi, transform, name, inst_variant, lm_uv)
@@ -2274,6 +2284,8 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
     mounts_by_path: dict[str, int] = {}
     map_motions = write_map_motion(
         glb, motions, motion_nodes, skipped_motions, schedules_by_path, mounts_by_path)
+    map_motions.extend(write_inline_animations(
+        glb, inline_animations, inline_nodes, skipped_inline))
     visibility = write_fragment_visibility(
         glb, crashes, schedules_by_path, state_nodes, after_counts, skipped_motions)
     visibility.extend(write_battle_motion_visibility(
@@ -2311,6 +2323,10 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         stats["skipped_map_motions"] = skipped_motions
         for path, reason in skipped_motions.items():
             print(f"  [warn] {space}: motion {path}: {reason}")
+    if skipped_inline:
+        stats["skipped_inline_animations"] = skipped_inline
+        for path, reason in skipped_inline.items():
+            print(f"  [warn] {space}: animation {path}: {reason}")
     if variant_by_map_id:
         scene_extras["variantByMapId"] = variant_by_map_id
     elif variant_mapping_incomplete(variant_labels, variant_by_map_id):

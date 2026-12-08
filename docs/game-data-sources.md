@@ -925,10 +925,25 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
   `_stationary_mesh_entry` / `_flow_mesh_entry` 三类导出并带实体世界旋转；不支持的
   mesh 子类回退为同一图集的相机朝向 billboard（纹理、帧、尺寸/透明曲线、LOD 保留，
   仅轮廓与面外旋转近似）。
+- **内联场景动画（`AnimationComponent`）**：DAVA 把飞机航线、高射炮跟踪等直接写成
+  实体上的 `AnimationData`（`duration`/`keyCount`/`key_i_time|translation|rotation|scale`），
+  由 `ActionComponent` 的 `act.type=6` 启动，而不是外部 `.anim` SimpleMotion。导出器把
+  关键帧写成 glTF 节点动画（线性 TRS；四元数归一化并按点积保持符号连续；缺尾键按
+  duration 保持末值），在实体世界变换下建 mount、刚性 joint 与逆绑定子节点，并复用
+  既有 `mapMotions` 契约（`delay`/`playbackRate`/`duration`/`repeats`/`rewindOnFinish`/
+  `startEvent`）。`delayVariation`（作者随机起始窗口）按实体路径稳定哈希折算为固定
+  phase，不随进程变化。Dead Rail（medvedkovo 7/46/47）由此补齐 **26 条**：5 门 20 s
+  循环高射炮（含一条 0–6 s 稳定 phase）与 21 架次 25 s 单次飞机（11/88/133/222 s 三机
+  编队 + 15/17/20、200/202/206、300/303/307 s 的 Messerschmitt）；Grossberg 168 条
+  （船只/红灯）、Skit 10 条、Malinovka 2 条、Milbase 3 条、Italy 3 条、Himmelsdorf/
+  Mountain/Karieri 各 1 条。共享控制器、无 `RenderComponent` 的灯轴/轮轴（动画只作用于
+  子网格）或非场景启动触发器继续 fail-closed 并记录 `skipped_inline_animations`。
 - **覆盖**：2026-12-08 全量导出 36 个空间 / 55 个注册地图 id（36 个资产 key）共
-  24 条 `ambientSprites`、1,466 条 `ambientParticles`、8 条 `ambientMeshParticles`；
-  仅 karieri、moon、iceworld、savanna_old 四个源场景没有任何场景启动粒子而保持零效果。
-  此前空效果的 key（含 Fort、Erlenberg、Lagoon 外部启动与缩放实体）已消除。
+  24 条 `ambientSprites`、1,466 条 `ambientParticles`、8 条 `ambientMeshParticles`、
+  262 条 `mapMotions`（47 条既有 SimpleMotion + 215 条内联 `AnimationComponent`）；
+  仅 karieri、moon、iceworld、savanna_old 四个源场景没有任何场景启动粒子，其中
+  karieri 仍有 1 条内联动画；此前空效果的 key（含 Fort、Erlenberg、Lagoon 外部启动与
+  缩放实体）已消除。
 - 颜色 / 帧 / 自转：`colorOverLife` 若是 `PropertyLine<Color>` 则导出 R/G/B 三条曲线
   （渲染时按 overLife 求值；alpha 由 `alphaOverLife` 覆盖，与客户端
   `ParticleRenderObject.cpp` 一致），打包为整数时仍导出 `color/alpha`。
