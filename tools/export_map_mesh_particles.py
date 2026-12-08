@@ -1,13 +1,36 @@
-"""Export the native stationary flow-mesh map particle class."""
+"""Export native map mesh-particle classes into scene GLB extras."""
 from __future__ import annotations
 
 import math
 
 import numpy as np
 
-from export_attachment_particles import _mesh_particle_geometry, _native_mesh_sampler, _stationary_mesh_entry
+from export_attachment_particles import (
+    _flow_mesh_entry,
+    _mesh_particle_entry,
+    _mesh_particle_geometry,
+    _native_mesh_sampler,
+    _stationary_mesh_entry,
+)
 from export_map_ambient_sprites import _atlas, _finite, _soft_depth_slope
 from export_tank_glb import Geometry
+
+
+def _transform_matrix(transform):
+    translation = transform.get("translation") or [0.0, 0.0, 0.0]
+    x, y, z, w = transform.get("rotation") or [0.0, 0.0, 0.0, 1.0]
+    length = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError("Invalid entity rotation")
+    x, y, z, w = (value / length for value in (x, y, z, w))
+    matrix = np.eye(4)
+    matrix[:3, :3] = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])
+    matrix[:3, 3] = translation
+    return matrix
 
 
 class MapMeshParticleExporter:
@@ -30,75 +53,80 @@ class MapMeshParticleExporter:
     def _view(self, data):
         return self.glb.add_view(data)
 
-    def mesh(self, vertices, normals, uv, indices, _material):
-        idx = self.glb.add_shared_mesh(None, vertices.tolist(), indices, uv[0].tolist(), normals.tolist(), None)
+    def mesh(self, vertices, normals, uv, indices, _material, **kwargs):
+        idx = self.glb.add_shared_mesh(None, vertices.tolist(), indices, uv[0].tolist(),
+                                      normals.tolist(), None, **kwargs)
         self.glb.meshes[idx]["primitives"][0].pop("material")
         return idx
 
-    def _channel(self, layer, field, sampler_field):
+    def _texture(self, layer, field, sampler_field):
         source, sampler = layer.get(field), layer.get(sampler_field)
         if not isinstance(source, str):
             raise ValueError("Missing mesh atlas")
         key = (source, sampler)
         if key not in self.atlases:
             png, frames = _atlas(self.game_data, source)
-            if len(frames) != 1 or frames[0][4:] != [0, 0, 1, 1]:
-                raise ValueError("Unsupported trim on a mesh flow atlas")
             texture = self.glb.add_texture(("mapMeshParticle", *key), png, "image/png")
-            self.atlases[key] = (_native_mesh_sampler(self, texture, sampler), frames[0][:4])
+            _native_mesh_sampler(self, texture, sampler)
+            self.atlases[key] = (texture, frames)
         return self.atlases[key]
 
-    def add(self, layer, emitter, position, duration, delay, distances, variant):
-        flags = ("enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation",
-                 "flowSpeedOverLife", "flowOffsetOverLife", "enableNoise", "enableMask",
-                 "inheritPosition", "inheritChangesRotation", "inheritChangesScale",
-                 "isDisabled", "isLooped", "enableFog", "isSingle")
-        if layer.get("enableFlow") is not True or any(layer.get(key) for key in flags):
-            return
-        values = [layer.get(key) for key in ("flowSpeed", "flowOffset")]
-        life_variation = layer.get("lifeVariation") or 0
+    def _channel(self, layer, field, sampler_field):
+        texture, frames = self._texture(layer, field, sampler_field)
+        if len(frames) != 1 or frames[0][4:] != [0, 0, 1, 1]:
+            raise ValueError("Unsupported trim on a mesh flow atlas")
+        return texture, frames[0][:4]
+
+    def add(self, layer, emitter, position, duration, delay, distances, variant, transform):
         active = layer.get("activeLODS")
-        if (not all(_finite(value) for value in [*values, life_variation]) or life_variation < 0
-                or not isinstance(active, list) or len(active) != 4 or not any(active)
+        if (not isinstance(active, list) or len(active) != 4 or not any(active)
                 or any(type(value) is not bool for value in active)):
-            return
-        # For this explicit non-inherited mesh class, the native Z basis is
-        # world aligned. Strip the handled material/lifetime flags only.
-        row = _stationary_mesh_entry({
-            **layer, "enableFlow": False, "lifeVariation": None, "softParticles": False,
-            "inheritPosition": True, "inheritChangesRotation": True,
-        }, emitter, np.eye(4), np.asarray(position), 1, duration, delay, allow_overlap=True)
-        if row is None:
-            return
-        emission_span = min(row["life"] + life_variation, min(row["end"], duration) - row["start"])
-        if not 0 < math.ceil(row["rate"] * emission_span) <= 64:
-            return
+            return False
         source_id = layer.get("meshGeometryId")
         if type(source_id) is not int:
-            return
+            return False
+        matrix = _transform_matrix(transform)
+        row = None
+        for factory in (_mesh_particle_entry, _stationary_mesh_entry, _flow_mesh_entry):
+            try:
+                row = factory(layer, emitter, matrix, np.asarray(position, dtype=float),
+                              1.0, duration, delay)
+            except (TypeError, ValueError, KeyError):
+                row = None
+            if row is not None:
+                break
+        if row is None:
+            return False
         try:
+            texture, frames = self._texture(layer, "spritePath", "spriteSampler")
             slope = _soft_depth_slope(layer)
-            texture, rect = self._channel(layer, "spritePath", "spriteSampler")
-            flow_texture, flow_rect = self._channel(layer, "flowmapPath", "flowmapSampler")
         except (OSError, UnicodeError, ValueError):
-            return
+            return False
+        if not frames:
+            return False
         if self.geometry is None:
             self.geometry = Geometry(self.scg_path)
         if source_id not in self.mesh_ids:
-            # The shared SCG decoder uses the adapter above for glTF writes.
             self.mesh_ids[source_id] = _mesh_particle_geometry(self.geometry, self, source_id)
         mesh = self.mesh_ids[source_id]
         if mesh is None:
-            return
+            return False
         row.update({
-            "mesh": mesh, "texture": texture, "rect": rect, "playOnce": False,
-            "name": layer.get("name", ""), "lifeVariation": life_variation,
+            "mesh": mesh, "texture": texture, "rect": frames[0][:4], "playOnce": False,
+            "name": layer.get("name", ""),
             "lod": {"distances": distances, "active": active},
-            "flow": {"texture": flow_texture, "rect": flow_rect, "speed": values[0],
-                     "strength": values[1], "uvScale": [1, 1], "uvSpeed": [0, 0]},
         })
+        if row.get("fps"):
+            row["frames"] = [frame[:4] for frame in frames]
+        if row.get("flow") is not None:
+            try:
+                flow_texture, flow_rect = self._channel(layer, "flowmapPath", "flowmapSampler")
+            except (OSError, UnicodeError, ValueError):
+                return False
+            row["flow"].update(texture=flow_texture, rect=flow_rect)
         if slope is not None:
             row["softDepthSlope"] = slope
         if variant is not None:
             row["mdVariant"] = variant
         self.entries.append(row)
+        return True

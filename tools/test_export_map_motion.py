@@ -13,7 +13,10 @@ from export_map_battle_motion import (
     write_battle_motion_visibility, write_fragment_visibility,
 )
 from export_map_glb import GlbBuilder, component_by_type, iter_entities_recursive
-from export_map_motion import collect_map_motion, collect_motion_wreck_paths, uses_rigid_root, write_map_motion
+from export_map_motion import (
+    collect_inline_animations, collect_map_motion, collect_motion_wreck_paths,
+    uses_rigid_root, write_inline_animations, write_map_motion,
+)
 
 
 IDENTITY = np.eye(4).tolist()
@@ -347,6 +350,99 @@ class MapMotionTest(unittest.TestCase):
         blob = glb.finish("test")
         length = struct.unpack_from("<I", blob, 12)[0]
         self.assertEqual(json.loads(blob[20:20+length])["scenes"][0]["nodes"], [])
+
+
+INLINE_PATH = "$.#hierarchy[0].#hierarchy[0]"
+
+
+def _inline_scene(*, delay=2.0, variation=0.0, repeats=1, event=1):
+    action = {
+        "act.type": 6, "act.event": event, "act.entityName": "*** Self ***",
+        "act.delay": delay, "act.delayVariation": variation, "act.stateActivated": -1,
+        "act.switchIndex": -1, "act.motionFrameTime": 0, "act.motionSpeed": 1,
+        "act.stopAfterNRepeats": repeats, "act.stopWhenEmpty": False, "act.userEventId": "",
+    }
+    entity = {"name": "flak", "components": {
+        "0": {"comp.typename": "ActionComponent", "0000": action},
+        "1": {"comp.typename": "AnimationComponent", "animation": 123,
+              "animationTimeScale": 1.0, "repeatsCount": 0xFFFFFFFF},
+        "2": {"comp.typename": "RenderComponent", "rc.renderObj": {}},
+        "3": {"comp.typename": "TransformComponent",
+              "tc.worldTranslation": [4, 5, 6], "tc.worldRotation": [0, 0, 0, 1],
+              "tc.worldScale": [1, 1, 1]},
+    }}
+    scene = {"#hierarchy": [{"name": "root", "#hierarchy": [entity]}]}
+    data = {
+        "##name": "AnimationData", "#id": {"$bytes": (123).to_bytes(8, "little").hex()},
+        "duration": 2.0, "keyCount": 3,
+        "key_0_time": 0.0, "key_0_translation": [0, 0, 0],
+        "key_0_rotation": [0, 0, 0, 1], "key_0_scale": [1, 1, 1],
+        "key_1_time": 1.0, "key_1_translation": [1, 2, 3],
+        "key_1_rotation": [0, 0, 0, 2], "key_1_scale": [2, 2, 2],
+        "key_2_time": 2.0, "key_2_translation": [4, 5, 6],
+        "key_2_rotation": [0, 0, 0, -1], "key_2_scale": [1, 1, 1],
+    }
+    return scene, [data]
+
+
+class InlineAnimationTest(unittest.TestCase):
+    def test_collects_scene_start_delay_variation_and_normalizes_quaternions(self):
+        scene, data = _inline_scene(variation=6.0)
+        animations, skipped = collect_inline_animations(
+            iter_entities_recursive(scene), component_by_type, data, {})
+        self.assertEqual(skipped, {})
+        channels, schedule, variant = animations[INLINE_PATH]
+        self.assertIsNone(variant)
+        self.assertNotIn("delayVariation", schedule)
+        self.assertGreaterEqual(schedule["delay"], 2.0)
+        self.assertLessEqual(schedule["delay"], 8.0)
+        repeat_animations, _ = collect_inline_animations(
+            iter_entities_recursive(scene), component_by_type, data, {})
+        self.assertEqual(schedule, repeat_animations[INLINE_PATH][1])
+        self.assertEqual(schedule, {
+            "delay": schedule["delay"], "playbackRate": 1.0,
+            "duration": 2.0, "repeats": 1, "rewindOnFinish": False,
+        })
+        self.assertEqual([channel["target"] for channel in channels],
+                         ["translation", "rotation", "scale"])
+        self.assertEqual(channels[1]["values"][1], [0.0, 0.0, 0.0, 1.0])
+        self.assertEqual(channels[1]["values"][2], [0.0, 0.0, 0.0, 1.0])
+        self.assertEqual(channels[2]["values"], [[1, 1, 1], [2, 2, 2], [1, 1, 1]])
+
+    def test_writes_rigid_clip_under_world_mount_and_reuses_map_motion_contract(self):
+        scene, data = _inline_scene()
+        animations, skipped = collect_inline_animations(
+            iter_entities_recursive(scene), component_by_type, data, {})
+        self.assertEqual(skipped, {})
+        glb = GlbBuilder()
+        glb.meshes.append({"primitives": []})
+        glb.add_node(0, WORLD, "flak")
+        schedules = write_inline_animations(glb, animations, {INLINE_PATH: [0]}, skipped)
+        self.assertEqual(skipped, {})
+        self.assertEqual(schedules, [{
+            "clip": "wotb-map-inline-1", "root": "wotb-map-inline-1-mount",
+            "delay": 2.0, "playbackRate": 1.0, "duration": 2.0,
+            "repeats": 1, "rewindOnFinish": False,
+        }])
+        self.assertNotIn("translation", glb.nodes[0])
+        self.assertEqual(glb.nodes[0]["matrix"], np.eye(4).T.ravel().tolist())
+        self.assertEqual(glb.nodes[1]["children"], [0])
+        self.assertEqual(glb.nodes[1]["extras"], {"mapMotionJoint": True})
+        self.assertEqual(glb.nodes[2]["translation"], WORLD["translation"])
+        self.assertEqual(glb.nodes[2]["children"], [1])
+        self.assertEqual([channel["target"] for channel in glb.animations[0]["channels"]],
+                         [{"node": 1, "path": "translation"},
+                          {"node": 1, "path": "rotation"},
+                          {"node": 1, "path": "scale"}])
+
+    def test_untriggered_animation_stays_fail_closed(self):
+        scene, data = _inline_scene()
+        entity = scene["#hierarchy"][0]["#hierarchy"][0]
+        entity["components"].pop("0")
+        animations, skipped = collect_inline_animations(
+            iter_entities_recursive(scene), component_by_type, data, {})
+        self.assertEqual(animations, {})
+        self.assertIn("unsupported trigger", skipped[INLINE_PATH])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import math
 from pathlib import Path
 import struct
@@ -267,6 +268,237 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
     return motions, skipped
 
 
+def _phase_fraction(path: str) -> float:
+    """Stable 0..1 phase for an authored random delay (no process-hash salt)."""
+    digest = hashlib.sha256(path.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "little") / 2 ** 64
+
+
+def _inline_channels(data: dict):
+    """Decode a DAVA AnimationComponent's inline AnimationData into linear tracks.
+
+    AnimationData stores the entity-local translation/rotation/scale of each
+    keyframe directly in the scene; unlike `.anim` SimpleMotion clips there is
+    no external file. The keys are local offsets relative to the entity's
+    TransformComponent, so the writer mounts them at the entity world transform.
+    """
+    duration = data.get("duration")
+    count = data.get("keyCount")
+    if not (isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0
+            and type(count) is int and count >= 1):
+        raise ValueError("invalid AnimationData duration/keyCount")
+    times, translations, rotations, scales = [], [], [], []
+    for index in range(count):
+        prefix = f"key_{index}_"
+        time = data.get(prefix + "time")
+        translation = data.get(prefix + "translation")
+        rotation = data.get(prefix + "rotation")
+        scale = data.get(prefix + "scale")
+        if not (isinstance(time, (int, float)) and math.isfinite(time)
+                and isinstance(translation, list) and len(translation) == 3
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in translation)
+                and isinstance(rotation, list) and len(rotation) == 4
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in rotation)
+                and isinstance(scale, list) and len(scale) == 3
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in scale)):
+            raise ValueError(f"invalid AnimationData key {index}")
+        if times and time <= times[-1]:
+            raise ValueError("AnimationData keys must be strictly increasing")
+        quaternion = np.asarray(rotation, dtype=np.float64)
+        length = float(np.linalg.norm(quaternion))
+        if not math.isfinite(length) or length <= 0:
+            raise ValueError(f"invalid AnimationData rotation {index}")
+        quaternion /= length
+        if rotations and float(np.dot(rotations[-1], quaternion)) < 0:
+            quaternion = -quaternion
+        times.append(float(time))
+        translations.append([float(v) for v in translation])
+        rotations.append(quaternion.tolist())
+        scales.append([float(v) for v in scale])
+    if times[0] < 0 or times[-1] > duration + 1e-4:
+        raise ValueError("AnimationData key outside duration")
+    if times[-1] < duration - 1e-6:
+        # Native playback holds the final key until the clip duration ends.
+        times.append(float(duration))
+        translations.append(translations[-1])
+        rotations.append(rotations[-1])
+        scales.append(scales[-1])
+    return duration, [
+        {"times": times, "values": translations, "target": "translation"},
+        {"times": times, "values": rotations, "target": "rotation"},
+        {"times": times, "values": scales, "target": "scale"},
+    ]
+
+
+def collect_inline_animations(entities, component, data_nodes, variant_labels):
+    """Collect uniquely controlled AnimationComponent entities.
+
+    Returns {path: (channels, schedule, variant)} with scene-start delays and
+    repeat counts copied from the authoring action. Unsupported/ambiguous
+    controllers stay fail-closed and are reported in `skipped`.
+    """
+    entities = list(entities)
+    data_by_id = {}
+    for node in data_nodes:
+        raw = decode_bytes(node.get("#id"))
+        if raw is not None and len(raw) == 8:
+            data_by_id[int.from_bytes(raw, "little")] = node
+    candidates = {
+        id(entity): path for path, entity in entities
+        if component(entity, "AnimationComponent") and component(entity, "RenderComponent")
+    }
+    controls = {}
+    if candidates:
+        for _, owner in entities:
+            for action in (component(owner, "ActionComponent") or {}).values():
+                if not isinstance(action, dict) or action.get("act.type") != 6:
+                    continue
+                target = action.get("act.entityName")
+                if not isinstance(target, str):
+                    continue
+                try:
+                    matches = _resolve_targets(owner, target)
+                except (KeyError, ValueError):
+                    continue
+                for match in matches:
+                    key = candidates.get(id(match))
+                    if key is not None:
+                        controls.setdefault(key, []).append((owner, action))
+
+    animations, skipped = {}, {}
+    for path, entity in entities:
+        animation = component(entity, "AnimationComponent")
+        if not animation or not component(entity, "RenderComponent"):
+            continue
+        try:
+            owned_actions = controls.get(path, [])
+            enter = [(owner, action) for owner, action in owned_actions
+                     if action.get("act.type") == 6
+                     and (action.get("act.event") == 1
+                          or (action.get("act.event") == 2
+                              and action.get("act.userEventId") == "onBattleStart"))]
+            if len(owned_actions) != 1 or len(enter) != 1:
+                raise ValueError("animation is shared or has an unsupported trigger")
+            owner, action = enter[0]
+            delay_variation = action.get("act.delayVariation")
+            if ((owner is not entity and action.get("act.entityName") != entity.get("name"))
+                    or not isinstance(delay_variation, (int, float))
+                    or not math.isfinite(delay_variation) or delay_variation < 0
+                    or action.get("act.stateActivated") != -1
+                    or action.get("act.switchIndex") != -1
+                    or action.get("act.motionFrameTime") != 0
+                    or action.get("act.stopWhenEmpty") is not False):
+                raise ValueError("unsupported scene-added animation action")
+            delay = action.get("act.delay")
+            motion_speed = action.get("act.motionSpeed")
+            repeats = action.get("act.stopAfterNRepeats")
+            if (not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0
+                    or not isinstance(motion_speed, (int, float))
+                    or not math.isfinite(motion_speed) or motion_speed <= 0
+                    or type(repeats) is not int or repeats == 0 or repeats < -1):
+                raise ValueError("invalid animation timing")
+            time_scale = animation.get("animationTimeScale")
+            if (not isinstance(time_scale, (int, float)) or not math.isfinite(time_scale)
+                    or time_scale <= 0):
+                raise ValueError("invalid animationTimeScale")
+            animation_id = animation.get("animation")
+            data = data_by_id.get(animation_id) if type(animation_id) is int else None
+            if data is None:
+                raise ValueError("missing AnimationData")
+            duration, channels = _inline_channels(data)
+            schedule = {
+                "delay": float(delay + _phase_fraction(path) * delay_variation),
+                "playbackRate": float(time_scale * motion_speed),
+                "duration": float(duration),
+                "repeats": 0 if repeats == -1 else repeats,
+                "rewindOnFinish": False,
+            }
+            if action.get("act.event") == 2:
+                schedule["startEvent"] = "battleStart"
+            ancestors = path.split(".#hierarchy")[:-1]
+            label = next((variant_labels[key]
+                          for key in reversed([*ancestors, path]) if key in variant_labels), None)
+            animations[path] = (channels, schedule, label)
+        except (ValueError, KeyError, TypeError) as error:
+            skipped[path] = f"{entity.get('name')}: {error}"
+    return animations, skipped
+
+
+_IDENTITY_POSE = {
+    "translation": [0.0, 0.0, 0.0],
+    "rotation": [0.0, 0.0, 0.0, 1.0],
+    "scale": [1.0, 1.0, 1.0],
+}
+
+
+def _trs_matrix(translation, rotation, scale):
+    x, y, z, w = [float(value) for value in rotation]
+    length = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError("invalid node rotation")
+    x, y, z, w = x / length, y / length, z / length, w / length
+    matrix = np.eye(4)
+    matrix[:3, :3] = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]) * np.asarray([float(value) for value in scale], dtype=np.float64)[None, :]
+    matrix[:3, 3] = [float(value) for value in translation]
+    return matrix
+
+
+def _node_trs(node):
+    return (
+        node.get("translation", [0.0, 0.0, 0.0]),
+        node.get("rotation", [0.0, 0.0, 0.0, 1.0]),
+        node.get("scale", [1.0, 1.0, 1.0]),
+    )
+
+
+def write_inline_animations(glb, animations, node_ids, skipped):
+    """Write inline AnimationComponent clips as rigid glTF map motions."""
+    schedules = []
+    for path, (channels, schedule, variant) in animations.items():
+        children = node_ids.get(path, [])
+        if not children:
+            skipped[path] = "no rigid render batch was exported"
+            continue
+        try:
+            world_values = _node_trs(glb.nodes[children[0]])
+            world = dict(zip(("translation", "rotation", "scale"), world_values))
+            world_matrix = _trs_matrix(*world_values)
+            locals_ = [_trs_matrix(*_node_trs(glb.nodes[index])) for index in children]
+            local_matrices = [np.linalg.inv(world_matrix) @ matrix for matrix in locals_]
+        except (ValueError, np.linalg.LinAlgError):
+            skipped[path] = "unsupported render-node transform"
+            continue
+        joint_index = len(glb.nodes)
+        clip_name = f"wotb-map-inline-{joint_index}"
+        glb.nodes.append({
+            "name": clip_name, **_IDENTITY_POSE, "children": children,
+            "extras": {"mapMotionJoint": True},
+        })
+        mount = {"name": clip_name + "-mount", **world, "children": [joint_index]}
+        if variant is not None:
+            mount["extras"] = {"mdVariant": variant}
+        glb.nodes.append(mount)
+        for index, matrix in zip(children, local_matrices):
+            child = glb.nodes[index]
+            for key in ("translation", "rotation", "scale"):
+                child.pop(key, None)
+            child["matrix"] = np.asarray(matrix).T.ravel().tolist()
+            child.setdefault("extras", {})["mapMotion"] = True
+        animation = {"name": clip_name, "channels": [], "samplers": []}
+        try:
+            _append_animation_channels(glb, animation, joint_index, channels)
+        except ValueError:
+            skipped[path] = "unsupported inline animation channel"
+            continue
+        glb.animations.append(animation)
+        schedules.append({"clip": clip_name, "root": mount["name"], **schedule})
+    return schedules
+
+
 def _animation_accessor(glb, values, kind):
     view = glb.add_view(np.ascontiguousarray(values, dtype="<f4").tobytes())
     accessor = {"bufferView": view, "componentType": 5126, "count": len(values), "type": kind}
@@ -279,8 +511,14 @@ def _animation_accessor(glb, values, kind):
 def _append_animation_channels(glb, animation, index, channels):
     for channel in channels:
         values, target = channel["values"], channel["target"]
+        values = np.asarray(values, dtype=np.float64)
         if target == "scale":
-            values = np.repeat(values, 3, axis=1)
+            if values.ndim == 1:
+                values = values[:, None]
+            if values.shape[1] == 1:
+                values = np.repeat(values, 3, axis=1)
+            elif values.shape[1] != 3:
+                raise ValueError("Scale channel must be scalar or three-component")
         animation["channels"].append({
             "sampler": len(animation["samplers"]), "target": {"node": index, "path": target},
         })
