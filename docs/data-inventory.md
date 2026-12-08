@@ -172,13 +172,13 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-06 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-08 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 断带资产和伤情图标 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261207-native-flow1` | 742 / 18458 | 基础客户端 native-flow 涂装重导（7,933 件 runtime）+ 射击域 `gun-effects/`（20 件）+ 24 个地图场景 GLB；删除 42 个旧拍卖批次重复涂装文件；full verify PASS、公网抽样回读 PASS |
-| `11.22.0_1` | `11.22.0_1-20261207-native-flow1` | 742 / 18466 | SmartDLC 7418925/7420271；native-flow 涂装 r3（7,938 件 runtime）+ `gun-effects/` + 24 个新场景；删除 42 个旧拍卖批次重复涂装文件；full verify PASS |
-| `11.22.0_2` | `11.22.0_2-20261207-native-flow1` | 742 / 18465 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3 + `gun-effects/` + 24 个新场景，删除 42 个旧重复涂装文件；full verify PASS |
+| `11.22.0`（默认） | `11.22.0-20261208-map-all-fx1` | 742 / 18458 | 2026-12-07 native-flow 基座；叠加 36 个全量场景 GLB（917,290,816 B，24 精灵 / 1,466 粒子 / 8 网格粒子，delta 36）；digest `sha256:a7587490…`；full verify PASS、公网逐件回读 PASS |
+| `11.22.0_1` | `11.22.0_1-20261208-map-all-fx1` | 742 / 18466 | SmartDLC 7418925/7420271；native-flow 涂装 r3 + `gun-effects/` + 同批 36 个场景 GLB（delta 36）；digest `sha256:a40f7c9b…`；full verify PASS |
+| `11.22.0_2` | `11.22.0_2-20261208-map-all-fx1` | 742 / 18465 | SmartDLC 7425021/7425023；native-flow 涂装 r3 + `gun-effects/` + 同批 36 个场景 GLB（delta 36）；digest `sha256:80851fbd…`；full verify PASS |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18395 | 同版重导 739 辆，七组界面资产逐件一致；涂装/挂件目录名同批回填（standard2，delta 4 件） |
 | `11.21.0` | `11.21.0-20261204-standard1` | 738 / 8571 | Steam 原版输入验证 737 辆断带和七组 UI，两张大厅图标替换为同版字节。17793 缺原版 SC2；无涂装域 |
 | `11.4.0.138-r5`（超测） | `t11r3-20261125-ui3` | 747 / 6244 | 混合基线，34 张界面资源。继续显式选择 |
@@ -201,7 +201,12 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 地图 id / 36 个资产 key）替换 36 个 `map/<key>/scenery.glb`，合计 917,290,816 字节
 （逐件 SHA-256 见发布清单）。新增 Fort（164 条）、Erlenberg（2 条）以及缩放实体上的
 场景效果；全量共 24 条固定精灵、1,466 条速率粒子、8 条网格粒子，仅 karieri、moon、
-iceworld、savanna_old 四个无源启动效果的场景保持为零。契约与已知近似见
+iceworld、savanna_old 四个无源启动效果的场景保持为零。已发布为
+`11.22.0-20261208-map-all-fx1` / `11.22.0_1-20261208-map-all-fx1` /
+`11.22.0_2-20261208-map-all-fx1`（三包各 delta 36，full verify PASS；默认包
+digest `sha256:a7587490…`，线上 `versions.json` 已切换，公网 fort 场景
+`sha256:dd88e700…` 与本地一致，`deploy/assets/verify.sh` PASS）；三包 36 个新场景
+已通过对象库 adopt 去重。契约与已知近似见
 [game-data-sources.md](game-data-sources.md) §5.6c。
 origin 的 Caddy 站点自 2026-12-04 起对 `.json` 启用 `zstd gzip`（栈配置
 `/etc/komodo/stacks/wotbtools-asset-origin/deploy/assets/Caddyfile`）：装甲查看器首开的
