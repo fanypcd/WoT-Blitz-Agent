@@ -1290,11 +1290,17 @@ def export_scene_ambient_sprites(
             continue
         effect_repeats = effect.get("pe.repeatsCount")
         delays = burst_starts.get(id(entity))
-        one_shot = (battle_start and delays is not None or destruction is not None) and effect_repeats in (1, 0xFFFFFFFF)
+        external_once = external_start is not None and effect_repeats == 1
+        one_shot = ((battle_start and delays is not None) or destruction is not None
+                    or external_once) and effect_repeats in (1, 0xFFFFFFFF)
         if destruction is not None:
             if not one_shot or controls or effect.get("pe.clearOnRestart") is not True:
                 continue
             delays = [destruction[1]]
+        elif external_once:
+            # A scene-start action on a one-shot child effect plays exactly one
+            # authored effect window; the action delay is its scene-time start.
+            delays = [external_start[0]]
         looping = False
         delay_variation = 0.0
         if not one_shot:

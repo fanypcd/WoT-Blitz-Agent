@@ -900,9 +900,10 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
   拒绝（挂件粒子曾因此只剩模型）。
 - **场景启动动作解析**（2026-12-08）：`ActionComponent` 的
   `SCENE_ADDED + PARTICLE_START` 可以指向子实体（`act.entityName` 按 DAVA 目标路径解析，
-  如 Fort 的 `tree_*_leaf1`、Lagoon 的篝火）。导出器在父实体上解析唯一目标；目标歧义、
-  多个启动/停止控制同一实体、非零 `delayVariation`、有限重复次数或状态条件不属于当前
-  契约时 fail-closed。此前只导出 `*** Self ***`，Fort 164 层、Erlenberg lighthouse 与
+  如 Fort 的 `tree_*_leaf1`、Lagoon 的篝火）。导出器在父实体上解析唯一目标；
+  `repeatsCount=1` 的外部效果按场景时间一次爆发导出；目标歧义、多个启动/停止控制同一
+  实体、非零 `delayVariation`、`repeatsCount>1` 或状态条件不属于当前契约时 fail-closed。
+  此前只导出 `*** Self ***`，Fort 164 层、Erlenberg lighthouse 与
   Lagoon 等外部启动层整批缺失。
 - **单粒子/长寿命**：`TYPE_SINGLE_PARTICLE` 的一次性粒子可以活过发射窗口（发射停止后
   存活到寿命结束）。战场哨兵寿命（>30 s）在 `_scene_rate_layer` 中按 30 s 回收为稳态

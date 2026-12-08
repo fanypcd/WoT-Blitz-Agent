@@ -148,6 +148,37 @@ def test_uniform_entity_scale_keeps_particle_effects():
     assert export([0.4, 0.5, 0.6]) == []
 
 
+def test_external_one_shot_effect_uses_the_parent_delay():
+    from export_map_ambient_sprites import SCENE_ADDED, PARTICLE_START, IDENTITY_QUAT, export_scene_ambient_sprites
+
+    action = {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "leaf",
+              "act.delay": 1.5, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
+              "act.stopWhenEmpty": False, "act.stateActivated": -1, "act.switchIndex": -1}
+    effect = {"pe.effectDuration": 10, "pe.repeatsCount": 1, "pe.startFromTime": 0,
+              "pe.clearOnRestart": True,
+              "pe.emitters": [{"emitter.rotation": IDENTITY_QUAT, "emitter.scale": [1, 1, 1],
+                               "emitter.position": [0, 0, 0]}]}
+    child = {"name": "leaf", "ParticleEffectComponent": effect,
+             "LodComponent": {"lc.loddist": {f"distance{i}": i + 1 for i in range(4)}}}
+    parent = {"name": "tree", "ActionComponent": {"start": action}}
+    entity_pairs = [("#hierarchy[0]", parent), ("#hierarchy[0].#hierarchy[0]", child)]
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "layers": [{"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+                           "size3d": [1, 1, 1], "life": 1., "number": 4., "startTime": 0.,
+                           "endTime": 10., "particleOrientation": 1, "blending": 1,
+                           "inheritPosition": False, "forces": [], "spritePath": "~res:/fx"}]}
+    glb = type("Glb", (), {"add_texture": lambda *_: 1})()
+    transform = {"translation": [0, 0, 0], "rotation": IDENTITY_QUAT, "scale": [1, 1, 1]}
+    with patch("attachment_preview_actions._resolve_targets", return_value=[child]), \
+         patch("export_map_ambient_sprites._emitter", return_value=emitter), \
+         patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
+         patch("export_map_ambient_sprites._particle_sprite", return_value={}):
+        entries = export_scene_ambient_sprites(None, {}, entity_pairs, dict.get, lambda _: transform,
+                                               glb, variant_label=lambda _: None)
+    assert len(entries) == 1
+    assert entries[0]["offset"] == 1.5 and entries[0]["mapSingleCycle"] is True
+
+
 def test_battle_start_requires_unambiguous_control_in_first_epoch():
     from export_map_ambient_sprites import _first_battle_particle_start
 

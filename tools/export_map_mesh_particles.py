@@ -53,8 +53,9 @@ class MapMeshParticleExporter:
     def _view(self, data):
         return self.glb.add_view(data)
 
-    def mesh(self, vertices, normals, uv, indices, _material):
-        idx = self.glb.add_shared_mesh(None, vertices.tolist(), indices, uv[0].tolist(), normals.tolist(), None)
+    def mesh(self, vertices, normals, uv, indices, _material, **kwargs):
+        idx = self.glb.add_shared_mesh(None, vertices.tolist(), indices, uv[0].tolist(),
+                                      normals.tolist(), None, **kwargs)
         self.glb.meshes[idx]["primitives"][0].pop("material")
         return idx
 
