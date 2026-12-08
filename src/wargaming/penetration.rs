@@ -80,9 +80,9 @@ impl ShellType {
     ///
     /// ⚠️ 未知串兜底为 `HE` —— 这是**最后手段**，不是判定依据：`HE` 会让跳弹被强制成
     /// 90°（永不跳弹）且走溅射分支，等于给未知弹种一个"高爆"的错误语义。权威来源是
-    /// field9（见 `from_id`），`ShellData::shell_type_id` 已解析；当前单一路径
-    /// （`calculate` 只收字符串）尚未接线，故保留本兜底并在此显式记录。
-    /// `shell_type_id` 的存在性由 `tests::shell_type_id_agrees_with_icon` 全量守护。
+    /// field9（见 `from_id`），`calculate` 已优先消费 `PenetrationRequest::shell_type_id`；
+    /// 本函数仅作缺少 `shell_type_id` 时的词表兜底。
+    /// 词表完整性由 `blitzkit::shell_type_tests::shell_type_id_agrees_with_icon` 全量守护。
     #[allow(clippy::should_implement_trait)] // 语义即 FromStr，但改名会牵动全库调用点
     pub fn from_str(s: &str) -> Self {
         Self::try_from_str(s).unwrap_or(ShellType::HE)
@@ -383,7 +383,7 @@ pub fn calculate(req: &PenetrationRequest) -> PenetrationResult {
             let three_calibers_rule =
                 caliber > thickness * 3.0 || layer_index > 0 || !req.allow_ricochet;
             is_overmatch = three_calibers_rule;
-            let two_calibers_rule = caliber > thickness * 2.0;
+            let two_calibers_rule = thickness > 0.0 && caliber > thickness * 2.0;
 
             let normalization = if two_calibers_rule {
                 (1.4 * norm_deg * caliber) / (2.0 * thickness)
@@ -906,6 +906,19 @@ mod tests {
         );
         rq3.calibrated_shells = true;
         assert_eq!(r_result(&rq3), "BLOCKED"); // 107 < 108
+    }
+
+    #[test]
+    fn zero_thickness_plate_does_not_produce_nan() {
+        // 0mm 装甲板不得触发两倍口径除零（产生 inf/NaN 污染等效厚度与转正角）
+        let mut h = hit(ArmorSection::Spaced, 0.0, [0.0; 3]);
+        h.normal = [0.0, (45f32).to_radians().cos(), (45f32).to_radians().sin()];
+        let mut rq = req("ap", 200.0, 120.0, vec![h]);
+        rq.normalization_deg = Some(5.0);
+        let r = calculate(&rq);
+        assert!(r.total_effective.is_finite(), "total_effective={}", r.total_effective);
+        assert!(r.first_armor_norm_deg.is_finite(), "norm={}", r.first_armor_norm_deg);
+        assert_eq!(r.layers[0].effective, 0.0);
     }
 
     fn r_result(rq: &PenetrationRequest) -> String {

@@ -51,24 +51,7 @@ pub fn cache_path(rel: &str) -> PathBuf {
     data_path(CACHE_DIR).join(rel)
 }
 
-/// 外部内置资产读取钩子（由宿主入口注入，用于直读打包内资产；不注入恒为 None）。
-/// 大资产（GLB/地形）不落盘、按需直读。
-type EmbeddedAssetReader = fn(&str) -> Option<Vec<u8>>;
-static EMBEDDED_ASSET_READER: OnceLock<EmbeddedAssetReader> = OnceLock::new();
-
-/// 注入内置资产读取函数（仅首次生效）。必须在任何资产访问前调用。
-pub fn set_embedded_asset_reader(f: EmbeddedAssetReader) -> bool {
-    EMBEDDED_ASSET_READER.set(f).is_ok()
-}
-
-/// 读取 APK 内置资产（未注入或不存在的路径返回 None）。
-pub fn read_embedded(rel: &str) -> Option<Vec<u8>> {
-    EMBEDDED_ASSET_READER.get().and_then(|f| f(rel))
-}
-
-/// 共享资产读取：磁盘优先，APK 内置资产兜底（用于只读大资产，如 data/cache/maps 地图资产/地形）。
+/// 共享只读大资产读取（如 data/cache/maps 地图资产/地形）。
 pub fn read_shareable(rel: &str) -> Option<Vec<u8>> {
-    std::fs::read(app_path(rel))
-        .ok()
-        .or_else(|| read_embedded(rel))
+    std::fs::read(app_path(rel)).ok()
 }

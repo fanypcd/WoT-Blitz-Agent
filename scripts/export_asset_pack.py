@@ -46,11 +46,9 @@
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
-import struct
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -58,6 +56,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+from common_io import read_glb_json, sha256_file
 from pack_incremental import overlay_bytes
 from camouflage_pack import export_files as camouflage_files, install_tree, inventory_files, validate_version
 from check_asset_coverage import authored_track_absences, require_coverage
@@ -66,6 +65,7 @@ from tank_image_overrides import apply_covers, load_catalog, matches_dataset
 
 GROUND_LAYERS = ["cm", "lm", "tile0", "tile1", "mask0", "mask1", "hmap0", "hmap1"]
 VIEWER_ASSETS = ("camouflage", "attachments", "garage")
+sha256 = sha256_file
 
 
 def glb_variant_map(path: Path) -> dict[str, str]:
@@ -76,27 +76,12 @@ def glb_variant_map(path: Path) -> dict[str, str]:
     只读 GLB 头 + JSON chunk，不加载 43MB 二进制体。
     """
     try:
-        with path.open("rb") as f:
-            magic, _version, _length = struct.unpack("<III", f.read(12))
-            if magic != 0x46546C67:
-                return {}
-            chunk_len, chunk_type = struct.unpack("<II", f.read(8))
-            if chunk_type != 0x4E4F534A:
-                return {}
-            document = json.loads(f.read(chunk_len).decode("utf-8"))
-    except (OSError, ValueError, struct.error, UnicodeDecodeError):
+        document = read_glb_json(path)
+    except (OSError, ValueError, UnicodeDecodeError):
         return {}
     extras = ((document.get("scenes") or [{}])[0].get("extras") or {})
     mapping = extras.get("variantByMapId")
     return mapping if isinstance(mapping, dict) else {}
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def copy_first(srcs: list[Path], dst: Path) -> bool:
@@ -126,34 +111,34 @@ def git_provenance() -> dict:
     return {"upstream_commit": sha, "worktree_dirty": dirty}
 
 
-def refresh_manifest(out: Path, data: Path) -> int:
+def refresh_manifest(out: Path, data: Path, *, generated: str | None = None,
+                     provenance: dict | None = None, data_version: dict | None = None) -> int:
     """按包目录**现有内容**重算 manifest.json（不重新打包）。
 
     为什么需要：`tools/composite_overhead.py --write` 在打包器之后改写
-    `map/*/ground.webp`，manifest 因此记的是"合成前"哈希（data-inventory §2.1 入档）。
-    上传器（tools/upload_asset_pack_cos.py）的跳过判定以**桶内 manifest 的 sha256**
-    为准——条目与包内容失配会导致无谓重传（36 张 ground）。
-    上传前跑一次本模式即让 manifest 与包内容自洽。
+    `map/*/ground.webp`，变体物化与 2D 底图导出亦会新增目录，manifest 须以包内
+    实际字节的逐文件 sha256 为权威。发布到资产源（Alibaba asset origin）前跑一次
+    本模式即可保证 manifest 与包内容自洽。
     """
     if not out.is_dir():
         print(f"!! 包目录不存在: {out}", file=sys.stderr)
         return 2
-    provenance = git_provenance()
-    data_version = None
-    dv_path = data / "data_version.json"
-    if dv_path.is_file():
-        try:
-            data_version = json.loads(dv_path.read_text(encoding="utf-8"))
-        except Exception:
-            data_version = None
+    if provenance is None:
+        provenance = git_provenance()
+    if data_version is None:
+        dv_path = data / "data_version.json"
+        if dv_path.is_file():
+            try:
+                data_version = json.loads(dv_path.read_text(encoding="utf-8"))
+            except Exception:
+                data_version = None
     for namespace in VIEWER_ASSETS:
         index = out / namespace / "index.json"
         if index.is_file():
             validate_version(json.loads(index.read_text(encoding="utf-8")), data_version or {}, namespace)
     entries: list[dict] = []
     # `overhead/` = frontend/scripts/bake-ground-overhead.mjs 落进包目录的**中间渲染件**
-    # （36×2 个文件 ≈ 2.4 GB），不属于发布内容：打包器从不生成它，但重算模式若把它登记进
-    # manifest，manifest 驱动的差分上传会把 2.4 GB 推上 COS（2026-10-09 事故复现路径）。
+    # （36×2 个文件 ≈ 2.4 GB），不属于发布内容：打包器从不生成它，重算时同样必须跳过。
     skip_dirs = {out / "overhead"}
     for f in sorted(out.rglob("*")):
         if any(d in f.parents for d in skip_dirs):
@@ -164,10 +149,10 @@ def refresh_manifest(out: Path, data: Path) -> int:
         if not f.is_file() or f.name in {"manifest.json", "version.json", "delta.json"}:
             continue
         rel = f.relative_to(out).as_posix()
-        entries.append({"path": rel, "bytes": f.stat().st_size, "sha256": sha256(f)})
+        entries.append({"path": rel, "bytes": f.stat().st_size, "sha256": sha256_file(f)})
     manifest = {
         "version": 1,
-        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated": generated or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         **provenance,
         "data_version": data_version,
         "files": entries,
@@ -517,14 +502,13 @@ def main() -> None:
             # size/zmax/zmin/span（worldBounds 等导出器原字段保留在子对象）
             got.append("terrain")
             with_terrain += 1
-        if hit:
             side = {}
             if scale_src.is_file():
                 try:
                     side = json.loads(scale_src.read_text(encoding="utf-8"))
                 except Exception:
                     side = {}
-            side.update(scale or {})
+            side.update(scale)
             # terrainLayout 必须与字节一致（WotbTools PR #615 decodeTerrainField：2 原样用、
             # 缺省按旧布局平移一列、未知值 fail-closed 回退 2D）——错标比缺省更糟
             if terrain_src.name.endswith(".hm.u16.bin"):
@@ -536,8 +520,7 @@ def main() -> None:
             # （max-age=3600）是两个独立请求，发布切换期可能错配（旧 JSON+新 bin = 双重
             # 补正、新 JSON+缓存旧 bin = 漏补正）；前端拿该 hash 做缓存破坏 URL 即可保证
             # 配对。与 manifest.json 的逐文件 sha256 同源
-            side["terrainBinSha256"] = hashlib.sha256(
-                (mdir / "terrain.u16.bin").read_bytes()).hexdigest()
+            side["terrainBinSha256"] = sha256_file(mdir / "terrain.u16.bin")
             # 让位掩码（cover）与贴地结构脚印（structs）均已撤销（2026-10-11 用户裁示：
             # 只对齐客户端）——清掉历史字段，terrain.json 只承载客户端已有的元数据
             for legacy in ("cover", "coverStats", "structs", "structsStats"):
@@ -645,36 +628,18 @@ def main() -> None:
     files.append(out / "index.json")
 
     # ---- manifest（sha256，部署前校验包完整性） ----
-    # 放回保留的炮声资产并登记（见上方 wipe 前的暂存说明）
+    # 放回保留的炮声资产并统一经 refresh_manifest 登记（见上方 wipe 前的暂存说明）
     if sounds_backup is not None:
         (out / "sound" / "wpn").parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(sounds_backup), str(out / "sound" / "wpn"))
-        for f in sorted((out / "sound" / "wpn").rglob("*")):
-            if f.is_file():
-                files.append(f)
-    # 按路径去重（map 段 cp 与 rglob 会重复登记同一文件）
-    uniq: dict[str, dict] = {}
-    for f in sorted(files):
-        rel = str(f.relative_to(out)).replace("\\", "/")
-        uniq.setdefault(rel, {"path": rel, "bytes": f.stat().st_size, "sha256": sha256(f)})
-    manifest_files = [uniq[k] for k in sorted(uniq)]
-    manifest = {
-        "version": 1,
-        "generated": generated,
-        **provenance,
-        "data_version": data_version,
-        "files": manifest_files,
-    }
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1),
-                                       encoding="utf-8")
+    rc = refresh_manifest(out, data, generated=generated, provenance=provenance, data_version=data_version)
+    if rc != 0:
+        raise SystemExit(rc)
 
-    n_files = len(manifest["files"])
-    mb = sum(f["bytes"] for f in manifest["files"]) / 1e6
     print(f"资产包已导出: {out}")
     print(f"  GLB {glb_n} 个文件 / 封面 {img_n} 张 / 核心数据 {core_n} 个 / 地图 {map_n} 张"
           f"（含地形 {with_terrain}）/ 悬挂 {sus_n} 辆 / 配置器数据 {research_n} 件"
           f" / UI 元素 {ui_n} 件")
-    print(f"  共 {n_files} 文件, {mb:.1f}MB（manifest.json 含逐文件 sha256）")
     if missing_scale:
         print(f"  ⚠ 缺地形尺度（sidecar worldBounds），terrain 未打包: {', '.join(missing_scale)}")
     print("  部署：整目录上传到静态主机/对象存储根路径；CORS 允许页面来源 GET/HEAD。")

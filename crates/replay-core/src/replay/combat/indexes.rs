@@ -59,17 +59,11 @@ pub(crate) fn build_entity_indexes(packets: &[(u32, f32, &[u8])]) -> (St10Index,
             }
         }
         if *t2 == 7 && p.len() >= 14 && u32::from_le_bytes([p[4], p[5], p[6], p[7]]) == 2 {
-            let v = u16::from_le_bytes([p[12], p[13]]);
-            let rel = (v >> 6) as f32 / 1024.0 * std::f32::consts::TAU - std::f32::consts::PI;
-            let rel = if rel > std::f32::consts::PI {
-                rel - std::f32::consts::TAU
-            } else {
-                rel
-            };
+            let (rel, frac) = decode_prop2_u16(u16::from_le_bytes([p[12], p[13]]));
             prop2
                 .entry(u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
                 .or_default()
-                .push((*clock, rel, v & 63));
+                .push((*clock, rel, frac as u16));
         }
         // type=5 class=2 车辆实体创建 / 重入物化快照：前缀属性 blob 的 id2（u16 @48）
         // 是物化时刻的 prop2 **当前值**（《回放与射击逆向总集》§2.6：初始属性 blob 含
@@ -100,12 +94,8 @@ pub(crate) fn build_entity_indexes(packets: &[(u32, f32, &[u8])]) -> (St10Index,
 /// （高 10 位 coarse = 偏航、低 6 位 = 俯仰比例）。供流序快照
 /// （[`DirectHit8::victim_prop2`] / [`LaunchEntry::shooter_prop2`]）消费。
 pub(crate) fn decode_prop2_u16(v: u16) -> (f32, f32) {
+    // v >> 6 ∈ 0..=1023 → rel 恒落于 [-PI, PI)
     let rel = (v >> 6) as f32 / 1024.0 * std::f32::consts::TAU - std::f32::consts::PI;
-    let rel = if rel > std::f32::consts::PI {
-        rel - std::f32::consts::TAU
-    } else {
-        rel
-    };
     (rel, (v & 63) as f32)
 }
 
@@ -154,7 +144,7 @@ pub(crate) fn timeline_prop2_client(
 ///
 /// 被击时刻姿态不被命中后反应包污染的保证：反应首包到达 > t，永远不进任何括号。
 /// 注意：此为**渲染层**（滑块时间线）语义；判定锚点（炮塔朝向/俯仰取样）用
-/// [`prop2_at_arrived`](...)（最后到达采样，与 WI turret_yaw 同域）。
+/// [`prop2_at_arrived`]（最后到达采样，与 WI turret_yaw 同域）。
 pub(crate) fn prop2_at(series: Option<&Vec<(f32, f32, u16)>>, t: f32) -> Option<(f32, f32)> {
     let list = series?;
     // 序列已按 clock 稳定排序（build_shot_scan_shared 统一排序；协议包序=时钟序，排序后
@@ -162,14 +152,9 @@ pub(crate) fn prop2_at(series: Option<&Vec<(f32, f32, u16)>>, t: f32) -> Option<
     // 每场 ~8 万次调用 × 数千采样的主导热点）
     let n = list.partition_point(|(c, _, _)| *c <= t);
     if n == 0 {
-        // AoI 边界：t 前无采样，回退最近初值包
-        let (_c, y, fr) = list.iter().min_by(|a, b| {
-            (a.0 - t)
-                .abs()
-                .partial_cmp(&(b.0 - t).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-        return Some((*y, *fr as f32));
+        // AoI 边界：t 前无采样，序列已按 clock 升序 → 首包即最近初值包
+        let &(_c, y, fr) = list.first()?;
+        return Some((y, fr as f32));
     }
     let q = t - 0.1;
     let m = list.partition_point(|(c, _, _)| *c <= q);
@@ -215,13 +200,8 @@ pub(crate) fn prop2_at_arrived(
         let (_, y, fr) = list[n - 1];
         return Some((y, fr as f32));
     }
-    let (_c, y, fr) = list.iter().min_by(|a, b| {
-        (a.0 - t)
-            .abs()
-            .partial_cmp(&(b.0 - t).abs())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    })?;
-    Some((*y, *fr as f32))
+    let &(_c, y, fr) = list.first()?;
+    Some((y, fr as f32))
 }
 
 /// prop2 采样新鲜度（仅区分"流陈旧"与"值稳定"）：最后已到达包之后 prop2 是否停止

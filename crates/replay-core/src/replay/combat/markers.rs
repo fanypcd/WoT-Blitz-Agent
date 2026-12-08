@@ -18,12 +18,10 @@
 
 use serde::Serialize;
 
-use super::pb::{pb_varint, proto_fields};
+use super::pb::{method_args, pb_varint, proto_fields};
 
 /// Avatar method 0x2e：战场快捷标记。
 const AVATAR_BATTLE_MARKER: u32 = 0x2E;
-/// type=8 实体方法包（与 chat.rs 同值；replay/packets.rs 线格式）。
-const METHOD_PACKET: u32 = 8;
 
 /// 一条战场标记事件。`marker_type` 的语义名只在 1/4/5 有证据（见模块头注）。
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -48,23 +46,18 @@ pub struct BattleMarkerEvent {
 pub fn collect_battle_markers(packets: &[(u32, f32, &[u8])]) -> Vec<BattleMarkerEvent> {
     let mut out = Vec::new();
     for (kind, clock, payload) in packets {
-        if *kind != METHOD_PACKET || payload.len() < 12 {
+        let Some((_eid, args)) = method_args(*kind, payload, AVATAR_BATTLE_MARKER) else {
+            continue;
+        };
+        if 12 + args.len() != payload.len() {
             continue;
         }
-        let method = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
-        if method != AVATAR_BATTLE_MARKER {
-            continue;
-        }
-        let alen = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
-        if 12usize.checked_add(alen) != Some(payload.len()) {
-            continue;
-        }
-        let Some(ev) = parse_marker_args(*clock, &payload[12..]) else {
+        let Some(ev) = parse_marker_args(*clock, args) else {
             continue;
         };
         out.push(ev);
     }
-    out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| a.t.total_cmp(&b.t));
     out
 }
 
@@ -96,39 +89,20 @@ fn parse_marker_args(clock: f32, args: &[u8]) -> Option<BattleMarkerEvent> {
         return None;
     }
     let msg = body.get(start..start.checked_add(len)?)?;
-    match marker_type {
-        1 => {
-            let at = parse_position(msg)?;
-            Some(BattleMarkerEvent {
-                t: clock,
-                entity_id,
-                account_id,
-                marker_type,
-                at: Some(at),
-                target_eid: None,
-            })
-        }
-        4 | 5 => {
-            let target = parse_target(msg)?;
-            Some(BattleMarkerEvent {
-                t: clock,
-                entity_id,
-                account_id,
-                marker_type,
-                at: None,
-                target_eid: Some(target),
-            })
-        }
+    let (at, target_eid) = match marker_type {
+        1 => (Some(parse_position(msg)?), None),
+        4 | 5 => (None, Some(parse_target(msg)?)),
         // 未观测类型：只保留类型本身，不解释嵌套消息（禁猜）。
-        _ => Some(BattleMarkerEvent {
-            t: clock,
-            entity_id,
-            account_id,
-            marker_type,
-            at: None,
-            target_eid: None,
-        }),
-    }
+        _ => (None, None),
+    };
+    Some(BattleMarkerEvent {
+        t: clock,
+        entity_id,
+        account_id,
+        marker_type,
+        at,
+        target_eid,
+    })
 }
 
 /// type=1 嵌套：`field1 { field1 x f32, field2 y f32, field3 z f32 }`。
@@ -184,6 +158,8 @@ fn single_message_field(msg: &[u8], want: u32) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const METHOD_PACKET: u32 = 8;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())

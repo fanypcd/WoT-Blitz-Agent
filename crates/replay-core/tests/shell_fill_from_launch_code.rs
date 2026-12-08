@@ -10,26 +10,20 @@
 //!
 //! 探针样本不入 CI（见 .github/workflows/ci.yml 注释），故第二层必须容忍样本缺席。
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 
 use wotb_replay_core::replay::combat::{
     extract_other_shot_replays_with_limits, resolve_author_player_eid_by_nick, GunPitchLimits,
     OtherShotsExtraction,
 };
-use wotb_replay_core::replay::packets::read_raw_packets;
-
-fn samples_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/replay_samples")
-}
+use wotb_replay_core::replay::packets::packet_tuples;
 
 /// 对单个样本跑他人路径提取（作者昵称统一 "Anonyme"——样本均为该昵称录制）。
 fn extract_others(path: &Path) -> OtherShotsExtraction {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("读样本 {} 失败: {e}", path.display()));
-    let raw = read_raw_packets(&bytes).expect("分帧");
-    let tuples: Vec<(u32, f32, &[u8])> = raw
-        .iter()
-        .map(|pk| (pk.packet_type, pk.clock_secs, pk.payload.as_slice()))
-        .collect();
+    let raw = common::load_raw_packets(path);
+    let tuples = packet_tuples(&raw);
     let author_eid = resolve_author_player_eid_by_nick(&tuples, "Anonyme");
     let limits = GunPitchLimits::new();
     extract_other_shot_replays_with_limits(&tuples, author_eid, &limits)
@@ -51,15 +45,7 @@ fn by_code_count(others: &OtherShotsExtraction) -> usize {
 /// CI 层：入库样本上，命中发次不得留"弹种未知"，且编码回填路径被真实数据覆盖。
 #[test]
 fn tracked_samples_have_no_unknown_shell_on_hits() {
-    let dir = samples_dir();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|it| {
-            it.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "wotbreplay"))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
+    let files = common::all_fixtures();
     assert!(!files.is_empty(), "data/replay_samples 必须有入库样本");
 
     let mut total_by_code = 0usize;
@@ -87,7 +73,7 @@ fn tracked_samples_have_no_unknown_shell_on_hits() {
 /// 定点复核层：`GB48_FV215b_183` 样本（不入库）在场时逐点校验；缺席即跳过。
 #[test]
 fn cmp0_hits_get_shell_by_launch_code_fingerprint() {
-    let path = samples_dir().join("20260930_2127__Anonyme_GB48_FV215b_183_581811140883713611.wotbreplay");
+    let path = common::fixture("20260930_2127__Anonyme_GB48_FV215b_183_581811140883713611.wotbreplay");
     if !path.is_file() {
         eprintln!(
             "定点样本不在库内（{}），跳过——探针样本不入 CI（本机有样本时执行）",

@@ -8,21 +8,18 @@
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import pathlib
 import shutil
+import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+_TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from common_io import atomic_write_bytes, sha256_file  # noqa: E402
+
 ROOT_METADATA = {"manifest.json", "version.json", "delta.json"}
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def same_bytes(a: pathlib.Path, b: pathlib.Path) -> bool:
@@ -59,18 +56,11 @@ def clone_base(base: pathlib.Path, out: pathlib.Path,
     return linked, copied
 
 
-def _write_bytes_atomic(dst: pathlib.Path, data: bytes) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}")
-    tmp.write_bytes(data)
-    os.replace(tmp, dst)
-
-
 def overlay_bytes(out: pathlib.Path, rel: str, data: bytes) -> str:
     dst = out / rel
     if dst.is_file() and dst.stat().st_size == len(data) and dst.read_bytes() == data:
         return "reused"
-    _write_bytes_atomic(dst, data)
+    atomic_write_bytes(dst, data)
     return "updated"
 
 
@@ -78,10 +68,7 @@ def overlay_file(out: pathlib.Path, rel: str, src: pathlib.Path) -> str:
     dst = out / rel
     if same_bytes(dst, src):
         return "reused"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}")
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    force_copy(out, rel, src)
     return "updated"
 
 

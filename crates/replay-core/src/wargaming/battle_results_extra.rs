@@ -52,29 +52,64 @@ pub struct PlayerSettlement {
     pub gun_marks: Option<u32>,
 }
 
-/// 跳过一个未知字段；返回 false = 流不合法。
+use std::collections::HashMap;
+
 use crate::replay::combat::pb_varint;
 
+/// 跳过一个未知字段；返回 false = 流不合法（checked_add + usize::try_from 防止 32 位溢出）。
 fn skip_field(b: &[u8], o: &mut usize, wire_type: u64) -> bool {
-    match wire_type {
-        0 => pb_varint(b, o).is_some(),
-        1 => {
-            *o += 8;
-            *o <= b.len()
+    let next = match wire_type {
+        0 => return pb_varint(b, o).is_some(),
+        1 => (*o).checked_add(8),
+        2 => pb_varint(b, o)
+            .and_then(|len| usize::try_from(len).ok())
+            .and_then(|len| (*o).checked_add(len)),
+        5 => (*o).checked_add(4),
+        _ => None,
+    };
+    match next.filter(|&end| end <= b.len()) {
+        Some(end) => {
+            *o = end;
+            true
         }
-        2 => match pb_varint(b, o) {
-            Some(len) => {
-                *o += len as usize;
-                *o <= b.len()
-            }
-            None => false,
-        },
-        5 => {
-            *o += 4;
-            *o <= b.len()
-        }
-        _ => false,
+        None => false,
     }
+}
+
+/// 读取 length-delimited 字段的切片（`checked_add` 防溢出）。
+fn read_submsg<'a>(b: &'a [u8], o: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(pb_varint(b, o)?).ok()?;
+    let end = (*o).checked_add(len).filter(|&e| e <= b.len())?;
+    let slice = &b[*o..end];
+    *o = end;
+    Some(slice)
+}
+
+/// `#201` / `#301` 共同的外层条目布局：`{ id: u32 @1, info: submsg @2 }`（不假设字段顺序）。
+fn parse_u32_and_submsg(entry: &[u8]) -> (Option<u32>, Option<&[u8]>) {
+    let mut io = 0usize;
+    let mut id: Option<u32> = None;
+    let mut sub: Option<&[u8]> = None;
+    while io < entry.len() {
+        let Some(ikey) = pb_varint(entry, &mut io) else {
+            break;
+        };
+        let (ifield, iwt) = (ikey >> 3, ikey & 7);
+        if ifield == 1 && iwt == 0 {
+            let Some(v) = pb_varint(entry, &mut io) else {
+                break;
+            };
+            id = Some(v as u32);
+        } else if ifield == 2 && iwt == 2 {
+            let Some(s) = read_submsg(entry, &mut io) else {
+                break;
+            };
+            sub = Some(s);
+        } else if !skip_field(entry, &mut io, iwt) {
+            break;
+        }
+    }
+    (id, sub)
 }
 
 /// 解析单条 PlayerResultsInfo 子消息（字段表见模块注释）。
@@ -111,6 +146,29 @@ fn parse_player_entry(b: &[u8]) -> Option<PlayerSettlement> {
     Some(s)
 }
 
+/// 从 `#201` 的 `info` 子消息提取 f9 = participant rank/status。
+fn parse_rank_info(info: &[u8]) -> Option<u32> {
+    let mut o = 0usize;
+    let mut rank: Option<u32> = None;
+    while o < info.len() {
+        let Some(key) = pb_varint(info, &mut o) else {
+            break;
+        };
+        let (field, wt) = (key >> 3, key & 7);
+        if wt == 0 {
+            let Some(v) = pb_varint(info, &mut o) else {
+                break;
+            };
+            if field == 9 {
+                rank = Some(v as u32);
+            }
+        } else if !skip_field(info, &mut o, wt) {
+            break;
+        }
+    }
+    rank
+}
+
 /// 结算根字段（`BattleResultsDat.buffer` 顶层）：finishReason + 结算时长。
 ///
 /// WotBTools PROVEN（docs/research/replay/battle-results.md）：
@@ -126,28 +184,68 @@ pub struct SettlementRootFields {
     pub duration_secs: Option<u32>,
 }
 
-pub fn parse_root_fields(proto: &[u8]) -> SettlementRootFields {
-    let mut out = SettlementRootFields::default();
+/// 单趟扫描 `BattleResultsDat.buffer` 的汇总产出：根字段 + `#201` 段位 + `#301` 战斗者条目。
+#[derive(Debug, Clone, Default)]
+pub struct SettlementExtrasAll {
+    pub root: SettlementRootFields,
+    pub ranks: HashMap<u32, u32>,
+    pub players: Vec<PlayerSettlement>,
+}
+
+/// 单趟解析结算 protobuf 根消息（`BattleResultsDat.buffer`），一次提取根字段（f4/f5）、
+/// `#201` 段位表与 `#301` 全部战斗者条目；流不合法时保留已解析前缀（fail-soft）。
+pub fn parse_all(proto: &[u8]) -> SettlementExtrasAll {
+    let mut out = SettlementExtrasAll::default();
     let mut o = 0usize;
     while o < proto.len() {
         let Some(key) = pb_varint(proto, &mut o) else {
             break;
         };
         let (field, wt) = (key >> 3, key & 7);
-        if wt == 0 {
-            let Some(v) = pb_varint(proto, &mut o) else {
-                break;
-            };
-            match field {
-                4 => out.finish_reason = Some(v as u32),
-                5 => out.duration_secs = Some(v as u32),
-                _ => {}
+        match (field, wt) {
+            (4, 0) => {
+                let Some(v) = pb_varint(proto, &mut o) else {
+                    break;
+                };
+                out.root.finish_reason = Some(v as u32);
             }
-        } else if !skip_field(proto, &mut o, wt) {
-            break;
+            (5, 0) => {
+                let Some(v) = pb_varint(proto, &mut o) else {
+                    break;
+                };
+                out.root.duration_secs = Some(v as u32);
+            }
+            (201, 2) => {
+                let Some(entry) = read_submsg(proto, &mut o) else {
+                    break;
+                };
+                let (account_id, info) = parse_u32_and_submsg(entry);
+                if let (Some(a), Some(r)) = (account_id, info.and_then(parse_rank_info)) {
+                    out.ranks.insert(a, r);
+                }
+            }
+            (301, 2) => {
+                let Some(entry) = read_submsg(proto, &mut o) else {
+                    break;
+                };
+                let (result_id, info) = parse_u32_and_submsg(entry);
+                if let Some(mut s) = info.and_then(parse_player_entry) {
+                    s.result_id = result_id;
+                    out.players.push(s);
+                }
+            }
+            _ => {
+                if !skip_field(proto, &mut o, wt) {
+                    break;
+                }
+            }
         }
     }
     out
+}
+
+pub fn parse_root_fields(proto: &[u8]) -> SettlementRootFields {
+    parse_all(proto).root
 }
 
 /// 段位/状态（root **#201** 名册）：`#201 = { account_id@1, info@2 }`，`info` **f9** =
@@ -155,77 +253,8 @@ pub fn parse_root_fields(proto: &[u8]) -> SettlementRootFields {
 ///
 /// 注意：语料证明该 rank 的**模式相关语义随版本解释**（PROVEN/PARTIAL），故消费方
 /// 应仅作展示列，不做跨模式比较。
-pub fn parse_rank_entries(proto: &[u8]) -> std::collections::HashMap<u32, u32> {
-    use std::collections::HashMap;
-    let mut out: HashMap<u32, u32> = HashMap::new();
-    let mut o = 0usize;
-    while o < proto.len() {
-        let Some(key) = pb_varint(proto, &mut o) else {
-            break;
-        };
-        let (field, wt) = (key >> 3, key & 7);
-        if field == 201 && wt == 2 {
-            let Some(len) = pb_varint(proto, &mut o) else {
-                break;
-            };
-            let end = o + len as usize;
-            if end > proto.len() {
-                break;
-            }
-            let entry = &proto[o..end];
-            let mut io = 0usize;
-            let mut account_id: Option<u32> = None;
-            let mut rank: Option<u32> = None;
-            while io < entry.len() {
-                let Some(ikey) = pb_varint(entry, &mut io) else {
-                    break;
-                };
-                let (ifield, iwt) = (ikey >> 3, ikey & 7);
-                if ifield == 1 && iwt == 0 {
-                    let Some(v) = pb_varint(entry, &mut io) else {
-                        break;
-                    };
-                    account_id = Some(v as u32);
-                } else if ifield == 2 && iwt == 2 {
-                    let Some(ilen) = pb_varint(entry, &mut io) else {
-                        break;
-                    };
-                    let iend = io + ilen as usize;
-                    if iend > entry.len() {
-                        break;
-                    }
-                    // info 内取 f9 = rank
-                    let mut jo = io;
-                    while jo < iend {
-                        let Some(jkey) = pb_varint(entry, &mut jo) else {
-                            break;
-                        };
-                        let (jfield, jwt) = (jkey >> 3, jkey & 7);
-                        if jwt == 0 {
-                            let Some(v) = pb_varint(entry, &mut jo) else {
-                                break;
-                            };
-                            if jfield == 9 {
-                                rank = Some(v as u32);
-                            }
-                        } else if !skip_field(entry, &mut jo, jwt) {
-                            break;
-                        }
-                    }
-                    io = iend;
-                } else if !skip_field(entry, &mut io, iwt) {
-                    break;
-                }
-            }
-            if let (Some(a), Some(r)) = (account_id, rank) {
-                out.insert(a, r);
-            }
-            o = end;
-        } else if !skip_field(proto, &mut o, wt) {
-            break;
-        }
-    }
-    out
+pub fn parse_rank_entries(proto: &[u8]) -> HashMap<u32, u32> {
+    parse_all(proto).ranks
 }
 
 /// 解析结算 protobuf 根消息（`BattleResultsDat.buffer`）：提取全部 #301 战斗者条目。
@@ -233,60 +262,7 @@ pub fn parse_rank_entries(proto: &[u8]) -> std::collections::HashMap<u32, u32> {
 /// info: PlayerResultsInfo @2 (length-delimited) }`——字段在嵌套的 info 里，需进两层。
 /// 流不合法时返回已成功解析的前缀（fail-soft，调用方按账号联表）。
 pub fn parse_settlement_extras(proto: &[u8]) -> Vec<PlayerSettlement> {
-    let mut out = Vec::new();
-    let mut o = 0usize;
-    while o < proto.len() {
-        let Some(key) = pb_varint(proto, &mut o) else {
-            break;
-        };
-        let (field, wt) = (key >> 3, key & 7);
-        if field == 301 && wt == 2 {
-            let Some(len) = pb_varint(proto, &mut o) else {
-                break;
-            };
-            let end = o + len as usize;
-            if end > proto.len() {
-                break;
-            }
-            // 进两层：#301 → tag1 result_id / tag2 = PlayerResultsInfo（两者顺序不假设）
-            let entry = &proto[o..end];
-            let mut io = 0usize;
-            let mut result_id: Option<u32> = None;
-            let mut parsed: Option<PlayerSettlement> = None;
-            while io < entry.len() {
-                let Some(ikey) = pb_varint(entry, &mut io) else {
-                    break;
-                };
-                let (ifield, iwt) = (ikey >> 3, ikey & 7);
-                if ifield == 1 && iwt == 0 {
-                    let Some(v) = pb_varint(entry, &mut io) else {
-                        break;
-                    };
-                    result_id = Some(v as u32);
-                } else if ifield == 2 && iwt == 2 {
-                    let Some(ilen) = pb_varint(entry, &mut io) else {
-                        break;
-                    };
-                    let iend = io + ilen as usize;
-                    if iend > entry.len() {
-                        break;
-                    }
-                    parsed = parse_player_entry(&entry[io..iend]);
-                    io = iend;
-                } else if !skip_field(entry, &mut io, iwt) {
-                    break;
-                }
-            }
-            if let Some(mut s) = parsed {
-                s.result_id = result_id;
-                out.push(s);
-            }
-            o = end;
-        } else if !skip_field(proto, &mut o, wt) {
-            break;
-        }
-    }
-    out
+    parse_all(proto).players
 }
 
 #[cfg(test)]
@@ -349,5 +325,39 @@ mod tests {
 
         let s = &parse_settlement_extras(&root)[0];
         assert_eq!((s.result_id, s.xp, s.credits), (None, None, None));
+    }
+
+    #[test]
+    fn parse_all_extracts_root_ranks_and_players_and_guards_overflow() {
+        let mut rank_info = Vec::new();
+        uint_field(9, 7, &mut rank_info);
+        let mut rank_entry = Vec::new();
+        uint_field(1, 555, &mut rank_entry);
+        bytes_field(2, &rank_info, &mut rank_entry);
+
+        let mut player_info = Vec::new();
+        uint_field(101, 555, &mut player_info);
+        uint_field(23, 800, &mut player_info);
+        let mut player_entry = Vec::new();
+        uint_field(1, 9001, &mut player_entry);
+        bytes_field(2, &player_info, &mut player_entry);
+
+        let mut root = Vec::new();
+        uint_field(4, 1, &mut root);
+        uint_field(5, 210, &mut root);
+        bytes_field(201, &rank_entry, &mut root);
+        bytes_field(301, &player_entry, &mut root);
+        // 尾部附带超大长度字段（u64::MAX）：必须 fail-soft 不 panic，保留已解析前缀
+        varint((999 << 3) | 2, &mut root);
+        varint(u64::MAX, &mut root);
+
+        let all = parse_all(&root);
+        assert_eq!(all.root.finish_reason, Some(1));
+        assert_eq!(all.root.duration_secs, Some(210));
+        assert_eq!(all.ranks.get(&555), Some(&7));
+        assert_eq!(all.players.len(), 1);
+        assert_eq!(all.players[0].account_id, 555);
+        assert_eq!(all.players[0].result_id, Some(9001));
+        assert_eq!(all.players[0].xp, Some(800));
     }
 }

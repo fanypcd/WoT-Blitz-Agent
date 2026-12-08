@@ -10,32 +10,21 @@
 //! 还原受击方弹着时刻的状态（问题回归锚点）。propID/载荷/值域的定案见
 //! `RawArmorStateTrack` 文档。
 
+mod common;
+
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use wotb_replay_core::facets::ai_review::{collect_armor_state_tracks, RawArmorStateTrack};
 use wotb_replay_core::replay::combat::GunPitchLimits;
-use wotb_replay_core::replay::packets::read_raw_packets;
+use wotb_replay_core::replay::packets::packet_tuples;
 use wotb_replay_core::replay::playback::{build_playback_data, PlaybackInput, PlaybackPlayer};
 
 const SAMPLE_A: &str = "20261013_0954__Anonyme_Oth71_Titan_Strife_579709385753595713.wotbreplay";
 const SAMPLE_B: &str = "20261013_1615__Anonyme_Oth71_Titan_Strife_3316571242883186.wotbreplay";
 
-fn sample(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/replay_samples")
-        .join(name)
-}
-
 fn tracks_of(replay: &str) -> Vec<RawArmorStateTrack> {
-    let bytes = std::fs::read(sample(replay)).expect("样本必须在语料中");
-    let packets = read_raw_packets(&bytes).expect("分帧必须走满 EOF");
-    collect_armor_state_tracks(
-        &packets
-            .iter()
-            .map(|p| (p.packet_type, p.clock_secs, p.payload.as_slice()))
-            .collect::<Vec<_>>(),
-    )
+    let packets = common::load_raw_packets(&common::fixture(replay));
+    collect_armor_state_tracks(&packet_tuples(&packets))
 }
 
 #[test]
@@ -96,12 +85,8 @@ fn non_dynamic_replay_has_empty_tracks() {
 fn playback_data_backfills_shot_impact_state() {
     // 回放切面（PlaybackData，消费方 3D/射击复现的实际入口）必须与切面收集器同源：
     // 字段 additive（v2 不变），静态车省略；逐弹 target_armor_state = 弹着时刻轨道值。
-    let bytes = std::fs::read(sample(SAMPLE_B)).expect("样本必须在语料中");
-    let raw = read_raw_packets(&bytes).expect("分帧");
-    let tuples: Vec<(u32, f32, &[u8])> = raw
-        .iter()
-        .map(|pk| (pk.packet_type, pk.clock_secs, pk.payload.as_slice()))
-        .collect();
+    let raw = common::load_raw_packets(&common::fixture(SAMPLE_B));
+    let tuples = packet_tuples(&raw);
     let limits = GunPitchLimits::default();
     let pb = build_playback_data(&PlaybackInput {
         packets: &tuples,

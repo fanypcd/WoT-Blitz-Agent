@@ -42,3 +42,9 @@ pub use shots::*;
 fn is_false(b: &bool) -> bool {
     !*b
 }
+
+/// 把角度（弧度）归一化到 `[-π, π)`，使用 `rem_euclid` 杜绝非有限/大角度死循环。
+#[inline]
+pub(crate) fn wrap_pi(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}

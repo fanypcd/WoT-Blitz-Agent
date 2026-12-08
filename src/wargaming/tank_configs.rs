@@ -1,10 +1,10 @@
 //! 坦克配置与装甲领域层：
-//! - build_configs / resolve_config_index / shell_index_by_global_id：
-//!   tanks.pb × models.pb × GLB 节点的炮塔/主炮配置面与实际搭载三级证据链；
+//! - build_configs / resolve_config_index / resolve_shell_by_global_id：
+//!   tanks.pb × models.pb × GLB 节点的炮塔/主炮配置面与实际搭载 comp blob 对号；
 //! - synth_armor_model：models.pb 逐板装甲合成；
 //! - GLOBAL_RESOLVER：进程级 TankResolver（web/standalone 启动时注入一次，
 //!   armor_view 数据面按请求读取）；
-//! - model_cache_path / tank_data_value(_prefixed)：资产路径与坦克数据 JSON。
+//! - model_cache_path / tank_data_value：资产路径与坦克数据 JSON。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -73,20 +73,20 @@ use crate::wargaming::tank_resolver::TankResolver;
 /// 按**该口径底盘**从 models.pb field5 map 取，不再依赖 map 迭代序。
 fn top_track_module(tank_id: u32) -> Option<u32> {
     crate::wargaming::blitzkit::tank_full(tank_id)
-        .and_then(|t| t.tracks.last().map(|tr| tr.module_id))
+        .and_then(|t| t.top_track())
+        .map(|tr| tr.module_id)
 }
 
-/// 从 models.pb 合成精确装甲模型（逐板厚度/spaced/履带厚度，BlitzKit 唯一来源）。
-/// primaryArmor 是 BlitzKit 缺项，从 game_data 同节段拷贝（缺失时留空串——仅影响展示，
+/// 从 models.pb 合成精确装甲模型（逐板厚度/spaced/履带厚度；本地客户端编码或 BlitzKit 兜底）。
+/// primaryArmor 是 models.pb 缺项，从 `game_am` 同节段拷贝（缺失时留空串——仅影响展示，
 /// 装甲摘要链走 game_data 原路径不受影响）；炮塔/主炮取顶级配置（最后炮塔×最后炮），
 /// 履带取顶级底盘，与 game_data 的 XML 顶级配置语义对齐。
-pub(crate) fn synth_armor_model(tank_id: u32) -> Option<ArmorModel> {
-    let mi = crate::wargaming::blitzkit::model_info(tank_id)?;
-    let game_am = crate::wargaming::game_extract::load_game_data(
-        tank_id,
-        &crate::data::data_dir().join("game_data"),
-    )
-    .and_then(|gd| gd.armor_model);
+fn synth_armor_model_with(
+    tank_id: u32,
+    mi: Option<&crate::wargaming::blitzkit::TankModelInfo>,
+    game_am: Option<&ArmorModel>,
+) -> Option<ArmorModel> {
+    let mi = mi?;
     let section = |plates: &std::collections::BTreeMap<u32, f32>,
                    spaced: &[u32],
                    primary: Option<&crate::wargaming::dvpl::PrimaryArmor>| {
@@ -103,7 +103,8 @@ pub(crate) fn synth_armor_model(tank_id: u32) -> Option<ArmorModel> {
         }
     };
     let top_module = crate::wargaming::blitzkit::tank_full(tank_id)
-        .and_then(|t| t.turrets.last().map(|t2| t2.module_id));
+        .and_then(|t| t.top_turret())
+        .map(|t2| t2.module_id);
     let top_turret = mi
         .turrets
         .iter()
@@ -113,26 +114,20 @@ pub(crate) fn synth_armor_model(tank_id: u32) -> Option<ArmorModel> {
         hull: section(
             &mi.hull_plates,
             &mi.hull_spaced,
-            game_am.as_ref().map(|am| &am.hull.primary),
+            game_am.map(|am| &am.hull.primary),
         ),
         turret: top_turret.map(|t| {
             section(
                 &t.turret_plates,
                 &t.turret_spaced,
-                game_am
-                    .as_ref()
-                    .and_then(|am| am.turret.as_ref())
-                    .map(|s| &s.primary),
+                game_am.and_then(|am| am.turret.as_ref()).map(|s| &s.primary),
             )
         }),
         gun: top_turret.and_then(|t| t.guns.last()).map(|g| {
             section(
                 &g.gun_plates,
                 &g.gun_spaced,
-                game_am
-                    .as_ref()
-                    .and_then(|am| am.gun.as_ref())
-                    .map(|s| &s.primary),
+                game_am.and_then(|am| am.gun.as_ref()).map(|s| &s.primary),
             )
         }),
         // TODO(2026-10-17): chassis 仍只取顶级履带厚度；6 辆 stock/top 履带厚度不同
@@ -147,6 +142,17 @@ pub(crate) fn synth_armor_model(tank_id: u32) -> Option<ArmorModel> {
                 right_track: t,
             }),
     })
+}
+
+#[cfg(test)]
+pub(crate) fn synth_armor_model(tank_id: u32) -> Option<ArmorModel> {
+    let mi = crate::wargaming::blitzkit::model_info(tank_id);
+    let game_am = crate::wargaming::game_extract::load_game_data(
+        tank_id,
+        &crate::data::data_dir().join("game_data"),
+    )
+    .and_then(|gd| gd.armor_model);
+    synth_armor_model_with(tank_id, mi, game_am.as_ref())
 }
 
 static GLOBAL_RESOLVER: std::sync::OnceLock<Arc<TankResolver>> = std::sync::OnceLock::new();
@@ -164,21 +170,14 @@ pub fn global_resolver() -> Arc<TankResolver> {
 /// 导出全部 per-tank JSON（资产打包用）：初始化全局 resolver 后逐车物化。
 /// 返回导出份数。CLI `dump-tank-data` 与打包器消费。
 pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
-    let resolver = crate::wargaming::tank_resolver::TankResolver::load_from_json_file(
+    let resolver = TankResolver::load_from_json_file(
         crate::data::data_path("tank_cache.json").as_path(),
-    )
-    .unwrap_or_default();
+    )?;
+    let ids = resolver.ids();
     set_global_resolver(resolver);
     std::fs::create_dir_all(out)?;
-    let cache: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
-        &std::fs::read_to_string(crate::data::data_path("tank_cache.json"))?,
-    )?;
-    let total = cache.len();
-    for (i, (tid, _)) in cache.iter().enumerate() {
-        let Ok(id) = tid.parse::<u32>() else {
-            eprintln!("  跳过非数字键 {tid}");
-            continue;
-        };
+    let total = ids.len();
+    for (i, id) in ids.iter().copied().enumerate() {
         let value = tank_data_value(id);
         std::fs::write(
             out.join(format!("{id}.json")),
@@ -202,10 +201,6 @@ pub(crate) fn model_cache_path(tank_id: u32, filename: &str) -> std::path::PathB
         .join(filename)
 }
 
-pub(crate) fn tank_data_value(tank_id: u32) -> Value {
-    tank_data_value_prefixed(tank_id, "")
-}
-
 /// 装甲板/履带厚度的序列化精度：0.01mm。
 /// 既去掉 f32 尾差（62.4000015 → 62.4），又保留 6.35 这类真实板值；
 /// 不要改回 0.1mm——那会把 6.35 舍成 6.3，HE/判定少 0.05mm。
@@ -213,18 +208,23 @@ fn round_armor_mm(f: f64) -> f64 {
     (f * 100.0).round() / 100.0
 }
 
-pub(crate) fn tank_data_value_prefixed(tank_id: u32, base_prefix: &str) -> Value {
+pub(crate) fn tank_data_value(tank_id: u32) -> Value {
     let resolver = global_resolver();
 
     let info = resolver.resolve_info(tank_id);
 
-    // C 类数据：炮管/底盘碰撞盒仍取本机客户端提取（BlitzKit 无对应数据）
+    // C 类数据：炮管/底盘碰撞盒仍取本机客户端提取（models.pb 无对应数据）
     let game_data = crate::wargaming::game_extract::load_game_data(
         tank_id,
         &crate::data::data_dir().join("game_data"),
     );
-    // 逐板装甲：BlitzKit models.pb 唯一来源（primary 为 BlitzKit 缺项，合成时从 game_data 拷贝）
-    let armor_model = synth_armor_model(tank_id);
+    let m_info = crate::wargaming::blitzkit::model_info(tank_id);
+    // 逐板装甲：取自 models.pb（primary 为 models.pb 缺项，合成时从已读 game_data 拷贝）
+    let armor_model = synth_armor_model_with(
+        tank_id,
+        m_info,
+        game_data.as_ref().and_then(|gd| gd.armor_model.as_ref()),
+    );
 
     let name = resolver
         .resolve(tank_id)
@@ -308,7 +308,6 @@ pub(crate) fn tank_data_value_prefixed(tank_id: u32, base_prefix: &str) -> Value
                 .and_then(|v| v.as_u64())
                 .map(|v| v as u32)
         });
-    let m_info = crate::wargaming::blitzkit::model_info(tank_id);
     let hull_spaced = m_info
         .as_ref()
         .map(|m| m.hull_spaced.clone())
@@ -367,8 +366,8 @@ pub(crate) fn tank_data_value_prefixed(tank_id: u32, base_prefix: &str) -> Value
         "tier": tier,
         "type": tank_type,
         "nation": nation,
-        "model_url": format!("{}/glb/{}/collision.glb", base_prefix, tank_id),
-        "visual_model_url": format!("{}/glb/{}/model.glb", base_prefix, tank_id),
+        "model_url": format!("/glb/{}/collision.glb", tank_id),
+        "visual_model_url": format!("/glb/{}/model.glb", tank_id),
         "armor": armor,
         "hull_spaced": hull_spaced,
         "model_origins": model_origins,
@@ -404,38 +403,42 @@ pub(crate) fn tank_data_value_prefixed(tank_id: u32, base_prefix: &str) -> Value
 fn model_config_nodes(tank_id: u32) -> (Vec<String>, Vec<String>) {
     let mut guns = Vec::new();
     let mut turrets = Vec::new();
-    let path = crate::data::data_path(GLB_CACHE_DIR)
-        .join(tank_id.to_string())
-        .join("model.glb");
-    if let Ok(bytes) = std::fs::read(&path) {
-        if let Some(names) = parse_glb_top_nodes(&bytes) {
-            for nm in names {
-                if let Some(g) = nm.strip_prefix("gun_") {
-                    if g.chars().all(|c| c.is_ascii_digit()) {
-                        guns.push(nm);
-                    }
-                } else if let Some(t) = nm.strip_prefix("turret_") {
-                    if t.chars().all(|c| c.is_ascii_digit()) {
-                        turrets.push(nm);
-                    }
+    let path = model_cache_path(tank_id, "model.glb");
+    if let Some(names) = read_glb_top_nodes(&path) {
+        for nm in names {
+            if let Some(g) = nm.strip_prefix("gun_") {
+                if g.chars().all(|c| c.is_ascii_digit()) {
+                    guns.push(nm);
+                }
+            } else if let Some(t) = nm.strip_prefix("turret_") {
+                if t.chars().all(|c| c.is_ascii_digit()) {
+                    turrets.push(nm);
                 }
             }
-            guns.reverse();
-            turrets.reverse();
         }
+        guns.reverse();
+        turrets.reverse();
     }
     (guns, turrets)
 }
 
-fn parse_glb_top_nodes(bytes: &[u8]) -> Option<Vec<String>> {
-    if bytes.len() < 20 {
+/// 仅读 GLB 20 字节头 + JSON chunk（校验 `glTF` 与 `JSON` magic，避免整文件读入数 MB 几何体）。
+fn read_glb_top_nodes(path: &std::path::Path) -> Option<Vec<String>> {
+    use std::io::Read;
+    const MAX_GLB_JSON_LEN: usize = 16 * 1024 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).ok()?;
+    if &header[0..4] != b"glTF" || &header[16..20] != b"JSON" {
         return None;
     }
-    let json_len = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-    if 20 + json_len > bytes.len() {
+    let json_len = u32::from_le_bytes(header[12..16].try_into().ok()?) as usize;
+    if json_len == 0 || json_len > MAX_GLB_JSON_LEN {
         return None;
     }
-    let js: serde_json::Value = serde_json::from_slice(&bytes[20..20 + json_len]).ok()?;
+    let mut json_buf = vec![0u8; json_len];
+    file.read_exact(&mut json_buf).ok()?;
+    let js: serde_json::Value = serde_json::from_slice(&json_buf).ok()?;
     let nodes = js.get("nodes")?.as_array()?;
     let scene = js
         .get("scenes")?
@@ -475,10 +478,7 @@ pub(crate) fn build_configs(tank_id: u32) -> Arc<Vec<Value>> {
     let configs = Arc::new(build_configs_uncached(tank_id));
     // 仅在 model.glb 已就位时入缓存：未下载的车型保持逐次重建，下载完成后
     // 下一次调用自然构建完整配置（含 gun/turret 模型节点映射）
-    let glb_ready = crate::data::data_path(GLB_CACHE_DIR)
-        .join(tank_id.to_string())
-        .join("model.glb")
-        .exists();
+    let glb_ready = model_cache_path(tank_id, "model.glb").exists();
     if glb_ready {
         if let Ok(mut guard) = cache.lock() {
             guard.insert(tank_id, Arc::clone(&configs));
@@ -601,14 +601,8 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
             } else {
                 gun.name.clone()
             };
-            // 口径权威 = 该炮**弹表自带**的弹径（客户端数据）。炮名解析失败/误解析会给出
-            // 与弹径矛盾的值（AT 7 20-pdr：83.4 → 120），故不再按名称猜；无弹径即 null。
-            let caliber = gun
-                .shells
-                .iter()
-                .map(|s| s.caliber)
-                .find(|c| *c > 0.0)
-                .map(|c| c.round() as u32);
+            // 口径权威 = 该炮**弹表自带**的弹径（客户端数据）；无弹径即 null。
+            let caliber = gun.caliber_mm();
             let aim_time = Some(gun.aim_time);
             let dispersion = Some(gun.dispersion);
             let gr = &gun.reload;
@@ -733,14 +727,6 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
         }));
     }
     configs
-}
-
-/// 发射弹种 → 射手弹表下标（确定性弹种选择）：
-/// 按 shell_global_ids（= tanks.pb 弹种全局 id）匹配 build_configs 各配置的弹表，
-/// 返回首个包含该弹的配置中弹的下标。type=28 槽位快照存在切弹竞态，
-/// shell_id 才是发射弹种的权威标识。
-pub fn shell_index_by_global_id(tank_id: u32, shell_id: u32) -> Option<usize> {
-    resolve_shell_by_global_id(tank_id, shell_id, None).map(|(_, si, _)| si)
 }
 
 /// 发射弹种解析（配置内下标 + 完整弹数据）：shell_id → (配置下标, 配置内弹下标, 弹数据)。

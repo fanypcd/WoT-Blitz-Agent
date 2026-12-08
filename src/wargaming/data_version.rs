@@ -48,5 +48,9 @@ impl DataVersionManifest {
 
 /// 当前 UTC 时间的 RFC3339 字符串（清单时间戳用）。
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    wotb_replay_core::models::battle::format_utc_rfc3339(secs)
 }

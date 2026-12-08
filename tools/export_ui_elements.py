@@ -45,15 +45,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
-import json
-import os
 import pathlib
 import sys
 import time
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
+from common_io import atomic_write_bytes, write_status  # noqa: E402
 from wotb_sc2 import decode_dvpl  # noqa: E402
 from dlc_packs import client_path, packs_dir  # noqa: E402
 
@@ -215,31 +216,17 @@ def _battle_damage_sprite(data_root: pathlib.Path, descriptor: pathlib.Path, fra
     return buffer.getvalue()
 
 
-def _sha256(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _write_file(path: pathlib.Path, data: bytes) -> str:
     """原子写；内容相同不重写。返回 done / unchanged。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file() and path.read_bytes() == data:
         return "unchanged"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    atomic_write_bytes(path, data)
     return "done"
 
 
 def _write_status(path: pathlib.Path, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     state["updated_at"] = time.strftime("%H:%M:%S")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    write_status(path, state)
 
 
 def run(groups: list[str], data_root: pathlib.Path, out: pathlib.Path,

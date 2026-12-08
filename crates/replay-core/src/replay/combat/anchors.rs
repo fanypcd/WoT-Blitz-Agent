@@ -105,6 +105,7 @@ pub(crate) fn select_anchor_state(
     }
 
     const TELEPORT_SPEED: f32 = 25.0; // m/s，WoTB 最高车速 ~19 m/s + 余量；超限 = AoI 通道切换跳变
+    let entity_clusters = clusters.get(&eid).map(Vec::as_slice);
     let is_boundary = |i: usize| -> bool {
         let a = &samples[i];
         let b = &samples[i + 1];
@@ -116,7 +117,7 @@ pub(crate) fn select_anchor_state(
         if d / dt > TELEPORT_SPEED {
             return true;
         }
-        if let Some(v) = clusters.get(&eid) {
+        if let Some(v) = entity_clusters {
             if v.iter().any(|c| *c > a.clock && *c < b.clock) {
                 return true;
             }
@@ -194,15 +195,26 @@ pub(crate) fn select_anchor_state(
     Some((pos, ang, 0.0, "filtered"))
 }
 
-fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-// =====================================================================
-//  UpdateArena 竞技场状态流（wotblitz.exe 二进制实证，见《回放与射击逆向总集》第二篇 §4.5）：
-//  Avatar 方法 method=48 (0x30)，args[0] = 子类型 ID（1..=27，名字表 @VA 0x40391D8，
-//  首字节 dec 后查表跳转），其后为 WG protobuf-lite 消息体（0xFF 转义 u24 字段号扩展）。
-// =====================================================================
+/// 惰性构建并缓存某实体的分段滤波时间线（`render_anchor` / `render_timeline` 共用）。
+fn ensure_pose_timeline<'a>(
+    cache: &'a mut HashMap<u32, SegmentedPoseTimeline>,
+    eid: u32,
+    samples: &[St10Sample],
+    presence: &[AoiPresence],
+) -> Option<&'a SegmentedPoseTimeline> {
+    match cache.entry(eid) {
+        std::collections::hash_map::Entry::Occupied(e) => Some(e.into_mut()),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            let pres: Vec<AoiPresence> =
+                presence.iter().filter(|p| p.eid == eid).cloned().collect();
+            Some(e.insert(SegmentedPoseTimeline::build(samples, &pres)?))
+        }
+    }
+}
 
 /// 渲染层锚点（客户端位置滤波器，《回放与射击逆向总集》第二篇 §4.1 / 第三篇 §五）：per-entity 滤波器时间线惰性构建 + 事件时刻所在帧的滤波输出。
 /// `at_or_after=true` 语义 = 包在该帧网络泵处理后于当帧渲染（游戏客户端帧循环次序）。
@@ -221,11 +233,7 @@ pub(crate) fn render_anchor(
     if samples.is_empty() {
         return None;
     }
-    if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(eid) {
-        let pres: Vec<AoiPresence> = presence.iter().filter(|p| p.eid == eid).cloned().collect();
-        e.insert(SegmentedPoseTimeline::build(samples, &pres)?);
-    }
-    let tl = cache.get(&eid)?;
+    let tl = ensure_pose_timeline(cache, eid, samples, presence)?;
     let pose = tl.pose_at(t as f64, true)?;
     // roll 滤波层不输出（视觉侧倾来自物理层），按原始 volatile 线性插值补齐——
     // 与 render_timeline 同规则。恒 0 会使加载摆放（渲染位采样）与滑块时间线的
@@ -283,16 +291,7 @@ pub(crate) fn render_timeline(
     let Some(samples) = samples.filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
-    if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(eid) {
-        let pres: Vec<AoiPresence> = presence.iter().filter(|p| p.eid == eid).cloned().collect();
-        match SegmentedPoseTimeline::build(samples, &pres) {
-            Some(tl) => {
-                e.insert(tl);
-            }
-            None => return Vec::new(),
-        }
-    }
-    let Some(tl) = cache.get(&eid) else {
+    let Some(tl) = ensure_pose_timeline(cache, eid, samples, presence) else {
         return Vec::new();
     };
     // roll 不经滤波层（视觉侧倾来自物理层），但原始 volatile 携带车体/地形侧倾，
@@ -321,7 +320,8 @@ pub(crate) fn render_timeline(
     out
 }
 
-/// 标量时间线降采样：[base+from, base+to] 内的采样 → (dt, 值)（prop2 炮塔角 / method36 field2 俯仰用）
+/// 标量时间线降采样：[base+from, base+to] 内的采样 → (dt, 值)（prop2 炮塔角 / method36 field2 俯仰用；
+/// 调用方保证 `series` 已按 clock 升序）。
 pub(crate) fn timeline_1f(
     series: Option<&Vec<(f32, f32)>>,
     base: f32,
@@ -331,10 +331,11 @@ pub(crate) fn timeline_1f(
     let Some(list) = series else {
         return Vec::new();
     };
-    list.iter()
-        .filter(|(c, _)| *c >= base + from && *c <= base + to)
-        .map(|(c, v)| (c - base, *v))
-        .collect()
+    let lo = base + from;
+    let hi = base + to;
+    let start = list.partition_point(|(c, _)| *c < lo);
+    let end = start + list[start..].partition_point(|(c, _)| *c <= hi);
+    list[start..end].iter().map(|(c, v)| (c - base, *v)).collect()
 }
 
 /// tick 采样统一截断（逆向文档 6.2/6.3）：有真锚点（|dt|<0.05）→ 只保留锚点及之前（其后包属新通道）；
@@ -350,7 +351,7 @@ pub(crate) fn trim_tick_samples(samples: &mut Vec<TickSample>, cluster_dt: Optio
         cut = cut.min((cd - 0.02).max(0.0));
     }
     samples.retain(|s| s.dt < cut);
-    samples.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
+    samples.sort_by(|a, b| a.dt.total_cmp(&b.dt));
 }
 
 // 曾试过对相邻快照段做运动学检验（倒车 ≤5.5 m/s、侧移 ≤5.0、前向 ≤30、加速度 ≤8 m/s²，

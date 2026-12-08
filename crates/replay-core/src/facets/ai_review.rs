@@ -9,9 +9,9 @@
 use serde::Serialize;
 
 use crate::models::battle::BattleSummary;
-use crate::models::replay_dataset::{PlayerSettlementRow, ReplayDataset};
-use crate::replay::combat::{classify_hp_state, ArenaPeriod};
-use crate::replay::model::{EntityRecord, ReplayModel};
+use crate::models::replay_dataset::{settlement_players_from_summary, PlayerSettlementRow};
+use crate::replay::combat::{classify_hp_state, hp_terminal_normalized, ArenaPeriod};
+use crate::replay::model::ReplayModel;
 
 /// 血量编码分类（定义与规则在 `replay::combat::events`，数据面单一定义源）；此处 re-export
 /// 维持切面消费方的既有导入路径（同 `RawArmorStateTrack` 先例）。
@@ -162,7 +162,7 @@ pub enum AiEvent {
         target_eid: Option<u32>,
         hit: bool,
         ricochet: bool,
-        /// 游戏命中结果枚举（0=无 1=未击穿 2=间隙止 3=有伤害 4=履带/模块 255=未获取）
+        /// 游戏命中结果枚举（0=跳弹 1/2=未击穿 3=有伤害 4=模块损伤/瘫痪 moduleDamageHit 255=未获取）
         game_hit_result: u8,
         damage: u32,
         is_kill: bool,
@@ -280,12 +280,13 @@ impl AiReviewFacet {
         // 未证明实体类型的 EID（投影物/特效物化等），不得作为裸 EID 泄漏进评审切面
         //（playback 切面保留完整 AoI 粒度，不受此约束）。
         // 花名册只收有身份的实体（昵称/结算联表命中）。
-        let tank_name_of = |e: &EntityRecord| -> String {
-            e.account_id
-                .and_then(|aid| summary.players.iter().find(|p| p.account_id == aid))
-                .map(|p| p.tank_name.clone())
-                .unwrap_or_default()
-        };
+        let mut tank_name_by_account: std::collections::HashMap<u32, &str> =
+            std::collections::HashMap::with_capacity(summary.players.len());
+        for p in &summary.players {
+            tank_name_by_account
+                .entry(p.account_id)
+                .or_insert(p.tank_name.as_str());
+        }
         let rosters: Vec<AiRosterEntry> = model
             .entities
             .iter()
@@ -296,7 +297,11 @@ impl AiReviewFacet {
                 nickname: e.nickname.clone(),
                 team: e.team,
                 tank_id: e.tank_id,
-                tank_name: tank_name_of(e),
+                tank_name: e
+                    .account_id
+                    .and_then(|aid| tank_name_by_account.get(&aid))
+                    .map(|&s| s.to_string())
+                    .unwrap_or_default(),
                 is_author: e.is_author,
             })
             .collect();
@@ -311,7 +316,7 @@ impl AiReviewFacet {
         }
         for e in &model.timeline.hp_events {
             // overkill 负值钳 0（与回放切面同式）
-            let hp_v = if e.hp > 32767 { 0 } else { e.hp };
+            let hp_v = hp_terminal_normalized(e.hp);
             events.push(AiEvent::Damage {
                 t: e.clock,
                 victim_eid: e.victim,
@@ -395,9 +400,9 @@ impl AiReviewFacet {
                 shell_kind: s.shell_kind.clone(),
             });
         }
-        events.sort_by(|a, b| a.t().partial_cmp(&b.t()).unwrap());
+        events.sort_by(|a, b| a.t().total_cmp(&b.t()));
 
-        let settlements = ReplayDataset::from_summary(summary).settlement.players;
+        let settlements = settlement_players_from_summary(summary);
 
         Self {
             version: 1,
@@ -421,9 +426,6 @@ impl AiReviewFacet {
         }
     }
 }
-
-/// 评审切面用的语义标签再导出（编排层映射 code → 中文标签时用，避免魔法数字散落）
-pub use crate::replay::combat::feedback_code as counter_codes;
 
 #[cfg(test)]
 mod tests {
@@ -496,7 +498,7 @@ mod tests {
 
         let ts: Vec<f32> = facet2.events.iter().map(|e| e.t()).collect();
         let mut sorted = ts.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sorted.sort_by(f32::total_cmp);
         assert_eq!(ts, sorted, "事件必须按 t 升序");
 
         assert!(facet2.events.iter().any(|e| matches!(e,

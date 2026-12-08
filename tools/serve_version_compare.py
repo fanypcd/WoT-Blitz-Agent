@@ -7,6 +7,7 @@ import json
 import logging
 import pathlib
 import re
+import sys
 import threading
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -14,8 +15,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from urllib.parse import urlsplit
 
-from asset_release import DATASET_ID_RE, ReleaseError, content_digest, load_manifest, load_version, manifest_sha256
-from version_diff import DiffError, MapNotInPair, compare_pair, load_json, map_detail
+_TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from asset_release import DATASET_ID_RE, ReleaseError, content_digest, load_manifest, load_version, manifest_sha256  # noqa: E402
+from version_diff import DiffError, MapNotInPair, compare_pair, load_json, map_detail  # noqa: E402
 
 RELEASE = r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"
 RESOURCE = r"(?:summary|items|meta)\.json|(?:tanks|maps)/[0-9]+\.json"
@@ -98,6 +103,17 @@ class Comparisons:
             self._warm_reverse(snapshots)
         return result
 
+    @staticmethod
+    def _verify_manifests(snapshots: list) -> list[dict]:
+        manifests = []
+        for pack, version in snapshots:
+            manifest = load_manifest(pack)
+            if (manifest_sha256(pack) != version["manifest_sha256"]
+                    or content_digest(pack, manifest) != version["content_digest"]):
+                raise RequestError(409, "Dataset manifest does not match the catalog")
+            manifests.append(manifest)
+        return manifests
+
     def map_resource(self, source: str, source_release: str,
                      target: str, target_release: str, map_id: int) -> dict:
         key, snapshots = self._resolve_snapshots(source, source_release, target, target_release)
@@ -109,7 +125,7 @@ class Comparisons:
                 return cached
             pair = self.results.get(key)
             if pair is not None:
-                detail = pair.get("_details", {}).get(map_id)
+                detail = pair.get(f"maps/{map_id}.json")
                 if detail is not None:
                     self.map_results[detail_key] = detail
                     return detail
@@ -123,13 +139,8 @@ class Comparisons:
         if existing is not None:
             return existing.result()
         try:
-            for pack, version in snapshots:
-                manifest = load_manifest(pack)
-                if (manifest_sha256(pack) != version["manifest_sha256"]
-                        or content_digest(pack, manifest) != version["content_digest"]):
-                    raise RequestError(409, "Dataset manifest does not match the catalog")
-            detail = map_detail(snapshots[0][0], snapshots[1][0],
-                                load_manifest(snapshots[0][0]), load_manifest(snapshots[1][0]), map_id)
+            manifests = self._verify_manifests(snapshots)
+            detail = map_detail(snapshots[0][0], snapshots[1][0], manifests[0], manifests[1], map_id)
             with self.lock:
                 self.map_results[detail_key] = detail
                 if len(self.map_results) > self.max_results:
@@ -148,11 +159,7 @@ class Comparisons:
 
     def _run_compute(self, key: tuple, snapshots: list, pending: Future) -> dict:
         try:
-            for pack, version in snapshots:
-                manifest = load_manifest(pack)
-                if (manifest_sha256(pack) != version["manifest_sha256"]
-                        or content_digest(pack, manifest) != version["content_digest"]):
-                    raise RequestError(409, "Dataset manifest does not match the catalog")
+            self._verify_manifests(snapshots)
             _, resources = compare_pair(snapshots[0][0], snapshots[1][0], lazy_maps=self.lazy_maps)
             with self.lock:
                 self.results[key] = resources

@@ -183,18 +183,18 @@ european=129`。
 - `tanks.pb` field31 与 `tank_data.configs[].weight` 都等于 `hull.weight`
   （`tools/extract_vehicles.py` L625；`tools/emit_vehicle_pb.py` field31）——这是
   **编码层事实**，因此同一辆车的所有配置数值相同。它**不能**证明游戏内战斗重量恒定。
-- **客户端/BlitzKit 口径**（对照实现，`packages/website/src/core/blitzkit/tankCharacteristics.ts`
-  L341-342）：
+- **客户端权威整车重量口径（2026-10-27 实证定案，见 §9.2）**：
 
-  ```ts
-  const weightKg =
-    tank.weight + engine.weight + track.weight + turret.weight + gun.weight;
+  ```text
+  weightKg = hull.weight + engine.weight + chassis.weight + turret.weight + gun.weight
+           + radio.weight + fuelTank.weight
   ```
 
-  其中 `tank.weight` = 车体重量（= pb field31 / XML `hull.weight`），`track` = 底盘。
-  **不含电台/油箱**（两者的 `weight` 在客户端数据里存在，但 BlitzKit 的整车求和不用）。
-  因此重量**随炮塔/炮/底盘/发动机变化**，并用于
-  `powerToWeightRatio = enginePower / weightTons`（L480-486）。
+  其中 `hull.weight` 即 pb field31；738 辆的电台与油箱各 1 件不可换装。
+  该式与 BlitzInfo 11.21 `wt` 逐辆对拍：**732 辆中 725 辆 ≤ 0.02 t**（余 7 辆为 BI 默认顶配
+  选炮不同，非公式差）。注：第三方对照 BlitzKit `tankCharacteristics.ts`（L341-342）漏算电台/油箱，
+  **本仓不采用 BK 缺项口径**。重量随炮塔/炮/底盘/发动机变化，并用于 `powerToWeightRatio = enginePower / weightTons`
+  及车体转向重量比（§9.2）。
 - **`maxLoad` 是什么**：`chassis.maxLoad` 是底盘的**载重上限**（kg）。但它在 11.21 里
   只是一个数据字段：BlitzKit 的 tank proto **没有 maxLoad**、`tankCharacteristics` 也
   不用它；11.21 的全部 UI YAML/文案**零引用**（只有 `hangarParamsConfig` 里有一条
@@ -202,21 +202,18 @@ european=129`。
   模块安装的锁定原因枚举 `eModulesActionLockReason` 也没有“超重”项。**因此没有证据表明
   Blitz 11.21 用 maxLoad 做装配校验或超重惩罚**——它更像遗留字段，只能做一致性旁证。
   这一条的最终裁决仍需客户端代码。
-- 旁证（按上面的 BK 公式、各模块取文档序末位 = 研发序顶级）：`747/758 ≤ maxLoad`，
-  `total/maxLoad` 中位数 **0.908**（p25 0.853 / p75 0.940）；只算 hull 时中位数
-  **0.458**。典型车：T-34 29.6/31.3 t（0.946）、T-95 87.4/91.9 t（0.951）、
-  Maus 188.5/192.9 t（0.977）。
-- **11 辆超限（BK 公式；必须逐条处理，禁止用比例修正）**：其中 3 辆
+- 旁证（按不计电台/油箱时各模块取末位）：`747/758 ≤ maxLoad`，`total/maxLoad` 中位数 **0.908**
+  （p25 0.853 / p75 0.940；计入电台/油箱后另多 `GB21_A27BP` 略超 1.0，共 12 辆）；只算 hull 时
+  中位数 **0.458**。典型车：T-34 29.942 t（含电台/油箱）、T-95 87.4/91.9 t、Maus 188.5/192.9 t。
+- **11 辆超限（BK 5 项公式，含电台/油箱时另加 `GB21_A27BP`；禁止用比例修正）**：其中 3 辆
   `maxLoad=25157` 疑似占位值（`Ch47_BZ_176`、`It21_Lion`、`Ch60_Type59_spc`）；
   `Ch45_WZ_114` 的 `maxLoad=12000` 甚至小于车体 20820；其余多为 1.0–1.3×，很可能是
-  “末位炮塔 × 末位炮”并非可同时装配的组合。复刻时对这类车 fail-closed（不显示总重/
-  载重比）或按实际配置求值，不做统计修正。
-  清单（`total/maxLoad`）：`Ch45_WZ_114` 3.64、`Ch47_BZ_176` 2.77、`It21_Lion` 1.73、
+  “末位炮塔 × 末位炮”并非可同时装配的组合。复刻时对这类车 fail-closed（不显示载重比）
+  或按实际配置求值，不做统计修正。
+  清单（5 项 `total/maxLoad`）：`Ch45_WZ_114` 3.64、`Ch47_BZ_176` 2.77、`It21_Lion` 1.73、
   `Ch60_Type59_spc` 1.51、`F116_Bat_Chat_Bourrasque` 1.31、`A146_TL_7_120` 1.26、
   `Ch44_114_SP2` 1.19、`R119_Object_777` 1.19、`Ch22_113` 1.06、
-  `JagdPzIV_AusfBP` 1.02、`IS-7` 1.01。
-- 客户端是否把电台/油箱计入总重：**未直接验证**；BlitzKit 的实现是**不计**。
-  若加上两者（几百 kg），`GB21_A27BP` 会从 1.00 变成略超 1.0，超限清单变 12 辆。
+  `JagdPzIV_AusfBP` 1.02、`IS-7` 1.01（含电台/油箱另计 `GB21_A27BP`）。
 
 装甲：pb `armor.hull.front/sides/rear` = `hull.primaryArmor` 指向的 `armor_N` 板值
 （`primaryArmor = front sides rear` 顺序）；炮塔同理。✅（仓库提取链已实现）
@@ -872,8 +869,8 @@ Type5 物化尾部 `0B <n>` + nB（n=1..=9，空槽省略）就是本场装备 i
 | `thrustToWeightRatio` | `enginePower / weight`（派生） |
 | `hasTurret` | 是否有炮塔：车辆 XML `<hull><fakeTurrets>` 元素**存在** ⇔ `false`（738/738 与 BI 11.21 一致；114 辆 false，含 Jagdtiger/SU-100/T95/M3 Grant/Mark I Male） |
 | `gunClip*` / `gunBurst*` / `reloadingShellTime*` | 火炮 `<clip>` / `<burst>` / `<pumpGunMode>`（**只认车辆内联**，共享定义里的 clip 不算） |
-| `chassisRepairTime` | `hysteresisHealth / healthRegenPerSec`（客户端 hangarParams 同源；再乘工具箱/防护套件/Repair 技能加速，见上游计划 §5.2） |
-| `still/moving/shotInvisibility` | 车辆 `<invisibility>`（`still/moving/firePenalty`）× 迷彩——**合成规则**⛔ |
+| `chassisRepairTime` | `hysteresisHealth / healthRegenPerSec`（客户端 hangarParams 同源；再除工具箱/防护套件/Repair 技能加速，见 §9.2） |
+| `still/moving/shotInvisibility` | 车辆 `<invisibility>`（`still/moving/firePenalty`）× 技能 + 涂装 + 迷彩网（百分点绝对值相加，定案见 §9.2） |
 
 ### 8.3 修正量来源（装备/消耗品/补给）✅
 
@@ -932,11 +929,11 @@ Type5 物化尾部 `0B <n>` + nB（n=1..=9，空槽省略）就是本场装备 i
    **加法**（5%+6%=11%、6%+3%=9%，见上文）；其余属性没有等价的多源回放样本，但
    BlitzKit 的 `coefficient()` 给出了显式对照：**同一调用内加法、不同来源之间相乘**
    （§8.5）。客户端是否完全一致仍需抽验，但不再是“完全未知”。
-2. **乘员等级 → 参数的传播曲线**：`crewLevelIncrease` 只给百分点；BlitzKit 的显式
-   公式是 `degressiveStat(crew) = 0.875 / (0.00375 × 100 × crew + 0.5) − 1`
-   （100% 乘员 → 0；+8% → ≈ −3.3%），并叠加乘员位置系数（有该乘员 ×1.1，否则 ×1.05）
-   与通风 +0.08。**不要用 WoT PC 的 `0.57 + 0.43 × crew/100`**——那不是 BlitzKit 的
-   对照公式，也没有在 Blitz 数据中确认。
+2. **乘员等级 → 参数的传播曲线**：`crewLevelIncrease` 只给百分点；显式公式为
+   `degressiveStat(crew) = 0.875 / (0.00375 × 100 × crew + 0.5) − 1`
+   （100% 乘员 → 0；+8% → ≈ −3.3%），叠加乘员位置系数（**有该乘员角色 ×1.1，无该角色 ×1.0**——
+   BlitzKit 旧口径 ×1.05 已被 BlitzInfo 11.21 实测证伪，见 §9.2）与通风 +0.08。
+   **不要用 WoT PC 的 `0.57 + 0.43 × crew/100`**——那不是 Blitz 对照公式，也没有在 Blitz 数据中确认。
 3. **取整与显示**：每个参数的 `digits` 是显示位数，不是计算精度；1 位/2 位小数的
    取整方向（四舍五入/截断）未在数据中声明。
 4. **模块树/科技树的布局算法**：`nodeModel.x/y`、`modulesModel.horizontalSize/
@@ -965,14 +962,14 @@ Type5 物化尾部 `0B <n>` + nB（n=1..=9，空槽省略）就是本场装备 i
 
 | 项 | BlitzKit 实现 | 与本文/回放对照 |
 |---|---|---|
-| 整车重量 | `tank + engine + track + turret + gun`（L341-342）；`weightTons = kg/1000`，用于 `powerToWeightRatio`（L480-486） | 修正本文初版；pb field31 只是 `tank.weight`；BK 不含电台/油箱 |
+| 整车重量 | BK 写 `tank + engine + track + turret + gun`（L341-342） | **已修正（§9.2）**：实证含电台/油箱（7 项全加，与 BI 11.21 `wt` 725/732 一致）；pb field31 只是 `hull.weight` |
 | 装备槽 | `preset.slots` 9 槽；`equipmentMatrix[Math.floor(i/3)][i%3]`，choice `0`=空 / `-1`=left / `1`=right（L87-101） | 与客户端 3 组 × 3 级 × 2 候选骨架一致 |
 | 系数合成 | `coefficient(...)` = `1 + Σ(enabled ? value : 0)`（`coefficient.ts`） | **同一调用内加法**；不同调用之间相乘 |
 | HP | `coefficient([sandbag .03],[enhanced sandbag .06],[assembly .05])`（L197-202） | 与回放 5%+6%=11%、6%+3%=9% 一致 |
-| 乘员 | `provisionCrewBonus = Σ provision.crew/100 + ventilation .08`；`commander = 1+bonus`；loader/gunner/driver ×1.1（有该乘员）或 ×1.05；`degressiveStat = 0.875/(0.00375*100*crew+0.5)-1`（L142-160 + `degressiveStat.ts`） | 本文 OPEN 项的显式对照；100% 乘员 → 0，+8% → ≈ -3.3% |
+| 乘员 | BK 写 loader/gunner/driver ×1.1（有角色）或 ×1.05（无角色）；`degressiveStat = 0.875/(0.00375*100*crew+0.5)-1` | **已修正（§9.2）**：无角色兜底改为 **×1.0**（BI 11.21 T-34 无炮手实测验证）；`degressiveStat`/`progressiveStat` 曲线采纳 |
 | 装填 | `0.95(rammer) × (1+degressive(loader)) / 1.17(adrenaline)`（L187-190） | 不同来源相乘；+17% **速度** = 时间 /1.17，不是 ×0.83 |
 | 穿深 | calibrated：AP/APCR ×1.06，HEAT/HE ×1.07（`resolvePenetrationCoefficient.ts`） | 与 `calibratedShells` 脚本一致 |
-| 炮速 | `1 + 0.35(supercharger) + 0.30(gunpowder)`（L203-206） | 同调用加法 |
+| 炮速 | BK 写 `1 + 0.35(supercharger) + 0.30(gunpowder)`（L203-206） | **已修正（§9.2）**：客户端火药 `projectileSpeedFactor = 35`，应为 **`1 + 0.35 + 0.35`**（同调用加法，BI 60TP 780→1053） |
 | maxLoad | proto 无字段、stats 不用 | 只能作数据旁证，不是已确认机制 |
 | 隐藏效果 | `moduleDamageCoefficient` 只含 tungsten（L186）；`berserk` 的 +10% 模块伤害未建模 | 与本文“描述里有 script 外效果”的判断一致 |
 
@@ -982,124 +979,87 @@ Type5 物化尾部 `0B <n>` + nB（n=1..=9，空槽省略）就是本场装备 i
 
 ---
 
-## 9. WotbTools 复刻设计
+## 9. 现役导出契约与权威计算口径定案
 
-> **完整实施方案见 [wotbtools-research-loadout-plan.md](wotbtools-research-loadout-plan.md)**
-> （2026-10-27 裁定范围：单一整合配置界面，不做研发/科技树/分入口；数据源铁律：
-> 客户端解析权威、BlitzKit 备用+公式参照；导出契约、计算层规格、联动契约、分期与
-> 门禁）。本节保留数据侧的管线与门禁要点；§9.3/§9.5 中研发/科技树相关分期已从
-> 实施范围移除，数据仍由导出器可选保留。
+> **数据源铁律（2026-10-27 用户裁定）**：一切静态数据以**本机客户端解析**（本仓 `tools/export_research_loadout.py`）
+> 为唯一权威；BlitzKit 仅作两个角色：①客户端提取不可用时的**备用数据源**（须过白名单差异校验）；
+> ②**计算公式的参照实现**（客户端公式编译在可执行文件内）。冲突时一律以客户端数据为准，**隐蔽加成按客户端数据**。
+> 原计划稿 `wotbtools-research-loadout-plan.md` 已于收敛后归档删除，其经实证的导出契约与权威计算口径定案收编于本节。
 
-### 9.1 建议的数据管线（本仓出数据，WotbTools 出 UI）
+### 9.1 现役 `data/research/` 导出契约（`tools/export_research_loadout.py`）
 
-> 历史建议稿：实际落盘布局以 §12.1 与 [data-inventory.md](data-inventory.md) §6.1 为准
-> （`modules/{nation}.json`、`tech_tree/{nation}.json`、顶层 `devices.json`/`skills.json`
-> 等），与本节早期草图的文件名有出入。
-
-新增一个只读导出器（建议 `tools/export_research_loadout.py`，与
-`tools/extract_vehicles.py` 同风格：读磁盘、fail-closed、确定性输出）：
+只读客户端磁盘文件（XML last-wins、`prx_*` 原样保留、fail-closed 确定性输出），现役落盘布局（具体文件数与字节数见 [data-inventory.md](data-inventory.md) §6.1）：
 
 ```text
 data/research/
-  index.json                 # 版本、国家、计数、生成时间
-  tech_tree.json             # 9 国：nodes[{key,list_id,tank_id,tier,x,y,price,priceRaw}]
-                             #        edges[{from,to,cost,costRaw,sourceModule}]
-                             #        premium_rows
-  modules/<tank_id>.json     # 该车模块 DAG + 每模块字段 + 装备槽/消耗品槽
-  loadout/devices.json       # 24 件 + 9 预设 + 槽位骨架
-  loadout/consumables.json   # 64 条（含 file/mode 标记）
-  loadout/provisions.json    # 85 条
-  params/structure.json      # 参数分组/单位/位数/biggerIsBetter
+  meta.json                       # {gameVersion, generatedAt, langs, counts, files:{path:{sha256,bytes}}}
+                                  # 增量合并预览车后另含 preview[] 与 previewGeneratedAt
+  modules/{nation}.json           # 顶层 {meta, tanks}，按 stem 索引（非 tankId）
+                                  # 每车含 tankId, name, tier, tags, consumableSlots, provisionSlots,
+                                  # optDevicePreset, speedLimits, invisibility, hull, hasTurret,
+                                  # crewRoles, chassis[], turrets[](含 primaryArmor/stats.bbox/guns[]),
+                                  # engines[], radios[], fuelTanks[], turretOrigin, initialTurretRotation,
+                                  # bbox{hull, chassis}（预览车另含 gameVersion；XI 另含 vehicleAbilities/upgradeProgression）
+  tech_tree/{nation}.json         # --with-research-graph 生成；顶层 {meta, nodes, pending, edges}
+                                  # node: {stem,tankId,listId,tier,price,priceRaw,tags,x,y}
+                                  # edge: {from,to,cost,costRaw,sourceModule,sourceKind}
+  devices.json                    # {meta, devices[24], presets{9}}；每件含 name_en/description_en/name_zh-Hans/description_zh-Hans
+                                  # （无 unused 字段；stereoscope 仅在预设中无引用且登记于 icons/manifest.json.missing）
+  consumables.json                # {meta, items[64]}；每条含 id/stem/mode/icon/category/tags/extraEffectDuration/
+                                  # script/displayParams/filter/isAbility 及多语言展开 name_*/description_*
+  provisions.json                 # {meta, items[85]}（与 consumables.json 同构；tier 上限支持 XI=11）
+  consumables_default.json        # {meta, byTier, overrides}（按 tier 1..10 默认表 + 单车覆盖）
+  camouflage.json                 # {meta, defaultCategory:"free", categories{7}}
+  skills.json                     # {meta, classes{4}, items{20}}（客户端 XML/item_defs/tankmen/avatar.xml）
+  params/{structure,format}.json  # hangarParamsStructureConfig 与 hangarParamsConfig
+  strings/{en,zh-Hans}/research.json # 参数/分组本地化表
+  icons/
+    manifest.json                 # {meta, modules, items{devices,consumables,provisions}, missing, skills, shells}
+    modules/{chassis,engine,gun,hull,turret}.webp
+    items/{devices,consumables,provisions}/<icon>.webp
+    skills/<id>.webp              # 20 项技能图
+    shells/<type>.webp            # 9 类弹种图（AmmoSlot.yaml）
 ```
 
-**导出规则（必须写进实现）**：
+- **命令行模式**：
+  - 全量：`python tools/export_research_loadout.py --out data/research --langs en,zh-Hans [--with-research-graph] [--tech-tree-extra <json>]`；
+  - 预览车增量合并：`--game-data <预览 Data 根> --bridge data/preview_tank_id_bridge.json --modules-only --merge`（仅覆盖/新增 bridge 中车辆，保留其余既有车辆，写入每车 `gameVersion` 与 `meta.preview`）；
+  - 仅物品/目录刷新：`--items-only`（只重写 `devices/consumables/provisions/consumables_default/camouflage/skills/params/strings` 与图标，不动 `modules/`）。
+- **分发边界**：全部**非图标数据**由 `scripts/export_asset_pack.py` 写入资产包 `research/**` 随 Alibaba asset origin 发布，WotbTools 经 assetProvider 读取（新增坦克/物品无需 WotbTools 发版）；**全局图标集**留在 WotbTools `common/research/icons/`。
+- **图标切图与 96×96 光学居中规则**：映射权威为客户端 UI 样式表 `bg-sprite`（装备读 `OptionalDevicesItemImage.style.yaml`，消耗品/补给读 `InventoryBigStyles.yaml` + `InventoryNormalStyles.yaml`，不按 `<icon>` 文件名猜）。裁切后取 alpha 内容框（技能图标取 `alpha>10` 可见内容框）等比缩放居中置入 **96×96 透明画布（内容区 84×84）**，必须用 `alpha_composite` 合成（禁用 `paste(img, pos, img)` 导致边缘 alpha² 裁偏），几何由 `tools/test_research_icons.py` 门禁锁定。缺图仅 `stereoscope`（登记于 `icons/manifest.json.missing`）。
+- **BlitzKit 备用源白名单（降级契约）**：仅本机客户端提取不可用时允许用 BlitzKit definitions 替代生成，且必须：① `meta.json` 写明 `source: "blitzkit-api"` + 拉取日期（禁伪装客户端源）；② 差异校验只允许 3 项白名单——过滤器仅支持 `tiers/ids/nations/CLIP`（无 `extendedTags` 全语义）、无科技树坐标、i18n 文案差异；白名单外差异 fail-closed 拒绝发布。
 
-1. `cost`/`price` 保留原始字符串；数字才转 int，`prx_*` 原样保留（不得当 0）；
-2. `<unlocks>` 目标按 `nation:` 命名空间化；跨国籍目标保留全名；
-3. 共享组件按 `{nation}/components/*.xml` 的 `<shared>` 解析，`<ids>` 只用于 id；
-4. 模块价格 0 与「未声明」区分（0 是有效值：免费）；
-5. `emptyPreset` / `stereoscope` 这类未引用项单独标 `unused`，不静默丢；
-6. 事件模式物品带 `mode` 字段（`common`/`madgames`/…），默认 UI 只取 `common`；
-7. 任何缺失/解析失败 → 该条目输出 `null` + `error`，不猜默认值。
+### 9.2 经实证修正后的 9 条权威计算口径定案
 
-### 9.2 UI 映射（WotbTools）
+以下 9 条口径经客户端文件 + BlitzInfo 11.21 逐辆对拍 + 回放数据实证定案（修正 §2.5 / §8.5 中 BlitzKit 旧口径偏差；其余公式以 BlitzKit `tankCharacteristics.ts` 为对照，同调用内加法、跨来源相乘）：
 
-| 客户端 | WotbTools 建议 | 关键契约 |
-|---|---|---|
-| 科技树 | 国家页签 + 横向 tier 列 + 分支行 | `nodes.x/y`、`edges`、`premium_rows`、状态机 |
-| 单车研发页 | 左「上一辆/当前车」+ 右模块网格 | 64×64 节点、104×97 pitch、`module.status`、箭头 |
-| 研发确认 | 弹窗 | §5.4 的 XP/自由经验/金币算法 |
-| 装备页 | 3 组 × 3 级 × 2 候选 | §6.1 骨架 + `unlockStatus`（价格服务端，缺失则只读） |
-| 消耗品/补给 | 槽位网格 + 过滤器 | `consumableSlots`/`provisionSlots` + `vehicleFilter` |
-| 参数面板 | 分组表格 + `changed` 差分 | §8.1 参数键/单位/`biggerIsBetter` |
-| 回放装配 | 战斗详情/射击复现里显示本场装备 | `equipment: [u8;9]`（集合，不含槽位） |
+1. **整车重量含电台与油箱**：`weightKg = hull + engine + chassis + turret + gun + radio + fuelTank`（738 辆电台/油箱各 1 件不可换装；与 BI 11.21 `wt` 对拍 725/732 辆 ≤0.02 t，余 7 辆为默认选炮不同）。
+2. **无乘员角色兜底 `1.0`**：`commander = 1 + Σ(provision.crew/100) + (ventilation ? 0.08 : 0)`；loader/gunner/driver = `commander × 1.1`（有该角色）或 `× 1.0`（无该角色，**禁用 BK 旧 1.05 兜底**；BI 11.21 T-34 无炮手实测瞄准 2.125 / 散布 0.4 / 炮塔 49 为基线）。`degressiveStat(c) = 0.875/(0.375c+0.5)−1`、`progressiveStat(c) = (0.375c+0.5)/0.875−1`。
+3. **火药补给弹速 `+35%`**：按客户端 `GunPowder{projectileSpeedFactor:35}`（**禁用 BK 旧 +30%**；与超负荷 +35% 同调用加法：`base × (1 + 0.35 + 0.35)`；BI 60TP 780→1053）。
+4. **隐蔽百分点绝对值相加**：`base × (1 + camouflage 技能 perLevel × 等级) + 涂装 + 迷彩网`（**禁用 BK 相对乘算**；迷彩网取客户端 `CamouflageNet` script 移动/静止 ×2，涂装取 `camouflages.xml` 默认 `free` 类，技能只放大裸隐蔽；含静止/移动/静止开火/移动开火/起火五态，开火乘 `invisibilityFactorAtShot`，起火乘 `firePenalty`）。
+5. **履带维修时间**：基准 = 客户端 `hysteresisHealth / healthRegenPerSec`（BI 11.21 T-34 24/3.5 与 116-F3 66/9.625 均 6.86 s），再除 `((toolbox ? 1.2 : 1) × (1 + repairSkill×0.04) × (protective ? 1.1 : 1))`。
+6. **车体转向（功率比 × 重量比）**：`track.traverse × hullCoeff × (当前发动机功率 / 初始发动机功率) × (初始整车重量 / 当前整车重量)`，其中 `hullCoeff = (1 + 0.12 control + 0.05 improvedAfterburning + level×virtuoso) × (1 + progressive(driver))`（BI 11.21 `rot` 725/732 ≤0.06）。
+7. **PomPom 连发组与自动装填有效 DPM**：
+   - 连发组（pb gun field 20 `burst_group_count` / `burst_group_interval`）整匣循环 = `reload + (n/每组−1)×intraClip + (n/每组)×(每组−1)×组内间隔`（AC Atlas V2 实证修复）；
+   - 自动装填炮（`autoreloader` 且逐发装填 ≥2）60s 窗口有效 DPM = `damage / (首发或末发×reloadCoeff + intraClip) × (60 − (n−2)×intraClip) + damage×(n−1)`（`reloads[0] > reloads[1] + intraClip` 取末发，否则取首发；少于 2 发 fail-closed 返回 `null`）。
+8. **`hasTurret` 与无炮塔转向**：车辆 XML `<hull><fakeTurrets>` 存在 ⇔ `hasTurret=false`（738/738 与 BI 11.21 一致，114 辆 false）；无炮塔车以 `gunTraverseSpeed = gun.rotationSpeed × (1 + fuel) × (1 + progressive(gunner))`（不含 `close_combat_master`）替代炮塔转速行，且不展示炮塔装甲列（`model_turret_count == 0`）。
+9. **`isAbility` 隔离与 `vehicleFilter` 单块 AND**：带 `<isAbility/>` 的物品（如 `desertPower`）是战斗内技能而非机库装配项，一律从装配池排除；`<vehicleFilter>` 内**单个 `<include>`/`<exclude>` 块内全部条件取 AND**（多块间 OR），不得拆散为单条件 OR（如 `ration` 须同时满足 tier 6–10 且 `ussr`）。
 
-**布局常量（可直接用）**：
-
-- 科技树 cell 216×96；等级列 1..10；premium 带高 `premium_rows × 96`。
-- 模块节点 64×64；列 pitch 104、行 pitch 97；网格列数/行数取模型值
-  （数据没有 → 复刻时用「列 = 依赖深度、行 = 模块族」的确定性布局，并在 UI 上标注
-  “布局为复刻推导”，不要声称与客户端逐像素一致）。
-
-### 9.3 交互状态机（建议）
-
-```text
-VehicleNode: LOCKED -> CAN_BE_RESEARCHED -> CAN_BE_PURCHASED -> OWNED
-                     \-> NOT_ENOUGH_MONEY (buy 失败态)
-             （金币/收藏车没有 RESEARCH 段：CAN_BE_PURCHASED -> OWNED）
-ModuleNode : LOCKED -> CAN_BE_RESEARCHED -> INSTALLED
-PageAction : NONE | RESEARCH | BUY | INSTALL | SELL | REPAIR | SHOW_TANK
-LockReason : INSTALLED | NO_MODULE | NEED_BUY_TANK | UNLOCK_BY_CLAN |
-             NO_CURRENT_TANK | NO_PREV_TANK
-DeviceSlot : LOCKED | FIRST_INSTALLED | SECOND_INSTALLED
-DeviceUnlockStatus: UNLOCKED | READY_TO_UNLOCK | REQUIRES_PREVIOUS_TIER
-```
-
-### 9.4 测试与门禁（建议）
-
-1. **拓扑不变量**：非根树节点至少一条入边；每条 `vehicle` 边的目标可解析为车辆；
-   多父节点集合与本文 §3.2 一致（16 辆）。
-2. **成本解析**：int 与 `prx_*` 混合不丢边；`cost=0` 保留。
-3. **预设覆盖**：758 辆的 `optDevicePreset` ∈ 9 预设；除 `emptyPreset` 外每预设
-   9 槽 × 2 候选；未引用装备（`stereoscope`）有标记。
-4. **槽位覆盖**：`consumableSlots` ∈ 1..3、`provisionSlots` ∈ 0..3；分布与 §7.1 一致。
-5. **公式 golden**：`hp = hull + max(turret)`（738）、`dpm = dmg*60/reload`（1308）。
-   **不要把 `weight = hull.weight` 当 golden**——它是 pb 编码事实，不是战斗重量。
-6. **重量结构校验**：按 BlitzKit 公式（`tank+engine+track+turret+gun`）求和，
-   747/758 落在 `maxLoad` 内；11 辆异常必须显式列入白名单/报告（清单见 §2.5），
-   测试不得用“全部通过”掩盖。**`maxLoad` 不是已确认机制**，只作旁证。
-7. **回放装配**：id ⊆ 100..123；`111` 出现时 HP 应按加法叠加（基础 ×(1+5%+其它 HP
-   加成)），并用整数 HP 校验取整。
-8. **过滤求值**：对每条物品的 include/exclude 用真实车辆集合求值，结果快照 golden。
-
-### 9.5 分期
-
-| 期 | 内容 | 依赖 |
-|---|---|---|
-| P0 | 科技树数据 + 车辆状态机 + 研发 XP 算法 | §3/§4/§5.4 |
-| P1 | 单车模块 DAG + 研发页布局 + 研发确认 | §2/§3/§5.2 |
-| P2 | 装备 9 槽 + 24 件 + 预设 + 效果清单 | §6 |
-| P3 | 消耗品/补给槽位 + 过滤器 + 默认配置 | §7 |
-| P4 | 参数面板 + 已证实的单修正；多项修正标“未验证” | §8 |
-| P5 | 回放装配叠加（equipment id 集合） | §6.4 |
+> 其余配套定案：HP 加成加法叠加（回放实证 5%+6%=11%、6%+3%=9%）；校准弹 AP/APCR ×1.06、HEAT/HE ×1.07（含远距穿深）；超负荷远距衰减量 ×0.4（`piercingPenaltyFactor500m=-60`）；强化装甲 110 装甲表 ×1.04；钨芯伤害/DPM/模块伤害 ×1.15（min/max 均值）；弹装加速弹间 ×0.7；101 高端消耗品持续 ×1.33 / 118 配送系统冷却 ÷1.17；乘员技能 0–7 级一律读客户端 `skills.json.effects` per-level（不用 BK 硬编码）；尺寸 = 底盘+车体+所选炮塔 `bbox` 并集不含炮管；有效俯仰计入 `initialTurretRotation` 与 122 稳定器（+4°仰/+3°俯）；`berserk` +10% 模块伤害等描述级效果只展示原文不复算；11.21 装备上限 123（不生成 BK 的 124 号装备）。
 
 ---
 
-## 10. 未决问题（必须在复刻前定口径）
+## 10. 未决问题
 
-| # | 问题 | 影响 | 建议 |
+| # | 问题 | 影响 | 建议 / 现状 |
 |---|---|---|---|
-| 1 | 模块树 `x/y` 与 `horizontalSize/verticalSize` 的布局算法 | 研发页节点位置/箭头 | 先用确定性分层布局，UI 标注“复刻布局”；需要逐像素一致再 RE |
-| 2 | 同类百分比修正的叠加次序（HP 已证加法；其余有 BlitzKit 对照） | 参数最终值 | HP 用加法；其余按 BlitzKit `coefficient()`（同调用加法、跨来源乘法）实现并标注“对照来源”，客户端 UI 抽验 |
-| 3 | 乘员等级 → 各参数的曲线（BlitzKit 已给显式公式） | 通风/食物/技能的影响 | 按 `degressiveStat(crew)=0.875/(0.375*crew+0.5)-1` 实现，标注“BlitzKit 对照”；仍建议抽验 1–2 辆车 |
-| 4 | `prem_tanks.yaml` 的客户端语义 | 金币车展示位置 | 不据此摆放；按 `list.xml` 独立分组 |
-| 5 | 装备槽解锁价格 | 装备页解锁按钮 | 服务端模型给；离线只读展示槽位/状态 |
-| 6 | 消耗品/补给 14B 描述符**内部字段**（计时器/动态状态） | 回放“本场带什么”的细节 | 物品身份已由 `wireCode` 闭合（3 消耗品 + 0..3 给养 + 模式能力；见 [回放与射击逆向总集](回放与射击逆向总集.md) §2.6）；内部 12B payload 仍保留 raw，不赋语义 |
-| 7 | `stereoscope`（119）为何无预设引用 | 装备全集/可获取性 | 标 `unused`；不硬塞进槽位 |
-| 8 | 战斗重量的求和成员（客户端是否含电台/油箱）与 11 辆超限异常 | 机动/推重比/载重 | ~~按 BlitzKit 公式 `tank+engine+track+turret+gun`（不含电台/油箱）~~ **已解决（2026-10-27，见 wotbtools-research-loadout-plan §10 #1）：按整车计（hull+engine+track+turret+gun+radio+fuel），与 BlitzInfo 11.21 `wt` 逐辆一致**；`maxLoad` 只作旁证 |
-| 9 | 科技树 `position` 的 0/1 基与 `columnsCount` 定义 | 像素对齐 | 复刻用自己的 0 基网格，保持相对拓扑 |
-| 10 | 模块 `price` 非零的 9 辆车是否走特殊购买流程 | 研发/购买按钮 | 保留 `price` 字段，UI 区分 XP/credits |
-| 11 | `tanks.pb` field10 = 车体 HP，而 `tank_cache`/`tank_data` 的总 HP = 车体+顶炮塔 | 直接读 pb 的消费方会少算炮塔血量 | 统一用 `tank_cache`/`tank_data` 的 `hp`；不要直接用 pb field10 当总血量 |
+| 1 | 模块树 `x/y` 与 `horizontalSize/verticalSize` 的客户端布局算法 | 研发页逐像素还原 | 客户端由 `TankModulesTreeModel` 运行时计算（§4.4）；现用确定性分层布局（列=最长入边深度、行=模块族）并标注“布局为复刻推导” |
+| 2 | `prem_tanks.yaml` 的客户端语义 | 金币车展示关联 | 不据此摆放；按 `list.xml` 独立分组 |
+| 3 | 装备槽解锁价格与账号经济 | 装备页解锁按钮 | 服务端模型下发，客户端静默数据无此字段；离线配置器采用全部可用语义 |
+| 4 | 回放消耗品/补给 14B 描述符**内部 12B payload**（计时器/动态状态） | 回放加载瞬态细节 | 物品身份已由 `wireCode` 全闭合（见 [回放与射击逆向总集](回放与射击逆向总集.md) §2.6）；内部 12B 仍保留 raw |
+| 5 | `stereoscope`（119）为何无预设引用 | 装备全集/图标缺口 | 客户端亦无装备图标，登记于 `icons/manifest.json.missing`，不硬塞进槽位 |
+| 6 | 科技树 `position` 的客户端 `columnsCount` 与 `linesMask` 位语义 | 像素级复刻 | 科技树已按原始 `x/y` + 拓扑等价路由渲染（§5.3）；28 个 `linesMask` 编号位表未反解 |
+| 7 | 模块 `price` 非零的 9 辆车是否走特殊购买流程 | 研发/购买交互 | 数据已保留 `price` 与 `cost` 区分 credits/XP；如需账号态再验证 |
 
 ---
 

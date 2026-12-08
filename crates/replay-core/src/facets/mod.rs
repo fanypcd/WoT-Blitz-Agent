@@ -18,7 +18,6 @@
 
 pub mod ai_review;
 
-pub use crate::replay::playback::PlaybackData as PlaybackFacet;
 pub use ai_review::AiReviewFacet;
 
 use std::collections::HashMap;

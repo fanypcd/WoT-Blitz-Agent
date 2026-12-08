@@ -28,7 +28,6 @@ pub struct DetachedTurretRecord {
 /// Single-pass scan result: detached-turret records plus the authoritative entity classes.
 pub(crate) struct DetachedTurretScanOutput {
     pub records: Vec<DetachedTurretRecord>,
-    pub detached_eids: HashSet<u32>,
     /// Type5 class=2 (combat vehicle) eids. Class conflicts are excluded (fail-closed).
     pub vehicle_eids: HashSet<u32>,
 }
@@ -37,7 +36,6 @@ pub(crate) struct DetachedTurretScanOutput {
 #[derive(Default)]
 pub(crate) struct DetachedTurretScan {
     classes: HashMap<u32, u16>,
-    detached_eids: HashSet<u32>,
     conflicts: HashSet<u32>,
     pending: HashSet<u32>,
     open: HashSet<u32>,
@@ -91,7 +89,6 @@ impl DetachedTurretScan {
                 if class != 8 {
                     return;
                 }
-                self.detached_eids.insert(eid);
                 let Some((owner, pose)) = materialization(clock, payload) else {
                     self.conflicts.insert(eid);
                     return;
@@ -158,7 +155,6 @@ impl DetachedTurretScan {
         }
         DetachedTurretScanOutput {
             records: self.records.into_values().collect(),
-            detached_eids: self.detached_eids,
             vehicle_eids,
         }
     }

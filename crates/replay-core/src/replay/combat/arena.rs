@@ -62,7 +62,7 @@ impl Serialize for ArenaUpdate {
         s.serialize_field("clock", &self.clock)?;
         s.serialize_field("subtype", &self.subtype)?;
         s.serialize_field("name", self.name)?;
-        let hex: String = self.payload.iter().map(|b| format!("{:02x}", b)).collect();
+        let hex = encode_hex(&self.payload);
         s.serialize_field("payload_hex", &hex)?;
         s.end()
     }
@@ -102,18 +102,14 @@ pub fn collect_arena_updates_filtered(
     keep_subtype: impl Fn(u32) -> bool,
 ) -> Vec<ArenaUpdate> {
     let mut out = Vec::new();
-    for (_t, clock, p) in packets {
-        if p.len() < 15 {
+    for (t, clock, p) in packets {
+        let Some((_eid, args)) = method_args(*t, p, ARENA_UPDATE_METHOD) else {
+            continue;
+        };
+        if args.len() < 2 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != ARENA_UPDATE_METHOD {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if 12 + alen > p.len() || alen < 2 {
-            continue;
-        }
-        let subtype = p[12] as u32;
+        let subtype = args[0] as u32;
         if !keep_subtype(subtype) {
             continue;
         }
@@ -121,7 +117,7 @@ pub fn collect_arena_updates_filtered(
             clock: *clock,
             subtype,
             name: arena_subtype_name(subtype),
-            payload: p[14..12 + alen].to_vec(),
+            payload: args[2..].to_vec(),
         });
     }
     out
@@ -253,7 +249,7 @@ pub fn collect_aoi_lifecycle(packets: &[(u32, f32, &[u8])]) -> Vec<AoiPresence> 
             pose,
         });
     }
-    out.sort_by(|a, b| a.eid.cmp(&b.eid).then(a.t_in.partial_cmp(&b.t_in).unwrap()));
+    out.sort_by(|a, b| a.eid.cmp(&b.eid).then_with(|| a.t_in.total_cmp(&b.t_in)));
     out
 }
 
@@ -347,6 +343,19 @@ pub fn collect_kill_feed(packets: &[(u32, f32, &[u8])]) -> Vec<KillFeedEvent> {
     kill_feed_from_updates(&collect_arena_updates_filtered(packets, |s| s == 6))
 }
 
+/// 遍历 protobuf 块内所有 wire=0 字段，返回 `(field_no, value)`；流不合法返回 None。
+fn varint_fields(block: &[u8]) -> Option<Vec<(u32, u64)>> {
+    let bf = proto_fields(block)?;
+    let mut out = Vec::with_capacity(bf.len());
+    for (n, w, vs, _vl) in bf {
+        if w == 0 {
+            let mut vo = vs;
+            out.push((n, pb_varint(block, &mut vo)?));
+        }
+    }
+    Some(out)
+}
+
 /// [`collect_kill_feed`] 的共享扫描形态：从已收集的 subtype=6 update 流解析
 /// （`ReplayModel::scan` 与 comps/periods 合用一次 arena pass 时复用）。
 pub fn kill_feed_from_updates(updates: &[ArenaUpdate]) -> Vec<KillFeedEvent> {
@@ -355,46 +364,46 @@ pub fn kill_feed_from_updates(updates: &[ArenaUpdate]) -> Vec<KillFeedEvent> {
         if u.subtype != 6 {
             continue;
         }
-        let bytes = &u.payload;
-        let Some(record) = find_field(bytes, 6) else {
+        let Some(record) = find_field(&u.payload, 6) else {
             continue;
         };
-        let mut o = 0usize;
+        let Some(fields) = varint_fields(record) else {
+            continue;
+        };
         let (mut victim, mut killer) = (0u32, 0u32);
         let (mut assister, mut reason) = (None, None);
         let mut ok = true;
-        while o < record.len() {
-            let Some(key) = pb_varint(record, &mut o) else {
-                ok = false;
-                break;
-            };
-            let (field, wt) = (key >> 3, key & 7);
-            if wt == 0 {
-                let Some(v) = pb_varint(record, &mut o) else {
-                    ok = false;
-                    break;
-                };
-                match field {
-                    1 => victim = v as u32,
-                    2 => killer = v as u32,
-                    3 => assister = Some(v as u32),
-                    4 => reason = Some(v as u32),
-                    _ => {}
-                }
-            } else {
-                let skip = match wt {
-                    2 => pb_varint(record, &mut o).map(|l| l as usize),
-                    1 => Some(8),
-                    5 => Some(4),
-                    _ => None,
-                };
-                match skip {
-                    Some(n) if o + n <= record.len() => o += n,
-                    _ => {
+        for (field, v) in fields {
+            match field {
+                1 => match u32::try_from(v) {
+                    Ok(x) => victim = x,
+                    Err(_) => {
                         ok = false;
                         break;
                     }
-                }
+                },
+                2 => match u32::try_from(v) {
+                    Ok(x) => killer = x,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                },
+                3 => match u32::try_from(v) {
+                    Ok(x) => assister = Some(x),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                },
+                4 => match u32::try_from(v) {
+                    Ok(x) => reason = Some(x),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                },
+                _ => {}
             }
         }
         if ok && victim != 0 {
@@ -445,22 +454,17 @@ pub struct FeedbackCounterEvent {
 /// 解析健壮性：args <6B 或截断的包跳过（帧错误不猜）；事件按包序即时钟序（作者流单调）。
 pub fn collect_feedback_counters(packets: &[(u32, f32, &[u8])]) -> Vec<FeedbackCounterEvent> {
     let mut out = Vec::new();
-    for (_, clock, p) in packets {
-        if p.len() < 12 + 6 {
+    for (ptype, clock, p) in packets {
+        let Some((avatar_eid, a)) = method_args(*ptype, p, 0x0C) else {
+            continue;
+        };
+        if a.len() < 6 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != 0x0C {
-            continue;
-        }
-        let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-        if alen < 6 || 12 + alen > p.len() {
-            continue;
-        }
-        let a = &p[12..12 + alen];
         let raw_code = u16::from_le_bytes([a[0], a[1]]);
         out.push(FeedbackCounterEvent {
             clock: *clock,
-            avatar_eid: u32::from_le_bytes([p[0], p[1], p[2], p[3]]),
+            avatar_eid,
             event_code: (raw_code & 0xFF) as u8,
             seq: (raw_code >> 8) as u8,
             count: u16::from_le_bytes([a[2], a[3]]),
@@ -579,7 +583,7 @@ mod arena_tests {
 // 来源与 provenance：WotbTools `EntityMethodDecoder.parseRawSupremacyBaseUpdates` +
 // `SupremacyBaseStateReconstructor`（docs/research/replay/supremacy-base-state.md）——
 // 重建器的空闲行判据自 2026-10-15 起偏离该参考口径（owner 不再要求缺省/变化），
-// 见契约 §1.2 与 `reconstruct_supremacy_base_states` 的注释。
+// 见契约 §1.1 与 `reconstruct_supremacy_base_states` 的注释。
 // 数据链：Type 8 EntityMethod → subtype 48（updateArena2）→ wrapper field 12 → root field 11
 // → repeated base 块；嵌套字段 field1=base index(0..3=A..D)、field2=owner team、field3=capturing
 // team、field4=capture progress、field5/6=UNKNOWN 原样透传（禁命名）。
@@ -594,26 +598,28 @@ pub const WRAPPER_SUPREMACY_POINTS: u32 = 13;
 /// bug-compatible 布局：`0xFF + u16le + 1 pad`，proto 起点在 off+4）。返回 (wrapper, root)。
 fn decode_update_arena2(args: &[u8]) -> Option<(u32, &[u8])> {
     let mut off = 0usize;
-    let wrapper = pb_varint(args, &mut off)? as u32;
+    let wrapper = u32::try_from(pb_varint(args, &mut off)?).ok()?;
     if off >= args.len() {
         return None;
     }
     let first = args[off] as usize;
     let (msg_len, proto_off) = if first == 0xFF {
-        if off + 4 > args.len() {
+        let next = off.checked_add(4)?;
+        if next > args.len() {
             return None;
         }
         (
             u16::from_le_bytes([args[off + 1], args[off + 2]]) as usize,
-            off + 4,
+            next,
         )
     } else {
         (first, off + 1)
     };
-    if proto_off + msg_len != args.len() {
+    let end = proto_off.checked_add(msg_len)?;
+    if end != args.len() {
         return None;
     }
-    Some((wrapper, &args[proto_off..proto_off + msg_len]))
+    Some((wrapper, &args[proto_off..end]))
 }
 
 /// wrapper12/root11 sparse 原始更新（字段缺省 = None；语义与 WotbTools Java 同名 PROVEN）。
@@ -671,18 +677,12 @@ fn collect_arena2_blocks<'a>(
 ) -> impl Iterator<Item = (f32, &'a [u8])> {
     packets
         .iter()
-        .filter_map(move |(_t, clock, p)| {
-            if p.len() < 15 {
+        .filter_map(move |(t, clock, p)| {
+            let (_eid, args) = method_args(*t, p, ARENA_UPDATE_METHOD)?;
+            if args.len() < 2 {
                 return None;
             }
-            if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != ARENA_UPDATE_METHOD {
-                return None;
-            }
-            let alen = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
-            if 12 + alen > p.len() || alen < 2 {
-                return None;
-            }
-            let (wrapper, root) = decode_update_arena2(&p[12..12 + alen])?;
+            let (wrapper, root) = decode_update_arena2(args)?;
             if wrapper != wrapper_no {
                 return None;
             }
@@ -704,7 +704,7 @@ pub fn collect_supremacy_base_updates(
 ) -> Vec<RawSupremacyBaseUpdate> {
     let mut out = Vec::new();
     for (clock, block) in collect_arena2_blocks(packets, WRAPPER_SUPREMACY_BASE, 11) {
-        let Some(bf) = proto_fields(block) else {
+        let Some(fields) = varint_fields(block) else {
             continue;
         };
         let mut u = RawSupremacyBaseUpdate {
@@ -716,21 +716,37 @@ pub fn collect_supremacy_base_updates(
             raw_field5: None,
             raw_field6: None,
         };
-        for (n, w, vs, _vl) in bf {
-            if w != 0 {
-                continue;
-            }
-            let Some(mut vo) = (vs <= block.len()).then_some(vs) else {
-                continue;
-            };
-            let Some(v) = pb_varint(block, &mut vo) else {
-                continue;
-            };
+        let mut valid = true;
+        for (n, v) in fields {
             match n {
-                1 => u.base_index = Some(v as u8),
-                2 => u.owner_team = Some(v as u8),
-                3 => u.capturing_team = Some(v as u8),
-                4 => u.capture_progress = Some(v as u8),
+                1 => match u8::try_from(v) {
+                    Ok(x) => u.base_index = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
+                2 => match u8::try_from(v) {
+                    Ok(x) => u.owner_team = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
+                3 => match u8::try_from(v) {
+                    Ok(x) => u.capturing_team = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
+                4 => match u8::try_from(v) {
+                    Ok(x) => u.capture_progress = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
                 5 => u.raw_field5 = Some(v),
                 6 => u.raw_field6 = Some(v),
                 _ => {}
@@ -739,7 +755,8 @@ pub fn collect_supremacy_base_updates(
         let valid_base = u.base_index.is_none_or(|b| b <= 3);
         let valid_team = |t: Option<u8>| t.is_none_or(|x| x <= 2);
         let valid_progress = u.capture_progress.is_none_or(|x| x <= 99);
-        if !valid_base
+        if !valid
+            || !valid_base
             || !valid_team(u.owner_team)
             || !valid_team(u.capturing_team)
             || !valid_progress
@@ -752,7 +769,7 @@ pub fn collect_supremacy_base_updates(
 }
 
 /// sparse 更新 → canonical 状态时间线（移植自 WotbTools `SupremacyBaseStateReconstructor`；
-/// **空闲行判据自 2026-10-15 偏离该参考口径**——owner 不再要求缺省/变化，见契约 §1.2）：
+/// **空闲行判据自 2026-10-15 偏离该参考口径**——owner 不再要求缺省/变化，见契约 §1.1）：
 /// absent = 维持前值；显式 0 = 清空（owner/capturing）；显式 capturing 清空连带清 progress；
 /// 占领中 owner 变更 = 完成/作废该次占领（capturing 与 progress 一并清空）。
 /// **空闲行 = 保留当前广播的归属，清空占领状态**（契约见下）。
@@ -761,15 +778,11 @@ pub fn collect_supremacy_base_updates(
 /// 服务端按 proto3 省略零值字段：中立基地中断时只剩 base_index；已归属基地中断时
 /// 还保留非零 owner（即使归属未改变）。两种形态都必须清空旧占领方与进度。
 /// 带未知字段（f5/f6）的块不按清空处理，见 [`RawSupremacyBaseUpdate::is_idle`]。
-/// 规则只读字段在场/缺省（不读车辆位置、不含统计阈值）；公开语料对拍见契约 §1.2 证据。
+/// 规则只读字段在场/缺省（不读车辆位置、不含统计阈值）；公开语料对拍见契约 §1.1 证据。
 pub fn reconstruct_supremacy_base_states(
     mut raw: Vec<RawSupremacyBaseUpdate>,
 ) -> Vec<SupremacyBaseStateTransition> {
-    raw.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    raw.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     #[derive(Clone, Copy, Default)]
     struct State {
         owner: Option<u8>,
@@ -861,7 +874,7 @@ pub struct AssaultBaseStateTransition {
 pub fn collect_assault_base_updates(packets: &[(u32, f32, &[u8])]) -> Vec<RawAssaultBaseUpdate> {
     let mut out = Vec::new();
     for (clock, block) in collect_arena2_blocks(packets, WRAPPER_ASSAULT_BASE, 8) {
-        let Some(bf) = proto_fields(block) else {
+        let Some(fields) = varint_fields(block) else {
             continue;
         };
         let mut u = RawAssaultBaseUpdate {
@@ -871,16 +884,7 @@ pub fn collect_assault_base_updates(packets: &[(u32, f32, &[u8])]) -> Vec<RawAss
             raw_field3: None,
             raw_field4: None,
         };
-        for (n, w, vs, _vl) in bf {
-            if w != 0 {
-                continue;
-            }
-            let Some(mut vo) = (vs <= block.len()).then_some(vs) else {
-                continue;
-            };
-            let Some(v) = pb_varint(block, &mut vo) else {
-                continue;
-            };
+        for (n, v) in fields {
             match n {
                 1 => u.raw_field1 = Some(v),
                 2 => u.raw_field2 = Some(v),
@@ -919,11 +923,7 @@ pub fn reconstruct_assault_base_states(
     mut raw: Vec<RawAssaultBaseUpdate>,
 ) -> Vec<AssaultBaseStateTransition> {
     raw.retain(|u| matches!(u.raw_field1, Some(1) | Some(2)) && u.raw_field2 == Some(1));
-    raw.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    raw.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     let mut out: Vec<AssaultBaseStateTransition> = Vec::with_capacity(raw.len());
     for u in raw {
         match u.raw_field3 {
@@ -993,15 +993,15 @@ pub struct RawReloadDuration {
 pub fn reload_durations_from_packets(packets: &[(u32, f32, &[u8])]) -> Vec<RawReloadDuration> {
     const METHOD_RELOAD_TIME_FIELD: u32 = 0x23;
     let mut out = Vec::new();
-    for (_t, clock, p) in packets {
-        if p.len() < 20 {
+    for (t, clock, p) in packets {
+        let Some((_avatar_eid, args)) = method_args(*t, p, METHOD_RELOAD_TIME_FIELD) else {
+            continue;
+        };
+        if args.len() < 8 {
             continue;
         }
-        if u32::from_le_bytes([p[4], p[5], p[6], p[7]]) != METHOD_RELOAD_TIME_FIELD {
-            continue;
-        }
-        let eid = u32::from_le_bytes([p[12], p[13], p[14], p[15]]);
-        let dur = f32::from_le_bytes([p[16], p[17], p[18], p[19]]);
+        let eid = u32::from_le_bytes([args[0], args[1], args[2], args[3]]);
+        let dur = f32::from_le_bytes([args[4], args[5], args[6], args[7]]);
         if !dur.is_finite() || dur <= 0.0 || dur > 600.0 {
             continue;
         }
@@ -1011,11 +1011,7 @@ pub fn reload_durations_from_packets(packets: &[(u32, f32, &[u8])]) -> Vec<RawRe
             duration_s: dur,
         });
     }
-    out.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     out
 }
 /// 装填相位码（f2）全表（真值来源：真实回放 + 客户端 item_defs/UI 交叉验证）。
@@ -1102,15 +1098,28 @@ pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase
                     continue;
                 };
                 let (mut eid, mut phase, mut dur, mut count) = (None, None, None, None);
+                let mut valid = true;
                 for (n, w, vs, _vl) in ef {
                     match (n, w) {
                         (1, 0) => {
                             let mut o = vs;
-                            eid = pb_varint(sub, &mut o).map(|v| v as u32);
+                            match pb_varint(sub, &mut o).and_then(|v| u32::try_from(v).ok()) {
+                                Some(v) => eid = Some(v),
+                                None => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
                         }
                         (2, 0) => {
                             let mut o = vs;
-                            phase = pb_varint(sub, &mut o).map(|v| v as u8);
+                            match pb_varint(sub, &mut o).and_then(|v| u8::try_from(v).ok()) {
+                                Some(v) => phase = Some(v),
+                                None => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
                         }
                         (3, 5) => {
                             if vs + 4 <= sub.len() {
@@ -1129,6 +1138,9 @@ pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase
                         _ => {}
                     }
                 }
+                if !valid {
+                    continue;
+                }
                 let (Some(eid), Some(phase)) = (eid, phase) else {
                     continue;
                 };
@@ -1142,11 +1154,7 @@ pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase
             }
         }
     }
-    out.sort_by(|a, b| {
-        a.clock
-            .partial_cmp(&b.clock)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     out
 }
 
@@ -1163,26 +1171,33 @@ pub struct SupremacyPointsSample {
 pub fn collect_supremacy_points(packets: &[(u32, f32, &[u8])]) -> Vec<SupremacyPointsSample> {
     let mut out = Vec::new();
     for (clock, block) in collect_arena2_blocks(packets, WRAPPER_SUPREMACY_POINTS, 12) {
-        let Some(bf) = proto_fields(block) else {
+        let Some(fields) = varint_fields(block) else {
             continue;
         };
         let mut team = None;
         let mut points = None;
-        for (n, w, vs, _vl) in bf {
-            if w != 0 {
-                continue;
-            }
-            let Some(mut vo) = (vs <= block.len()).then_some(vs) else {
-                continue;
-            };
-            let Some(v) = pb_varint(block, &mut vo) else {
-                continue;
-            };
+        let mut valid = true;
+        for (n, v) in fields {
             match n {
-                1 => team = Some(v as u8),
-                2 => points = Some(v as u32),
+                1 => match u8::try_from(v) {
+                    Ok(x) => team = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
+                2 => match u32::try_from(v) {
+                    Ok(x) => points = Some(x),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                },
                 _ => {}
             }
+        }
+        if !valid {
+            continue;
         }
         let (Some(team), Some(points)) = (team, points) else {
             continue;
@@ -1203,12 +1218,9 @@ pub fn collect_supremacy_points(packets: &[(u32, f32, &[u8])]) -> Vec<SupremacyP
 }
 
 #[cfg(test)]
-mod supremacy_tests {
-    use super::*;
-
-    fn varint(v: u64) -> Vec<u8> {
+mod test_helpers {
+    pub(super) fn varint(mut v: u64) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut v = v;
         loop {
             let b = (v & 0x7f) as u8;
             v >>= 7;
@@ -1222,7 +1234,7 @@ mod supremacy_tests {
     }
 
     /// 构造 subtype48 包：args = varint(wrapper) + msgLen + root
-    fn mk48(wrapper: u32, root: &[u8]) -> Vec<u8> {
+    pub(super) fn mk48(wrapper: u32, root: &[u8]) -> Vec<u8> {
         let mut args = varint(wrapper as u64);
         assert!(root.len() < 0xFF, "测试用短形长度即可");
         args.push(root.len() as u8);
@@ -1234,7 +1246,7 @@ mod supremacy_tests {
         p
     }
 
-    fn varint_block(fields: &[(u32, u64)]) -> Vec<u8> {
+    pub(super) fn varint_block(fields: &[(u32, u64)]) -> Vec<u8> {
         let mut b = Vec::new();
         for (n, v) in fields {
             b.extend_from_slice(&varint((n << 3) as u64));
@@ -1243,7 +1255,7 @@ mod supremacy_tests {
         b
     }
 
-    fn root_blocks(field: u32, blocks: &[Vec<u8>]) -> Vec<u8> {
+    pub(super) fn root_blocks(field: u32, blocks: &[Vec<u8>]) -> Vec<u8> {
         let mut root = Vec::new();
         for b in blocks {
             root.extend_from_slice(&varint(((field << 3) | 2) as u64));
@@ -1252,6 +1264,12 @@ mod supremacy_tests {
         }
         root
     }
+}
+
+#[cfg(test)]
+mod supremacy_tests {
+    use super::test_helpers::*;
+    use super::*;
 
     #[test]
     fn base_sparse_updates_reconstruct_with_java_semantics() {
@@ -1525,54 +1543,48 @@ mod supremacy_tests {
         assert_eq!((pts[0].team, pts[0].points), (1, 300));
         assert_eq!((pts[1].team, pts[1].points), (2, 95));
     }
+
+    #[test]
+    fn varint_truncation_bypass_is_rejected() {
+        // v = 256 若按 `as u8` 会截断成 0 绕过 0..=3 / 0..=2 / 0..=99 校验；必须整块拒收
+        let bad_base = mk48(
+            12,
+            &root_blocks(
+                11,
+                &[
+                    varint_block(&[(1, 256), (2, 1)]),
+                    varint_block(&[(1, 0), (2, 257)]),
+                    varint_block(&[(1, 0), (4, 256)]),
+                ],
+            ),
+        );
+        assert!(
+            collect_supremacy_base_updates(&[(8, 1.0, bad_base.as_slice())]).is_empty(),
+            "u8 溢出 varint 不得截断绕过基地更新校验"
+        );
+
+        // team=257 截断成 1、points=(1<<32)+50 截断成 50：必须整块拒收
+        let bad_pts = mk48(
+            13,
+            &root_blocks(
+                12,
+                &[
+                    varint_block(&[(1, 257), (2, 10)]),
+                    varint_block(&[(1, 1), (2, (1u64 << 32) + 50)]),
+                ],
+            ),
+        );
+        assert!(
+            collect_supremacy_points(&[(8, 1.0, bad_pts.as_slice())]).is_empty(),
+            "u8/u32 溢出 varint 不得截断绕过点数校验"
+        );
+    }
 }
 
 #[cfg(test)]
 mod assault_tests {
+    use super::test_helpers::{mk48 as mk48a, root_blocks, varint, varint_block};
     use super::*;
-
-    fn varint(v: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut v = v;
-        loop {
-            let b = (v & 0x7f) as u8;
-            v >>= 7;
-            if v == 0 {
-                out.push(b);
-                break;
-            }
-            out.push(b | 0x80);
-        }
-        out
-    }
-    fn varint_block(fields: &[(u32, u64)]) -> Vec<u8> {
-        let mut b = Vec::new();
-        for (n, v) in fields {
-            b.extend_from_slice(&varint((n << 3) as u64));
-            b.extend_from_slice(&varint(*v));
-        }
-        b
-    }
-    fn root_blocks(field: u32, blocks: &[Vec<u8>]) -> Vec<u8> {
-        let mut root = Vec::new();
-        for b in blocks {
-            root.extend_from_slice(&varint(((field << 3) | 2) as u64));
-            root.extend_from_slice(&varint(b.len() as u64));
-            root.extend_from_slice(b);
-        }
-        root
-    }
-
-    fn mk48a(wrapper: u32, root: &[u8]) -> Vec<u8> {
-        let mut args = varint(wrapper as u64);
-        args.push(root.len() as u8);
-        args.extend_from_slice(root);
-        let mut p = vec![0u8; 12];
-        p[4..8].copy_from_slice(&48u32.to_le_bytes());
-        p[8..12].copy_from_slice(&(args.len() as u32).to_le_bytes());
-        p.extend_from_slice(&args);
-        p
-    }
 
     #[test]
     fn assault_progress_family_filtered_and_ordered() {
@@ -1863,6 +1875,18 @@ mod assault_tests {
             r.iter().map(|x| (x.clock, x.eid)).collect::<Vec<_>>(),
             vec![(2.0, 22), (9.0, 11)]
         );
+    }
+
+    #[test]
+    fn reload_phase_rejects_varint_overflow() {
+        let bad_phase = mk48a(15, &reload_root(14, &[reload_entry(500, 256, 8.0, None)]));
+        let bad_eid = mk48a(
+            15,
+            &reload_root(14, &[reload_entry((1u64 << 32) + 7, 3, 8.0, None)]),
+        );
+        let packets: Vec<(u32, f32, &[u8])> = vec![(8, 1.0, &bad_phase), (8, 2.0, &bad_eid)];
+        let updates = collect_arena_updates_filtered(&packets, |s| s == ARENA_SUB_RELOAD_TIME);
+        assert!(reload_phases_from_updates(&updates).is_empty());
     }
 
     #[test]

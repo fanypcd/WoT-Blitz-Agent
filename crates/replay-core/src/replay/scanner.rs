@@ -3,10 +3,19 @@
 
 use anyhow::Result;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::TankNames;
 use crate::models::battle::BattleSummary;
 use crate::replay::parser::{list_replays_in_dir, ReplayParser};
+
+/// 当前系统 UTC Unix 时间戳（秒）；早于 1970-01-01 时返回负秒数，绝不 panic。
+fn now_unix_secs() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(e.duration().as_secs()).map_or(i64::MIN, |s| -s),
+    }
+}
 
 /// 批量扫描器：内部持有 ReplayParser，按目录逐个解析回放。
 pub struct ReplayScanner<'a> {
@@ -26,7 +35,7 @@ pub struct ScanFilter {
 
 impl ScanFilter {
     pub fn last_n_days(days: i64) -> Self {
-        let now = chrono::Utc::now().timestamp();
+        let now = now_unix_secs();
         Self {
             since: Some(now - days * 86400),
             until: None,
@@ -37,26 +46,16 @@ impl ScanFilter {
     /// Build a filter from a mode name (all/rating/regular/training) and optional day limit.
     /// Single source of truth shared by CLI, Agent tools and the Web GUI.
     pub fn from_mode(mode: &str, days: Option<i64>) -> Self {
-        let room = match mode {
+        let room_type = match mode {
             "rating" => Some("Rating"),
             "regular" => Some("Regular"),
             "training" => Some("TrainingRoom"),
             _ => None,
-        };
-        match (room, days) {
-            (Some(r), Some(d)) => Self {
-                since: Some(chrono::Utc::now().timestamp() - d * 86400),
-                until: None,
-                room_type: Some(r.to_string()),
-            },
-            (Some(r), None) => Self {
-                since: None,
-                until: None,
-                room_type: Some(r.to_string()),
-            },
-            (None, Some(d)) => Self::last_n_days(d),
-            (None, None) => Self::default(),
         }
+        .map(str::to_string);
+        let mut filter = days.map(Self::last_n_days).unwrap_or_default();
+        filter.room_type = room_type;
+        filter
     }
 
     /// 判断一场战斗是否满足过滤条件（时间区间 + 模式）。

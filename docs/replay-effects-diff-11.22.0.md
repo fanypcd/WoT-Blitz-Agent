@@ -2,7 +2,7 @@
 
 验收基线是本地 `11.22.0-20261204-map-effects-boat-impacts-local`。本轮候选为 `11.22.0-20261205-map-and-tank-shot-effects-local-r3`。
 
-发布状态：线上 `11.22.0` 已发布本候选的 `gun-effects/` 20 件和 24 个 `map/*/scenery.glb`（release `11.22.0-20261206-map-shot-effects1`，基于 `11.22.0-20261205-shot-effects1`，最终 18,500 件 / 15,705,414,943 字节，delta 24 modified）。候选内 4 个涂装/挂件索引与 2 个 19217/20497 模型是旧基座差异，未覆盖线上 standard2 的较新字节。
+发布状态：线上 `11.22.0` 已发布本候选的 `gun-effects/` 20 件和 24 个 `map/*/scenery.glb`（release `11.22.0-20261206-map-shot-effects1`，基于 `11.22.0-20261205-shot-effects1`，最终 18,500 件 / 15,705,414,943 字节，delta 24 modified）。候选内 4 个涂装/挂件索引与 2 个 19217/20497 模型是旧基座差异，未覆盖线上 standard2 的较新字节。2026-12-08 的 `map-all-fx1` 已用 36 个全量场景替换本报告的 24 场景（24 精灵 / 1,466 速率粒子 / 8 网格粒子），覆盖与残余近似见 [data-inventory.md](data-inventory.md) 与 [game-data-sources.md §5.6c](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)。
 
 | 项目 | 上一份地图候选 | 本轮候选 |
 | --- | --- | --- |
