@@ -244,3 +244,35 @@ legacy 分类**（仅 `{0x0000, 0xFFFD}` 为终态；−1/−2 等负值在缺�
 
 - **契约与消费约束**：`AiReviewFacet` v1 不变、`damage`/`health` 恒在场输出 `hp_state`（非 skip-when-none）；WotbTools 侧 `validateAgentAiReview` 对在场值 fail-closed 校验，`classifyHpRaw(raw, hp_state?)` 在场时以 `hp_state` 为权威、**缺省路径（旧产物）严禁放宽并保持 legacy `{0x0000, 0xFFFD}`**；终态产出 `DESTROYED` 而不把血量帧改写成 0；AI 投影只显式取 `e.hp_raw`，不 spread，重生成 golden 预期仅 provenance 变化。
 - **验收与回归样本**：`20260821_1910__…8963319361188400.wotbreplay`（Intotherainy `0xFFFE → terminal` 殉爆：2D `pb-destroyed`、0/2520、无装填条）与 `20260821_1903__…8958401623634049.wotbreplay`（4 次殉爆全 `0xFFFD → terminal` 回归对照）。两侧实现与单测（上游 `HpState`/`classify_hp_state` + JSON 回归；WotbTools `hpRawState.ts`/`facts.ts`/`facts.hpTerminal.test.ts`）均已落地，随 WASM pin bump + Android `wotbVersion` 同步生效。
+
+
+## §八 并驾齐驱（Tier Equalizer）消费契约（2026-12-08）
+
+**数据源**：静态五系数 = 客户端 `tier_equializer.csv.dvpl`（拼写如此）→ `data/equalizer.json`
+→ `tank_cache` / `tank/{id}.json` 的 `equalizer`（health / penetration / module_health /
+damage / armor）。逐场真实值 = playback `tier_equalizer[]`（`vehicle_id` 是战斗局部编号）；
+模式名 = playback `game_mode`（`pure_equalizer` 等）。完整证据见
+[game-data-sources.md](game-data-sources.md) §2.11、[replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md) §13。
+
+**消费方规则（WotbTools）**：
+
+1. 百科/装甲查看器只在用户显式开启（URL `equalize=1`）且该车参与模式时缩放；
+   有 `equalizer` 行 = 按系数缩放；**十级车没有 CSV 行但参与模式，系数按 1（无加成）**；
+   其他等级没有该字段 = 不参与，开关禁用并提示，**不得以 1 代替数据**。装甲查看器的开关
+   常驻在左上方车辆卡片下方，可用性只看受击方（当前展示车）；切换射击坦克不会隐藏开关，
+   射击方暂时无数据时穿深/伤害不缩放。
+2. 回放装甲高亮/射击复现按 `game_mode` 的完整 `equalizer` token 自动开启；系数优先级：
+   逐场 `tier_equalizer` 该车条目 → 静态 CSV `equalizer` → 不缩放。不做按系/按级平均。
+3. 叠乘规则：射手穿深 ×`piercingPowerFactor`（并入 `penetration` 后再由
+   `penetration.js` 乘校准弹 1.06/1.07）；目标装甲 ×`armorFactor`（在装甲厚度源头缩放，
+   再由热力图/判定乘强化装甲 1.04）。两侧系数都来自各自车辆，**不要**把射手系数乘到目标装甲。
+4. 射击交接：快照 `gameMode` 随 `storeShotsForViewer` 落本地；`shotViewerQuery` 命中
+   `equalizer` token 时自动带 `equalize=1`，相邻射击导航因此保持模式。模式缺失 = 旧行为。
+5. **生效条件**：playback 新字段随 下一次 Agent WASM 发布 + WotbTools pin bump；静态系数按
+   dataset 各自导出到 `data/equalizer/<dataset>.json`，packer 写入包内
+   `data/equalizer.json` 并重写 `tank/*.json` / `tank_cache`；旧包不得继承当前客户端值。
+6. **版本比较**：`version_diff.py` 输出 `summary.equalizer[]`（逐车五系数 before/after）与
+   详情 `equalizer.<factor>`；WotbTools 版本页独立「并驾齐驱系数」区。两侧缺表时
+   `comparable=false`，不得把缺失当新增。
+7. **验收**：视觉观感（开关位置、装甲色阶）由用户验收；模式回放样本尚未取得，
+   `tier_equalizer` 逐场路径只有结构测试，取得真实 Equalizer 回放后必须逐车精确比对。

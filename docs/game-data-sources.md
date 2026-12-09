@@ -33,6 +33,7 @@
 | `data/cache/tank_images/{id}.webp` | **本机客户端**（`tools/export_tank_icons.py` 剥壳字节；BlitzKit 仅缺失兜底） | ✅ 已实现并接线 | §2.5 |
 | `data/game_data/{id}.json` 装甲/碰撞盒 | 本机客户端 DVPL | — | §2.2/§2.3 |
 | `data/tank_cache.json` | `tanks.pb` 派生（纯本地，**不经 WG API**） | ✅ 随 pb | — |
+| `data/equalizer.json` + `data/equalizer/<dataset>.json`（Tier Equalizer 五系数） | 本机客户端 `XML/item_defs/vehicles/common/tier_equializer.csv.dvpl` + `tank_id_bridge`/`tanks.pb` 联表（`tools/export_equalizer.py`；逐 dataset `tools/export_version_equalizers.py`） | ✅ 完全（不依赖 BlitzKit） | §2.11 |
 | 地图资产（底图/地形/小地图/场景；**2026-11-17 起含水体主体/Flora 网格、投影贴花 `decals.json`+图集、`lighting.json` `dynamicLights[]`**） | 本机客户端 | — | `tools/export_map_glb.py` + `tools/export_map_lighting.py` |
 
 `data/tank_cache.json` 直接由本机 `tanks.pb` 派生；本仓已裁撤 WG 战绩查询层，不访问 WG API。
@@ -468,6 +469,84 @@ APCR（标准/金币）生效。导出器把 4 段结构折算成 `ParamName1..1
 **边界**：机制文案是客户端 UI 文案，随客户端版本变化；新增机制/改文案必须重跑导出并
 显式补 `MECHANIC_TEXT_NAME`（未知枚举 fail-closed）。TrayShell 段数固定 4（文案模板
 10 个参数）；出现别的段数必须同步扩展文案模板与前端渲染，不得截断。
+
+### 2.11 Tier Equalizer（并驾齐驱）五系数 ← 客户端 CSV + 逐场 protobuf（2026-12-08）
+
+**静态五系数（权威，逐车）**：`Data/XML/item_defs/vehicles/common/tier_equializer.csv.dvpl`
+——客户端把 equalizer 拼成 **`equializer`**（正常拼写搜不到该文件）。11.22.0.1379 的 loose
+文件是 DVPL type 2（LZ4），剥壳后 27,637 字节；分号 CSV，表头固定
+`name;maxHealthFactor;piercingPowerFactor;moduleHealthFactor;damageFactor;armorFactor`，
+键为 `nation:vehicle_stem`（如 `uk:GB07_Matilda`），共 **647 行**，数值为每行 5 个有限正浮点。
+五列语义：`maxHealthFactor` = 血量、`piercingPowerFactor` = 穿深、`moduleHealthFactor` =
+模块耐久、`damageFactor` = 伤害、`armorFactor` = 装甲。**跨版本值会变**（11.21.0.1235 副本 644 行；
+Matilda 11.22 = `4.1;2.83;1.6;2.56;3.1`，11.21 = `4.1;2.83;1.6;2.56;3.64`，Lorraine 120 Alby 装甲 1.18 → 1.15），因此只认 loose 文件；
+`item_defs.zip` 内只有旧副本时才回退并在 `meta.staleCopy` 标注（旧值可能过期）。
+
+**联表与产物**：`python tools/export_equalizer.py`（默认本机客户端 + `data/equalizer.json`，
+`--check` 只校验）按 `data/tank_id_bridge.json` + `tanks.pb` 的 `nation`/`model_name`
+把 `nation:stem` 映射到 tank_id，输出：
+
+```json
+{"meta": {"source": "...", "sha256": "...", "clientVersion": "11.22.0.1379_7407169",
+          "rows": 647, "matched": 647, "unmatched": [], "notInRoster": [...], "staleCopy": false},
+ "tanks": {"849": {"health": 4.1, "penetration": 2.83, "module_health": 1.6,
+                    "damage": 2.56, "armor": 3.1}}}
+```
+
+对不上的行进 `unmatched`（不猜）；CSV 有、`tanks.pb` 名册没有的 tank_id 进 `notInRoster`
+（11.22 实测 4 个：23681 / 25201 / 26193 / 31009）。坏行/缺列/非有限值 fail-closed 并报行号。
+`TankResolver` 在生成 `tank_cache.json` 与 `tank/{id}.json` 时把该字段写成 `equalizer`
+（只有 CSV 有该车行才输出。**十级车没有行但参与模式，系数按 1（无加成）**；其他等级缺行走消费方 fail-closed，不推断系数）。
+
+**按数据版本导出（2026-12-08）**：同一张 CSV 在不同客户端版本值不同，不能把当前客户端的
+`data/equalizer.json` 复制给所有 dataset。`python tools/export_version_equalizers.py --out data/equalizer`
+按内置/`--map` 的 dataset → 客户端 `Data` 根映射逐版本导出
+`data/equalizer/<dataset>.json` + `index.json`；本地主线实测：
+
+| dataset | 客户端 `version.txt` | CSV sha256 | 行数 | Matilda armor |
+| --- | --- | --- | ---: | ---: |
+| `11.21.0` / `11.21.0_1` | `11.21.0.1235_7376187` | `0e04f33c…` | 644 | 3.64 |
+| `11.22.0` / `11.22.0_1` / `11.22.0_2` | `11.22.0.1379_7407169` | `c3a257e3…` | 647 | 3.1 |
+
+预览服 dataset（`11.4.*`）没有对应的 Equalizer 表，保持不可用，不借用主线系数。
+asset pack 以 `<pack>/data/equalizer.json` 为该版本权威 sidecar，`scripts/export_asset_pack.py`
+在打包时用 `--equalizer`（缺省 `<data>/equalizer.json`）重写 `tank/{id}.json` 与
+`data/tank_cache.json` 的内嵌字段；没有 sidecar 时清除内嵌值（fail-closed）。
+指定 `--dataset-id` 时若 sidecar 的 `meta.datasetId` 不一致，打包器直接拒绝（防止跨版本串系数）。
+已有包的本地修复用 `python tools/apply_equalizer_to_pack.py --pack <pack> --equalizer
+data/equalizer/<dataset>.json`（原子替换，避免截断硬链接共享 inode；已 stamp 包需显式
+`--allow-stamped`，正式发布仍应重新打包并生成新 release）。
+
+**版本比较**：`tools/version_diff.py` 读取两侧 `<pack>/data/equalizer.json`（旧包回退
+`tank_cache` 内嵌字段），逐车输出 `summary.equalizer[]`（五系数 old/new）、
+`summary.equalizerMeta` 与逐车详情 `equalizer.<factor>` 行；任一侧没有该版本系数表时
+`comparable=false`，不把缺失误报为整表新增。`11.21.0_1 → 11.22.0` 实测只有 2 辆车变化：
+Matilda 装甲 3.64 → 3.1、Lorraine 120 Alby 1.18 → 1.15。
+
+**逐场 protobuf（战斗实际值）**：客户端 `UpdateArenaGenerated` 的两个 arena 子类型——
+`GAME_MODE_DATA`（subtype 18，UpdateArena 字段 17，内部 f5 字符串）给出模式名
+（`pure_equalizer` / `regular` / `rating` / `training` / `Lunar` 等实测值）；
+`TIER_EQUALIZER_DATA`（subtype 26，UpdateArena 字段 24）是
+`TierEqualizerData { vehicles_data = 1 map<uint32, TierEqualizerVehicleData> }`，
+`TierEqualizerVehicleData { armor_factor = 1 float, piercing_power_factor = 2 float }`
+（wire type 5，fixed32）。playback 切面 **additive** 输出 `game_mode?: string` 与
+`tier_equalizer?: [{vehicle_id, armor_factor, piercing_power_factor}]`（空时省略；条目按
+vehicle_id 排序、只收正有限值；`vehicle_id` 是战斗局部车辆编号，不是实体 eid）。
+消费方优先逐场值，缺该车条目时回落到静态 CSV 系数；十级车两者都缺 = 参与模式但
+**无加成（系数 1）**；其他车两者都缺则不缩放并如实提示，不得用 1 或平均值冒充。本机暂无 Equalizer 回放，逐场路径只有按客户端 descriptor 构造的
+结构测试与现有回放的 `game_mode` 实测（`training` / `rating` / `Lunar`，`tier_equalizer` 缺省）。
+
+**消费**：WotbTools 坦克百科/装甲查看器的「并驾齐驱」独立小卡片开关（URL `equalize=1`）用静态五系数
+缩放血量、穿深、伤害与装甲（模块伤害随 `damageFactor`）；十级车没有 CSV 行时开关仍可用，
+按 1 显示并提示无加成；回放装甲高亮与射击复现按 `game_mode` 的
+`equalizer` token 自动开启，射手穿深乘 `piercingPowerFactor`、伤害乘 `damageFactor`、目标装甲乘
+`armorFactor`，与校准弹（1.06/1.07）和强化装甲（1.04）叠乘。版本比较页新增独立
+「并驾齐驱系数」区，按坦克展示五系数 before → after。`tools/test_export_equalizer.py` 锚定 647 行、
+Matilda 3.1 / Lorraine 1.15、坏行 fail-closed；`tools/test_apply_equalizer_to_pack.py` 覆盖 sidecar
+覆盖与硬链接安全；`tools/test_version_diff.py` 覆盖逐车系数 diff 与缺表 fail-closed。
+
+**边界**：CSV 是客户端模式参数表，不是回放证据；逐场 `TIER_EQUALIZER_DATA` 才是该场的
+真实系数。不得从一场样本反推其它车/其它场，也不得把静态表当作逐场广播的替代品。
 
 ---
 
@@ -1123,6 +1202,16 @@ added/removed）与 `grass`（grass.bin 每实例 12 字节），UI 据此展示
 `summary.json.tanks[]` 与 `modelOnly[]` 每行带 `premium`/`collector`
 （照抄 `tank_cache` 的 `is_premium`/`is_collector`，2026-11-27 additive；只用于前端
 百科同款车名配色，diff 语义不读它）。
+
+**并驾齐驱系数（2026-12-08 additive）**：diff 读取两侧包内 `data/equalizer.json`
+（该 dataset 的客户端原生五系数；旧包没有 sidecar 时回退 `tank_cache` 内嵌 `equalizer`）。
+两侧都有表时输出 `summary.equalizer[]`：每行 `{id,name,tier,nation,type,premium,collector,
+factors:{health|penetration|module_health|damage|armor:{old,new}},detail}`；逐车详情同时带
+`equalizer.<factor>` 变化（category `equalizer`）。`summary.equalizerMeta={comparable,from,to}`
+记录来源（`data/equalizer.json` / `data/tank_cache.json`）、`clientVersion`、`datasetId` 与
+sha256。任一侧没有该版本系数表（预览服/旧包）时 `comparable=false` 且不输出行——**不得**
+把缺表当成整表新增或用 1 补齐。实测 `11.21.0_1 → 11.22.0` 仅 Matilda 装甲 3.64→3.1、
+Lorraine 120 Alby 1.18→1.15。
 
 **语义配对（唯一权威，禁按样本统计分类）**：
 

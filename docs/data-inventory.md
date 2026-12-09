@@ -8,7 +8,7 @@
 >
 > 姊妹篇：[game-data-sources.md](game-data-sources.md) 讲"每份数据从哪来、能否脱离 BlitzKit"（逐字段来源映射、spaced 规则、DVPL 契约、派生链）；本文讲"谁在用、谁维护、怎么分发"。两份文档共享同一套来源口径，改动其一时须同步另一份。导出、校验、发布与回滚操作统一见 [asset-publishing.md](asset-publishing.md)。
 
-## 一、运行期核心数据（11 项）
+## 一、运行期核心数据（11 项，另含并驾齐驱系数侧车 3b）
 
 运行期（Web / 3D 查看器 / 回放 / CLI）真正会读的 11 项。提取 / 维护工具索引见 §六。
 
@@ -16,7 +16,8 @@
 |---|---|---|---|---|---|
 | 1 | `data/tanks.pb`（整车数值：弹种/火炮/HP/机动/模块） | **本机客户端解包编码（现役）**：`extract_vehicles.py` → `emit_vehicle_pb.py`（+ `local_pb_supplement.json` 2 条 BK 自建名） | 本身即客户端源；BlitzKit 降为对照源（`fetch-blitzkit` 保留） | ✅ 数据/接线 100% | 与 BK 全量对照 122 处全部定性（119 研发序 + 1 处 `10625` BK 错值 + 2 名字补表）；`field10` = 车体 HP、`field31` = `hull.weight`（非战斗重量，见 [client-research-tech-tree-loadout.md](client-research-tech-tree-loadout.md) §2.5）；逐字段口径见 [game-data-sources.md](game-data-sources.md) §2.2 |
 | 2 | `data/models.pb`（逐板装甲/spaced/履带厚/模型原点/包围盒/限位） | 同 #1 | 同 #1 | ✅ 数据/接线 100% | 按游戏研发序选档（修复 BK 模块 ID 序致 15 辆与 game_data 矛盾）；43 辆无炮塔 TD 炮塔盒为空心占位（[game-data-sources.md](game-data-sources.md) §2.3）；履带厚/原点改逐底盘 map（[decoupling-status.md](decoupling-status.md) §2）；炮管 `maskSlice` 完整记录另出 sidecar `data/gun_mask_slices.json`（478 条）→ 包 `data/gunMaskSlices.json`（视觉切片参数，非装甲边界） |
-| 3 | `data/tank_cache.json` | 本机自产（派生自现役本机 pb + `game_data`） | 同一派生链 | ✅ 随 ①② | 消费方读取字段清单见 §1a |
+| 3 | `data/tank_cache.json` | 本机自产（派生自现役本机 pb + `game_data`；`equalizer` ← `data/equalizer.json`） | 同一派生链 | ✅ 随 ①② | 消费方读取字段清单见 §1a |
+| 3b | `data/equalizer.json`（Tier Equalizer / 并驾齐驱五系数侧车） | **客户端 CSV**：`Data/XML/item_defs/vehicles/common/tier_equializer.csv.dvpl`（客户端拼写，DVPL type 2 / LZ4；11.22.0.1379 剥壳 27,637 B，647 行）+ `data/tank_id_bridge.json` / `tanks.pb` 联表（`tools/export_equalizer.py`） | 不适用（客户端模式参数表；BlitzKit 不参与） | ✅ 数据/接线 100%（`TankResolver` 载入并写入 `tank_cache` / `tank/{id}.json`） | 列：`maxHealthFactor / piercingPowerFactor / moduleHealthFactor / damageFactor / armorFactor`；键 `nation:vehicle_stem`；只认 loose 文件（zip 旧副本回退时 `meta.staleCopy=true`）；11.22 Matilda `4.1;2.83;1.6;2.56;3.1`；`unmatched` 不猜、`notInRoster` 4 个（23681/25201/26193/31009）。逐场真实值走回放 `game_mode` / `tier_equalizer`，契约见 [game-data-sources.md](game-data-sources.md) §2.11。**按版本导出**：`tools/export_version_equalizers.py` 写 `data/equalizer/<dataset>.json` + `index.json`（11.21.0.1235 = 644 行 / Matilda 3.64；11.22.0.1379 = 647 行 / 3.1），pack 内 `<pack>/data/equalizer.json` 是该版本权威 sidecar，同时重写 `tank/{id}.json` 与 `data/tank_cache.json` 内嵌字段。 |
 | 4/5 | `data/game_data/{id}.json`（装甲模型 + 碰撞盒） | **客户端解包**：`item_defs/vehicles/{nation}/{model}.xml.dvpl` + `Parameters/{nation}/{model}.yaml.dvpl` | 本身即客户端源 | ✅ 100/100 | 文件定位用 pb `field32`；炮塔/炮管碰撞盒选段用 models.pb 映射（缺回退末位） |
 | 6 | `data/tank_data/{id}.json`（→ 包 `tank/{id}.json`） | **本机 pb + `game_data`**——全链客户端解包 | 本身即客户端源 | ✅ 数据/接线 100% | 顶层 `shells` 与末档配置弹表同源；`configs[]` 含逐炮塔 `turret_plates`/`turret_spaced` 与逐主炮 `gun_plates`/`gun_spaced`（缺失 fail-closed 不回退顶层 `armor_model`）；板/履带精度 **0.01 mm**（`round_armor_mm`）；`collision_boxes` 为 Parameters 代理盒，**不可**用 `collision.glb` AABB 替代（[game-data-sources.md](game-data-sources.md) §2.4）；`configs[].weight` = `hull.weight`；`burst_group_{count,interval}` 仅用于弹夹/连发炮 DPM |
 | 7 | 弹种反解表（包 `data/shellKinds.json`） | 本机自产（`dump-shell-kinds --out data/shell_kinds.json`，须与 pb 同批重导，打包器 fail-closed） | 客户端 `shells.xml <kind>`（4 值闭集） | ✅ 数据/接线 100% | `atgm_heat`→HOLLOW_CHARGE 验证一致；坍缩按 `tank_id` 升序取首个（确定性） |
@@ -44,6 +45,7 @@
 | `shells[].caliber` / `normalization` / `ricochet` | **等效厚度判定输入**：弹径（mm）/ 转正角（°）/ 跳弹临界角（°），2079/2079 全量有值。装甲查看器按弹算 `eff = t / cos(angle − 转正)`，两倍口径规则还会放大转正角（`1.4×norm×caliber/(2t)`）——**缺失即按 0° 兜底 = 判定被静默削弱**。包内 `tank/{id}.json` 顶层弹表与 `/api/shells` 同步同字段（[game-data-sources.md](game-data-sources.md) §2.3）；顶层表与 `configs[]` 同一份 JSON，字段集结构上不可能再漂移 |
 | `armor` | 六面装甲摘要（**顶级**炮塔档位，见 [game-data-sources.md](game-data-sources.md) §2.3） |
 | `view_range` / `turret_traverse_speed` | 视野 / 炮塔转速，**顶级**炮塔 |
+| `equalizer` | Tier Equalizer（并驾齐驱）五系数 `{health, penetration, module_health, damage, armor}`（`data/equalizer.json` 同值；只有客户端 CSV 有该车行才出现）。消费方仅在用户开启/回放模式命中时缩放显示；十级车无 CSV 行但参与模式，系数按 1（无加成），其他等级缺行禁用并提示，不推断系数（[game-data-sources.md](game-data-sources.md) §2.11） |
 | `speed_forward` / `speed_reverse` / `hull_traverse` / `gun_depression` / `gun_elevation` | 机动与俯仰 |
 
 > 派生字段（`pen_max`）由消费方自行聚合，**不在本仓生产**：前端 `tankopediaQuery.js`
@@ -113,7 +115,7 @@
 | `tank/{tank_id}.json` | 742 | #6（由 `tank_data/` 改名；11.21 为 738） |
 | `tank_images/{id}.webp` + `crops.json` | 743 | #9（默认 `@2x` + 展示裁剪框；11.21 为 739） |
 | `game_data/{id}.json` | 742 | #4 / #5（11.21 为 738） |
-| `data/` | **8** | #1 `tanks.pb`、#2 `models.pb`、#3 `tank_cache.json`、#11 `data_version.json`、派生 `tank_names.json`、#7 `shellKinds.json`、`gunMaskSlices.json`、`tankMechanics.json` |
+| `data/` | **9** | #1 `tanks.pb`、#2 `models.pb`、#3 `tank_cache.json`、#11 `data_version.json`、派生 `tank_names.json`、#7 `shellKinds.json`、`gunMaskSlices.json`、`tankMechanics.json`、#3b `equalizer.json`（该 dataset 五系数 sidecar） |
 | `map/{key}/…` | ~776 | #10：36 基础 + 7 变体（共享硬链接）；含 `scenery.glb`（24 场景含骨骼动作/状态切换、荒原动态雾、嵌套与网格流图粒子，见 [game-data-sources.md](game-data-sources.md#地图动作事件和动态雾)）/`ground.webp`/`ground.layers.json`/`terrain.{json,u16.bin}`/`mini.webp`（无运行时消费方，见 [game-data-sources.md](game-data-sources.md) §5.7）/`destructibles.json`/分层 `ground/*.webp`；另含 `decals.json`+`decal_*.webp`（仅 plant）、`grass.{json,bin,glb}`（28 基础 + 7 变体，60k × 12 B/实例）及 33 图主 GLB 内 `MapBorder` |
 | `map/{key}/lighting.json`、`ibl.webp` | 43 + 43 | #10 配套：`export_map_lighting.py`（6 图含 `dynamicLights[]` 共 142 光源）+ `export_map_ibl.py`（~28 KB/图） |
 | `suspension/{id}.json` | 732 | §1b 悬挂数据（11.21 为 728） |
@@ -221,6 +223,7 @@
 | 坦克悬挂 / 地面履带印 | `tools/export_tank_suspension.py`、`tools/export_tank_tread.py` | `data/tank_suspension/`、`data/tank_tread/` → 包 `suspension/`、`tread/` | ✅ |
 | 研发/配置/科技树与预览同步 | `tools/export_research_loadout.py`、`tools/sync_preview_research.py`、`tools/export_augment_icons.py` | `data/research/` → 包 `research/**`；全局图标进 WotbTools `common/research/icons/` | ✅ |
 | 车辆机制 + 官方文案 | `tools/export_tank_mechanics.py`（`test_export_tank_mechanics.py`） | `data/tank_mechanics.json` → 包 `data/tankMechanics.json` + `tank/{id}.json` | ✅ |
+| Tier Equalizer（并驾齐驱）五系数 | `tools/export_equalizer.py`（客户端 `Data/XML/item_defs/vehicles/common/tier_equializer.csv.dvpl`，DVPL type 2 / LZ4；表头五列校验；`nation:vehicle_stem` 经 `data/tank_id_bridge.json` + `tanks.pb` 联 tank_id；坏行 fail-closed）；`tools/export_version_equalizers.py` 逐 dataset 导出；`tools/apply_equalizer_to_pack.py` 原子重写 pack 内嵌字段；单测 `tools/test_export_equalizer.py` / `tools/test_apply_equalizer_to_pack.py` | `data/equalizer.json` + `data/equalizer/<dataset>.json`（`meta` + `tanks`；11.22 647/647、11.21 644/644）→ Rust `TankResolver` 载入并写入 `tank_cache` / `tank/{id}.json` 的 `equalizer`；pack `data/equalizer.json` 供版本 diff | ✅ 数据/接线完成；逐场广播见回放 `game_mode` / `tier_equalizer`，版本比较见 [game-data-sources.md](game-data-sources.md) §2.11 / §5.8 |
 | 动态装甲状态声明 | `tools/extract_armor_states.py` | `data/armor_states.json`（6 车 12 态） | ✅ |
 | 俯视地面合成与归档 | `tools/composite_overhead.py`（常量 `YX` + `ground=true` 世代护栏，`test_overhead_guard.py`）+ `tools/archive_overhead_bake.py` | 写回 `<pack>/map/<key>/ground.webp`；归档至 `release/overhead-bake/` | ✅ |
 | 3D 回放炮声 | `tools/export_gun_sounds.py`（需 `vgmstream-cli` + `soundfile`）+ `tools/export_gun_class.py` | 包内 `sound/wpn/`（77 件） | ✅ |

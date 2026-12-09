@@ -392,6 +392,12 @@ pub(crate) fn tank_data_value(tank_id: u32) -> Value {
     if let Some(hp_top) = info.as_ref().and_then(|i| i.hp_top) {
         value["hp_top"] = json!(hp_top);
     }
+    // Tier Equalizer（并驾齐驱）五系数：客户端 `tier_equializer.csv.dvpl` 的原生表，
+    // 由 `data/equalizer.json` 侧车载入。只有 CSV 有该车的行才输出字段（缺省 = 不可用，
+    // 消费方据此禁用开关，不能把 0/1 当默认值猜）。
+    if let Some(equalizer) = info.as_ref().and_then(|i| i.equalizer) {
+        value["equalizer"] = json!(equalizer);
+    }
     // 逐车机制（客户端 `3d/Tanks/Parameters/*.yaml` 的 `mechanics:` 原清单）。
     // 机制是车级语义（不随炮塔/炮配置变化），只放顶层；无机制的车省略字段。
     if let Some(mechanics) = tank_mechanics(tank_id) {

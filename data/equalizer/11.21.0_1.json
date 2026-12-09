@@ -1,0 +1,4525 @@
+{
+  "meta": {
+    "source": "XML/item_defs/vehicles/common/tier_equializer.csv.dvpl",
+    "sha256": "0e04f33c1cd50fe20b23c075b9da490c29eb20785e7a6988ba2ea4f1d4b8c860",
+    "clientVersion": "11.21.0.1235_7376187",
+    "rows": 644,
+    "matched": 644,
+    "unmatched": [],
+    "notInRoster": [
+      25201
+    ],
+    "staleCopy": false,
+    "datasetId": "11.21.0_1"
+  },
+  "tanks": {
+    "1": {
+      "health": 2.7,
+      "penetration": 2.01,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "17": {
+      "health": 2.7,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.13
+    },
+    "33": {
+      "health": 3.2,
+      "penetration": 2.35,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "49": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "113": {
+      "health": 1.8,
+      "penetration": 1.74,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.61
+    },
+    "257": {
+      "health": 3.2,
+      "penetration": 1.99,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.12
+    },
+    "289": {
+      "health": 4.4,
+      "penetration": 4.29,
+      "module_health": 2.7,
+      "damage": 4.23,
+      "armor": 5.89
+    },
+    "321": {
+      "health": 3.7,
+      "penetration": 3.64,
+      "module_health": 2.2,
+      "damage": 3.0,
+      "armor": 5.52
+    },
+    "337": {
+      "health": 6.5,
+      "penetration": 3.84,
+      "module_health": 2.2,
+      "damage": 3.8,
+      "armor": 12.37
+    },
+    "353": {
+      "health": 4.4,
+      "penetration": 4.62,
+      "module_health": 2.5,
+      "damage": 4.09,
+      "armor": 6.52
+    },
+    "513": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.62
+    },
+    "529": {
+      "health": 1.7,
+      "penetration": 1.3,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.62
+    },
+    "593": {
+      "health": 1.9,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 2.01
+    },
+    "625": {
+      "health": 1.9,
+      "penetration": 1.8,
+      "module_health": 1.5,
+      "damage": 1.54,
+      "armor": 1.9
+    },
+    "641": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.17
+    },
+    "769": {
+      "health": 3.6,
+      "penetration": 2.98,
+      "module_health": 2.1,
+      "damage": 3.06,
+      "armor": 5.51
+    },
+    "785": {
+      "health": 4.4,
+      "penetration": 4.9,
+      "module_health": 2.7,
+      "damage": 3.94,
+      "armor": 6.05
+    },
+    "801": {
+      "health": 2.1,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.58,
+      "armor": 1.8
+    },
+    "817": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "849": {
+      "health": 4.1,
+      "penetration": 2.83,
+      "module_health": 1.6,
+      "damage": 2.56,
+      "armor": 3.64
+    },
+    "865": {
+      "health": 5.7,
+      "penetration": 5.36,
+      "module_health": 3.3,
+      "damage": 5.99,
+      "armor": 8.2
+    },
+    "881": {
+      "health": 1.5,
+      "penetration": 1.62,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "897": {
+      "health": 1.3,
+      "penetration": 1.21,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "1025": {
+      "health": 4.3,
+      "penetration": 4.71,
+      "module_health": 2.7,
+      "damage": 4.18,
+      "armor": 6.52
+    },
+    "1041": {
+      "health": 3.2,
+      "penetration": 1.93,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.12
+    },
+    "1057": {
+      "health": 2.7,
+      "penetration": 1.98,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "1073": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "1089": {
+      "health": 4.1,
+      "penetration": 2.8,
+      "module_health": 1.6,
+      "damage": 2.54,
+      "armor": 2.72
+    },
+    "1105": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.94
+    },
+    "1121": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "1137": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.62
+    },
+    "1153": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "1297": {
+      "health": 1.5,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "1313": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.84
+    },
+    "1361": {
+      "health": 2.1,
+      "penetration": 1.73,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.77
+    },
+    "1377": {
+      "health": 2.6,
+      "penetration": 2.02,
+      "module_health": 1.7,
+      "damage": 1.94,
+      "armor": 2.12
+    },
+    "1393": {
+      "health": 1.7,
+      "penetration": 1.41,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.62
+    },
+    "1409": {
+      "health": 1.9,
+      "penetration": 1.74,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.82
+    },
+    "1537": {
+      "health": 3.0,
+      "penetration": 2.85,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 3.09
+    },
+    "1553": {
+      "health": 2.1,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.49,
+      "armor": 1.8
+    },
+    "1569": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "1585": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "1601": {
+      "health": 4.3,
+      "penetration": 4.62,
+      "module_health": 2.7,
+      "damage": 3.8,
+      "armor": 6.52
+    },
+    "1617": {
+      "health": 2.6,
+      "penetration": 2.28,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "1633": {
+      "health": 3.0,
+      "penetration": 2.72,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 3.24
+    },
+    "1649": {
+      "health": 1.8,
+      "penetration": 1.59,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "1665": {
+      "health": 3.1,
+      "penetration": 2.69,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 2.32
+    },
+    "1809": {
+      "health": 3.7,
+      "penetration": 2.6,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 3.47
+    },
+    "1825": {
+      "health": 5.5,
+      "penetration": 5.28,
+      "module_health": 3.3,
+      "damage": 6.76,
+      "armor": 7.39
+    },
+    "1841": {
+      "health": 1.1,
+      "penetration": 1.09,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.17
+    },
+    "1857": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.5,
+      "damage": 1.11,
+      "armor": 1.22
+    },
+    "1889": {
+      "health": 1.9,
+      "penetration": 1.61,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.9
+    },
+    "1905": {
+      "health": 1.3,
+      "penetration": 1.28,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "1921": {
+      "health": 2.7,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.11
+    },
+    "2049": {
+      "health": 3.1,
+      "penetration": 2.72,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 3.0
+    },
+    "2065": {
+      "health": 5.5,
+      "penetration": 5.28,
+      "module_health": 3.3,
+      "damage": 6.67,
+      "armor": 6.81
+    },
+    "2097": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.14
+    },
+    "2129": {
+      "health": 2.7,
+      "penetration": 1.83,
+      "module_health": 2.3,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "2145": {
+      "health": 3.6,
+      "penetration": 3.8,
+      "module_health": 2.2,
+      "damage": 3.2,
+      "armor": 5.54
+    },
+    "2161": {
+      "health": 1.8,
+      "penetration": 1.5,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "2177": {
+      "health": 3.6,
+      "penetration": 3.57,
+      "module_health": 2.1,
+      "damage": 3.12,
+      "armor": 5.56
+    },
+    "2305": {
+      "health": 1.8,
+      "penetration": 2.0,
+      "module_health": 1.4,
+      "damage": 1.38,
+      "armor": 1.61
+    },
+    "2321": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.78
+    },
+    "2353": {
+      "health": 5.5,
+      "penetration": 5.07,
+      "module_health": 3.3,
+      "damage": 7.05,
+      "armor": 8.8
+    },
+    "2369": {
+      "health": 4.2,
+      "penetration": 2.95,
+      "module_health": 1.9,
+      "damage": 3.18,
+      "armor": 5.52
+    },
+    "2385": {
+      "health": 4.9,
+      "penetration": 3.9,
+      "module_health": 1.9,
+      "damage": 2.88,
+      "armor": 5.74
+    },
+    "2401": {
+      "health": 3.8,
+      "penetration": 4.07,
+      "module_health": 2.1,
+      "damage": 2.67,
+      "armor": 5.71
+    },
+    "2433": {
+      "health": 4.3,
+      "penetration": 4.29,
+      "module_health": 2.7,
+      "damage": 4.28,
+      "armor": 7.66
+    },
+    "2561": {
+      "health": 1.9,
+      "penetration": 1.71,
+      "module_health": 1.5,
+      "damage": 1.58,
+      "armor": 1.87
+    },
+    "2577": {
+      "health": 3.2,
+      "penetration": 1.75,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "2593": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.17
+    },
+    "2609": {
+      "health": 1.9,
+      "penetration": 1.86,
+      "module_health": 1.6,
+      "damage": 1.57,
+      "armor": 2.35
+    },
+    "2625": {
+      "health": 2.1,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.53,
+      "armor": 1.82
+    },
+    "2657": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "2689": {
+      "health": 5.5,
+      "penetration": 5.07,
+      "module_health": 3.3,
+      "damage": 6.16,
+      "armor": 8.8
+    },
+    "2817": {
+      "health": 2.3,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.6,
+      "armor": 1.82
+    },
+    "2849": {
+      "health": 1.3,
+      "penetration": 1.07,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "2865": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "2881": {
+      "health": 3.0,
+      "penetration": 2.88,
+      "module_health": 1.9,
+      "damage": 2.52,
+      "armor": 3.53
+    },
+    "2897": {
+      "health": 3.3,
+      "penetration": 1.8,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "2913": {
+      "health": 2.9,
+      "penetration": 2.71,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 1.0
+    },
+    "2945": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "3073": {
+      "health": 3.8,
+      "penetration": 4.32,
+      "module_health": 2.1,
+      "damage": 2.83,
+      "armor": 5.6
+    },
+    "3105": {
+      "health": 3.0,
+      "penetration": 2.38,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 3.13
+    },
+    "3121": {
+      "health": 2.9,
+      "penetration": 2.91,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 3.47
+    },
+    "3137": {
+      "health": 1.4,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "3153": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.62
+    },
+    "3201": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.14
+    },
+    "3345": {
+      "health": 3.6,
+      "penetration": 3.88,
+      "module_health": 2.1,
+      "damage": 3.05,
+      "armor": 5.58
+    },
+    "3361": {
+      "health": 3.3,
+      "penetration": 2.0,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "3377": {
+      "health": 1.6,
+      "penetration": 1.52,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "3425": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.24
+    },
+    "3457": {
+      "health": 1.3,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "3585": {
+      "health": 2.1,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.55,
+      "armor": 1.81
+    },
+    "3601": {
+      "health": 5.5,
+      "penetration": 4.33,
+      "module_health": 2.2,
+      "damage": 4.49,
+      "armor": 8.8
+    },
+    "3633": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.61
+    },
+    "3697": {
+      "health": 1.7,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.34,
+      "armor": 1.62
+    },
+    "3713": {
+      "health": 1.9,
+      "penetration": 1.67,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.9
+    },
+    "3857": {
+      "health": 1.8,
+      "penetration": 1.37,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.62
+    },
+    "3873": {
+      "health": 1.7,
+      "penetration": 1.32,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "3889": {
+      "health": 1.4,
+      "penetration": 1.22,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "3905": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.17
+    },
+    "3921": {
+      "health": 1.3,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "3953": {
+      "health": 1.1,
+      "penetration": 1.1,
+      "module_health": 1.4,
+      "damage": 1.09,
+      "armor": 1.16
+    },
+    "3969": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "4113": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "4193": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.13
+    },
+    "4225": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.12
+    },
+    "4353": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.34,
+      "armor": 1.35
+    },
+    "4369": {
+      "health": 3.7,
+      "penetration": 3.69,
+      "module_health": 2.2,
+      "damage": 3.26,
+      "armor": 5.49
+    },
+    "4385": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "4401": {
+      "health": 3.7,
+      "penetration": 3.71,
+      "module_health": 2.2,
+      "damage": 3.13,
+      "armor": 5.56
+    },
+    "4433": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.13
+    },
+    "4449": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.61
+    },
+    "4465": {
+      "health": 1.6,
+      "penetration": 1.66,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "4609": {
+      "health": 5.5,
+      "penetration": 5.07,
+      "module_health": 3.3,
+      "damage": 6.16,
+      "armor": 8.2
+    },
+    "4657": {
+      "health": 2.7,
+      "penetration": 2.1,
+      "module_health": 1.7,
+      "damage": 1.97,
+      "armor": 2.12
+    },
+    "4689": {
+      "health": 2.1,
+      "penetration": 1.7,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.76
+    },
+    "4705": {
+      "health": 1.9,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 2.01
+    },
+    "4721": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.62
+    },
+    "4737": {
+      "health": 1.3,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "4881": {
+      "health": 3.7,
+      "penetration": 3.09,
+      "module_health": 2.1,
+      "damage": 2.98,
+      "armor": 5.58
+    },
+    "4897": {
+      "health": 3.6,
+      "penetration": 4.29,
+      "module_health": 2.2,
+      "damage": 2.93,
+      "armor": 5.54
+    },
+    "4913": {
+      "health": 1.9,
+      "penetration": 1.77,
+      "module_health": 1.6,
+      "damage": 1.57,
+      "armor": 2.24
+    },
+    "4929": {
+      "health": 1.4,
+      "penetration": 1.37,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "4945": {
+      "health": 2.9,
+      "penetration": 1.85,
+      "module_health": 1.9,
+      "damage": 2.53,
+      "armor": 3.37
+    },
+    "4961": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "4977": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "4993": {
+      "health": 1.9,
+      "penetration": 1.74,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.82
+    },
+    "5121": {
+      "health": 5.5,
+      "penetration": 3.99,
+      "module_health": 2.2,
+      "damage": 3.99,
+      "armor": 8.51
+    },
+    "5137": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "5153": {
+      "health": 3.7,
+      "penetration": 3.48,
+      "module_health": 2.1,
+      "damage": 2.94,
+      "armor": 5.57
+    },
+    "5169": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.86
+    },
+    "5185": {
+      "health": 1.7,
+      "penetration": 1.61,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "5201": {
+      "health": 4.4,
+      "penetration": 4.9,
+      "module_health": 2.7,
+      "damage": 3.96,
+      "armor": 9.12
+    },
+    "5217": {
+      "health": 1.8,
+      "penetration": 1.37,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.62
+    },
+    "5233": {
+      "health": 1.6,
+      "penetration": 1.76,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "5249": {
+      "health": 1.9,
+      "penetration": 1.57,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.92
+    },
+    "5377": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "5393": {
+      "health": 2.8,
+      "penetration": 2.9,
+      "module_health": 2.3,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "5409": {
+      "health": 3.1,
+      "penetration": 2.38,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 2.98
+    },
+    "5441": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.19
+    },
+    "5457": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "5473": {
+      "health": 3.2,
+      "penetration": 2.37,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "5489": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "5665": {
+      "health": 4.6,
+      "penetration": 5.0,
+      "module_health": 2.5,
+      "damage": 4.23,
+      "armor": 7.11
+    },
+    "5713": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.15
+    },
+    "5729": {
+      "health": 2.1,
+      "penetration": 1.73,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.8
+    },
+    "5745": {
+      "health": 1.9,
+      "penetration": 1.85,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.94
+    },
+    "5761": {
+      "health": 1.1,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.19
+    },
+    "5889": {
+      "health": 1.7,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.62
+    },
+    "5921": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "5937": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.1,
+      "armor": 1.16
+    },
+    "5953": {
+      "health": 4.4,
+      "penetration": 4.29,
+      "module_health": 2.7,
+      "damage": 4.15,
+      "armor": 5.95
+    },
+    "5969": {
+      "health": 1.3,
+      "penetration": 1.12,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "5985": {
+      "health": 1.7,
+      "penetration": 1.41,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.62
+    },
+    "6001": {
+      "health": 1.5,
+      "penetration": 1.66,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "6017": {
+      "health": 1.3,
+      "penetration": 1.12,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "6161": {
+      "health": 2.9,
+      "penetration": 2.94,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 2.2
+    },
+    "6177": {
+      "health": 5.5,
+      "penetration": 4.48,
+      "module_health": 2.2,
+      "damage": 4.43,
+      "armor": 5.65
+    },
+    "6193": {
+      "health": 1.3,
+      "penetration": 1.37,
+      "module_health": 1.5,
+      "damage": 1.13,
+      "armor": 1.17
+    },
+    "6241": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "6257": {
+      "health": 1.5,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "6273": {
+      "health": 1.5,
+      "penetration": 1.45,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.61
+    },
+    "6401": {
+      "health": 4.2,
+      "penetration": 3.6,
+      "module_health": 1.9,
+      "damage": 3.18,
+      "armor": 5.56
+    },
+    "6417": {
+      "health": 2.7,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "6433": {
+      "health": 4.1,
+      "penetration": 13.5,
+      "module_health": 1.9,
+      "damage": 2.78,
+      "armor": 5.78
+    },
+    "6465": {
+      "health": 1.9,
+      "penetration": 1.64,
+      "module_health": 1.6,
+      "damage": 1.6,
+      "armor": 2.02
+    },
+    "6481": {
+      "health": 3.0,
+      "penetration": 3.0,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 2.68
+    },
+    "6497": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.13
+    },
+    "6529": {
+      "health": 1.9,
+      "penetration": 1.83,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 2.02
+    },
+    "6657": {
+      "health": 1.5,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "6673": {
+      "health": 4.2,
+      "penetration": 3.01,
+      "module_health": 1.9,
+      "damage": 3.18,
+      "armor": 5.54
+    },
+    "6705": {
+      "health": 4.3,
+      "penetration": 4.29,
+      "module_health": 2.7,
+      "damage": 3.99,
+      "armor": 4.88
+    },
+    "6721": {
+      "health": 3.2,
+      "penetration": 1.91,
+      "module_health": 1.5,
+      "damage": 1.95,
+      "armor": 2.13
+    },
+    "6785": {
+      "health": 1.1,
+      "penetration": 1.07,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.19
+    },
+    "6913": {
+      "health": 4.0,
+      "penetration": 2.48,
+      "module_health": 1.8,
+      "damage": 2.53,
+      "armor": 3.05
+    },
+    "6945": {
+      "health": 3.2,
+      "penetration": 2.18,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "6961": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "6977": {
+      "health": 1.6,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "6993": {
+      "health": 5.9,
+      "penetration": 5.88,
+      "module_health": 3.3,
+      "damage": 5.32,
+      "armor": 8.2
+    },
+    "7009": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "7025": {
+      "health": 1.7,
+      "penetration": 1.41,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.62
+    },
+    "7041": {
+      "health": 1.9,
+      "penetration": 1.67,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.9
+    },
+    "7185": {
+      "health": 1.9,
+      "penetration": 1.61,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.81
+    },
+    "7201": {
+      "health": 2.1,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.85
+    },
+    "7217": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "7265": {
+      "health": 2.1,
+      "penetration": 1.73,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.8
+    },
+    "7281": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.61
+    },
+    "7425": {
+      "health": 1.6,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.38,
+      "armor": 1.35
+    },
+    "7441": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.18,
+      "armor": 1.13
+    },
+    "7473": {
+      "health": 1.8,
+      "penetration": 1.48,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "7505": {
+      "health": 3.7,
+      "penetration": 3.82,
+      "module_health": 2.2,
+      "damage": 3.05,
+      "armor": 5.52
+    },
+    "7521": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "7537": {
+      "health": 3.2,
+      "penetration": 2.6,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "7553": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.18,
+      "armor": 1.13
+    },
+    "7697": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "7713": {
+      "health": 4.0,
+      "penetration": 2.38,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 3.13
+    },
+    "7729": {
+      "health": 2.1,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 1.73
+    },
+    "7745": {
+      "health": 5.5,
+      "penetration": 4.37,
+      "module_health": 2.2,
+      "damage": 4.49,
+      "armor": 8.51
+    },
+    "7761": {
+      "health": 4.4,
+      "penetration": 4.9,
+      "module_health": 2.5,
+      "damage": 4.26,
+      "armor": 6.52
+    },
+    "7777": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "7793": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.62
+    },
+    "7809": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.35
+    },
+    "7937": {
+      "health": 1.1,
+      "penetration": 1.1,
+      "module_health": 1.4,
+      "damage": 1.09,
+      "armor": 1.16
+    },
+    "7953": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.04,
+      "armor": 1.12
+    },
+    "7985": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "8001": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.34
+    },
+    "8017": {
+      "health": 4.3,
+      "penetration": 2.68,
+      "module_health": 1.9,
+      "damage": 2.43,
+      "armor": 5.48
+    },
+    "8049": {
+      "health": 2.7,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "8065": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.83
+    },
+    "8193": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.13
+    },
+    "8209": {
+      "health": 2.9,
+      "penetration": 2.78,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 3.65
+    },
+    "8225": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "8241": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.15,
+      "armor": 1.13
+    },
+    "8257": {
+      "health": 4.2,
+      "penetration": 2.79,
+      "module_health": 1.9,
+      "damage": 2.68,
+      "armor": 5.95
+    },
+    "8273": {
+      "health": 5.5,
+      "penetration": 4.89,
+      "module_health": 2.2,
+      "damage": 3.99,
+      "armor": 11.07
+    },
+    "8289": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.22,
+      "armor": 1.35
+    },
+    "8305": {
+      "health": 1.7,
+      "penetration": 1.41,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "8321": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "8465": {
+      "health": 1.3,
+      "penetration": 1.21,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "8529": {
+      "health": 1.4,
+      "penetration": 1.19,
+      "module_health": 1.4,
+      "damage": 1.19,
+      "armor": 1.35
+    },
+    "8561": {
+      "health": 1.9,
+      "penetration": 1.64,
+      "module_health": 1.6,
+      "damage": 1.6,
+      "armor": 2.02
+    },
+    "8577": {
+      "health": 1.3,
+      "penetration": 1.22,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "8737": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.12
+    },
+    "8753": {
+      "health": 1.7,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.24,
+      "armor": 1.61
+    },
+    "8785": {
+      "health": 3.2,
+      "penetration": 2.45,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "8801": {
+      "health": 3.3,
+      "penetration": 2.04,
+      "module_health": 1.5,
+      "damage": 1.95,
+      "armor": 2.13
+    },
+    "8817": {
+      "health": 2.8,
+      "penetration": 1.83,
+      "module_health": 2.3,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "8833": {
+      "health": 1.9,
+      "penetration": 1.83,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 2.02
+    },
+    "8961": {
+      "health": 1.5,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "8993": {
+      "health": 1.1,
+      "penetration": 1.08,
+      "module_health": 1.4,
+      "damage": 1.09,
+      "armor": 1.17
+    },
+    "9009": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 2.04
+    },
+    "9041": {
+      "health": 3.7,
+      "penetration": 2.93,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 1.0
+    },
+    "9073": {
+      "health": 1.3,
+      "penetration": 1.2,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "9089": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "9217": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "9249": {
+      "health": 1.7,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "9313": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.13
+    },
+    "9329": {
+      "health": 2.1,
+      "penetration": 1.71,
+      "module_health": 1.4,
+      "damage": 1.56,
+      "armor": 1.79
+    },
+    "9345": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "9505": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.13
+    },
+    "9521": {
+      "health": 1.3,
+      "penetration": 1.21,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "9553": {
+      "health": 2.0,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 1.76
+    },
+    "9569": {
+      "health": 1.7,
+      "penetration": 1.45,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.6
+    },
+    "9601": {
+      "health": 1.5,
+      "penetration": 1.56,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "9745": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.14
+    },
+    "9761": {
+      "health": 1.9,
+      "penetration": 1.73,
+      "module_health": 1.6,
+      "damage": 1.55,
+      "armor": 2.36
+    },
+    "9777": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.19,
+      "armor": 1.13
+    },
+    "9793": {
+      "health": 3.7,
+      "penetration": 2.75,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 3.62
+    },
+    "9809": {
+      "health": 2.1,
+      "penetration": 1.48,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 1.79
+    },
+    "9825": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "9841": {
+      "health": 2.0,
+      "penetration": 1.68,
+      "module_health": 1.6,
+      "damage": 1.56,
+      "armor": 2.21
+    },
+    "9857": {
+      "health": 1.7,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "9985": {
+      "health": 1.5,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "10001": {
+      "health": 1.9,
+      "penetration": 1.53,
+      "module_health": 1.6,
+      "damage": 1.58,
+      "armor": 1.95
+    },
+    "10017": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.8
+    },
+    "10033": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.5,
+      "damage": 1.11,
+      "armor": 1.24
+    },
+    "10049": {
+      "health": 3.2,
+      "penetration": 2.07,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "10065": {
+      "health": 1.7,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.62
+    },
+    "10081": {
+      "health": 2.1,
+      "penetration": 2.08,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.78
+    },
+    "10097": {
+      "health": 3.2,
+      "penetration": 2.27,
+      "module_health": 1.5,
+      "damage": 1.95,
+      "armor": 2.13
+    },
+    "10241": {
+      "health": 1.7,
+      "penetration": 1.35,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "10257": {
+      "health": 1.1,
+      "penetration": 1.09,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.15
+    },
+    "10273": {
+      "health": 4.0,
+      "penetration": 2.73,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 2.87
+    },
+    "10337": {
+      "health": 1.1,
+      "penetration": 1.08,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.18
+    },
+    "10353": {
+      "health": 1.7,
+      "penetration": 1.39,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "10497": {
+      "health": 2.4,
+      "penetration": 2.25,
+      "module_health": 1.4,
+      "damage": 1.52,
+      "armor": 1.85
+    },
+    "10513": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "10529": {
+      "health": 3.2,
+      "penetration": 2.18,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.08
+    },
+    "10545": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.6,
+      "damage": 1.56,
+      "armor": 2.24
+    },
+    "10609": {
+      "health": 1.5,
+      "penetration": 1.56,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "10625": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.19,
+      "armor": 1.13
+    },
+    "10753": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.13
+    },
+    "10769": {
+      "health": 1.7,
+      "penetration": 1.3,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.62
+    },
+    "10801": {
+      "health": 2.1,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 2.02
+    },
+    "10817": {
+      "health": 1.7,
+      "penetration": 1.45,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.61
+    },
+    "10865": {
+      "health": 1.3,
+      "penetration": 1.25,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "10881": {
+      "health": 1.4,
+      "penetration": 1.2,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "11009": {
+      "health": 1.4,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "11025": {
+      "health": 1.8,
+      "penetration": 1.31,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "11041": {
+      "health": 1.7,
+      "penetration": 1.4,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.61
+    },
+    "11073": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.14
+    },
+    "11121": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.14
+    },
+    "11137": {
+      "health": 1.7,
+      "penetration": 1.4,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.62
+    },
+    "11265": {
+      "health": 2.1,
+      "penetration": 1.55,
+      "module_health": 1.4,
+      "damage": 1.59,
+      "armor": 1.82
+    },
+    "11297": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "11313": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.65
+    },
+    "11377": {
+      "health": 1.5,
+      "penetration": 1.62,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "11393": {
+      "health": 2.0,
+      "penetration": 1.59,
+      "module_health": 1.4,
+      "damage": 1.53,
+      "armor": 1.8
+    },
+    "11521": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.15
+    },
+    "11537": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "11553": {
+      "health": 2.1,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 2.99
+    },
+    "11569": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.19,
+      "armor": 1.13
+    },
+    "11585": {
+      "health": 2.0,
+      "penetration": 1.59,
+      "module_health": 1.4,
+      "damage": 1.52,
+      "armor": 1.82
+    },
+    "11633": {
+      "health": 1.7,
+      "penetration": 1.42,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.61
+    },
+    "11649": {
+      "health": 3.2,
+      "penetration": 1.98,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "11777": {
+      "health": 3.2,
+      "penetration": 2.11,
+      "module_health": 1.5,
+      "damage": 1.95,
+      "armor": 2.13
+    },
+    "11793": {
+      "health": 2.0,
+      "penetration": 1.51,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 2.24
+    },
+    "11809": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "11889": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "11905": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.5,
+      "damage": 1.58,
+      "armor": 1.82
+    },
+    "12033": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.03,
+      "armor": 1.14
+    },
+    "12065": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "12081": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.2,
+      "armor": 1.16
+    },
+    "12097": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "12145": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.18
+    },
+    "12321": {
+      "health": 3.0,
+      "penetration": 2.72,
+      "module_health": 1.9,
+      "damage": 2.52,
+      "armor": 3.24
+    },
+    "12337": {
+      "health": 1.6,
+      "penetration": 1.46,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.62
+    },
+    "12417": {
+      "health": 1.3,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "12545": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.12
+    },
+    "12593": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "12657": {
+      "health": 1.6,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "12673": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.12
+    },
+    "12913": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "12929": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.15
+    },
+    "13073": {
+      "health": 3.8,
+      "penetration": 2.9,
+      "module_health": 2.1,
+      "damage": 2.85,
+      "armor": 5.55
+    },
+    "13105": {
+      "health": 1.2,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.13
+    },
+    "13169": {
+      "health": 4.1,
+      "penetration": 2.58,
+      "module_health": 1.6,
+      "damage": 2.54,
+      "armor": 3.71
+    },
+    "13329": {
+      "health": 3.7,
+      "penetration": 2.52,
+      "module_health": 1.6,
+      "damage": 2.52,
+      "armor": 3.03
+    },
+    "13345": {
+      "health": 1.3,
+      "penetration": 1.2,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "13425": {
+      "health": 3.2,
+      "penetration": 1.97,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "13441": {
+      "health": 1.9,
+      "penetration": 1.83,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 2.02
+    },
+    "13617": {
+      "health": 1.3,
+      "penetration": 1.37,
+      "module_health": 1.5,
+      "damage": 1.32,
+      "armor": 1.35
+    },
+    "13681": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.84
+    },
+    "13697": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "13841": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "13873": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.14
+    },
+    "13937": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "13953": {
+      "health": 1.7,
+      "penetration": 1.43,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "14097": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.84
+    },
+    "14145": {
+      "health": 2.8,
+      "penetration": 1.97,
+      "module_health": 2.3,
+      "damage": 2.31,
+      "armor": 2.09
+    },
+    "14193": {
+      "health": 1.8,
+      "penetration": 1.37,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "14209": {
+      "health": 2.2,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.56,
+      "armor": 1.78
+    },
+    "14385": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.08,
+      "armor": 1.13
+    },
+    "14449": {
+      "health": 1.4,
+      "penetration": 1.3,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "14465": {
+      "health": 2.6,
+      "penetration": 2.28,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "14625": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "14705": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.15,
+      "armor": 1.14
+    },
+    "14721": {
+      "health": 1.3,
+      "penetration": 1.14,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "14865": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.21
+    },
+    "14961": {
+      "health": 1.5,
+      "penetration": 1.63,
+      "module_health": 1.4,
+      "damage": 1.34,
+      "armor": 1.61
+    },
+    "15137": {
+      "health": 1.9,
+      "penetration": 1.81,
+      "module_health": 1.6,
+      "damage": 1.57,
+      "armor": 2.27
+    },
+    "15217": {
+      "health": 2.1,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.59,
+      "armor": 1.86
+    },
+    "15233": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.21
+    },
+    "15393": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.16
+    },
+    "15409": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "15441": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "15473": {
+      "health": 1.6,
+      "penetration": 1.55,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "15489": {
+      "health": 1.3,
+      "penetration": 1.31,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "15649": {
+      "health": 1.6,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.6
+    },
+    "15729": {
+      "health": 1.3,
+      "penetration": 1.18,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "15745": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "15889": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.91
+    },
+    "15937": {
+      "health": 5.5,
+      "penetration": 5.28,
+      "module_health": 3.3,
+      "damage": 6.76,
+      "armor": 7.8
+    },
+    "15953": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.61
+    },
+    "15985": {
+      "health": 1.3,
+      "penetration": 1.32,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "16001": {
+      "health": 1.9,
+      "penetration": 1.57,
+      "module_health": 1.5,
+      "damage": 1.58,
+      "armor": 1.94
+    },
+    "16145": {
+      "health": 3.0,
+      "penetration": 1.61,
+      "module_health": 1.5,
+      "damage": 1.98,
+      "armor": 2.08
+    },
+    "16193": {
+      "health": 1.3,
+      "penetration": 1.23,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.34
+    },
+    "16241": {
+      "health": 1.6,
+      "penetration": 1.46,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "16257": {
+      "health": 2.2,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.79
+    },
+    "16401": {
+      "health": 1.2,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.19
+    },
+    "16449": {
+      "health": 1.6,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "16497": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.62
+    },
+    "16513": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.34
+    },
+    "16641": {
+      "health": 2.0,
+      "penetration": 1.79,
+      "module_health": 1.6,
+      "damage": 1.56,
+      "armor": 2.06
+    },
+    "16657": {
+      "health": 1.6,
+      "penetration": 1.26,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.33
+    },
+    "16673": {
+      "health": 1.9,
+      "penetration": 1.73,
+      "module_health": 1.6,
+      "damage": 1.55,
+      "armor": 2.21
+    },
+    "16705": {
+      "health": 1.4,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "16753": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "16769": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "17009": {
+      "health": 1.2,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.14
+    },
+    "17025": {
+      "health": 1.3,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "17169": {
+      "health": 3.6,
+      "penetration": 3.2,
+      "module_health": 2.2,
+      "damage": 4.05,
+      "armor": 5.74
+    },
+    "17217": {
+      "health": 2.1,
+      "penetration": 1.53,
+      "module_health": 1.4,
+      "damage": 1.58,
+      "armor": 1.81
+    },
+    "17233": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.2
+    },
+    "17265": {
+      "health": 1.5,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "17281": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.18,
+      "armor": 1.13
+    },
+    "17425": {
+      "health": 3.1,
+      "penetration": 2.43,
+      "module_health": 1.9,
+      "damage": 2.54,
+      "armor": 3.09
+    },
+    "17473": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "17489": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.34
+    },
+    "17521": {
+      "health": 1.6,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.61
+    },
+    "17537": {
+      "health": 1.6,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "17729": {
+      "health": 1.4,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.14
+    },
+    "17777": {
+      "health": 1.3,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "17953": {
+      "health": 1.6,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "17985": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.89
+    },
+    "18033": {
+      "health": 1.5,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "18177": {
+      "health": 1.4,
+      "penetration": 1.34,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "18209": {
+      "health": 1.4,
+      "penetration": 1.53,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "18241": {
+      "health": 1.3,
+      "penetration": 1.28,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.34
+    },
+    "18257": {
+      "health": 1.8,
+      "penetration": 1.35,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "18289": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "18305": {
+      "health": 3.2,
+      "penetration": 2.13,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "18433": {
+      "health": 1.6,
+      "penetration": 1.56,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "18449": {
+      "health": 1.4,
+      "penetration": 1.3,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.33
+    },
+    "18497": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.34
+    },
+    "18513": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.5,
+      "damage": 1.32,
+      "armor": 1.35
+    },
+    "18545": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.06,
+      "armor": 1.18
+    },
+    "18561": {
+      "health": 2.0,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.52,
+      "armor": 1.76
+    },
+    "18689": {
+      "health": 3.8,
+      "penetration": 3.41,
+      "module_health": 2.1,
+      "damage": 3.43,
+      "armor": 5.49
+    },
+    "18753": {
+      "health": 1.6,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "18769": {
+      "health": 1.3,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "18801": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.18
+    },
+    "18817": {
+      "health": 1.7,
+      "penetration": 1.43,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.62
+    },
+    "18945": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "18961": {
+      "health": 1.7,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.58
+    },
+    "19009": {
+      "health": 1.9,
+      "penetration": 1.64,
+      "module_health": 1.6,
+      "damage": 1.6,
+      "armor": 2.02
+    },
+    "19025": {
+      "health": 1.3,
+      "penetration": 1.12,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "19057": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.15
+    },
+    "19073": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "19233": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "19265": {
+      "health": 2.1,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.52,
+      "armor": 1.83
+    },
+    "19313": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "19329": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.12
+    },
+    "19473": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "19489": {
+      "health": 1.4,
+      "penetration": 1.2,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "19521": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.5,
+      "damage": 1.1,
+      "armor": 1.22
+    },
+    "19569": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.12
+    },
+    "19713": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.84
+    },
+    "19729": {
+      "health": 2.1,
+      "penetration": 1.68,
+      "module_health": 1.4,
+      "damage": 1.55,
+      "armor": 1.85
+    },
+    "19745": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "19777": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "19793": {
+      "health": 1.1,
+      "penetration": 1.0,
+      "module_health": 1.5,
+      "damage": 1.11,
+      "armor": 1.2
+    },
+    "19841": {
+      "health": 1.5,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "19985": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.33
+    },
+    "20001": {
+      "health": 1.1,
+      "penetration": 1.1,
+      "module_health": 1.5,
+      "damage": 1.2,
+      "armor": 1.2
+    },
+    "20033": {
+      "health": 1.1,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.09,
+      "armor": 1.22
+    },
+    "20049": {
+      "health": 1.4,
+      "penetration": 1.07,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "20081": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.12
+    },
+    "20289": {
+      "health": 2.1,
+      "penetration": 1.59,
+      "module_health": 1.4,
+      "damage": 1.51,
+      "armor": 1.82
+    },
+    "20305": {
+      "health": 1.3,
+      "penetration": 1.12,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "20337": {
+      "health": 1.4,
+      "penetration": 1.24,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "20481": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "20497": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "20513": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "20545": {
+      "health": 3.2,
+      "penetration": 2.0,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "20561": {
+      "health": 1.4,
+      "penetration": 1.18,
+      "module_health": 1.4,
+      "damage": 1.22,
+      "armor": 1.35
+    },
+    "20593": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "20737": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.34
+    },
+    "20753": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.18,
+      "armor": 1.12
+    },
+    "20769": {
+      "health": 1.3,
+      "penetration": 1.27,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "20801": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.16
+    },
+    "20817": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.94
+    },
+    "20849": {
+      "health": 1.1,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.15
+    },
+    "20993": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.17,
+      "armor": 1.14
+    },
+    "21009": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "21025": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "21073": {
+      "health": 2.0,
+      "penetration": 1.56,
+      "module_health": 1.4,
+      "damage": 1.52,
+      "armor": 1.77
+    },
+    "21105": {
+      "health": 1.7,
+      "penetration": 1.4,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.61
+    },
+    "21249": {
+      "health": 2.3,
+      "penetration": 1.5,
+      "module_health": 1.4,
+      "damage": 1.64,
+      "armor": 1.83
+    },
+    "21265": {
+      "health": 1.5,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.13
+    },
+    "21281": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.84
+    },
+    "21313": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.62
+    },
+    "21329": {
+      "health": 1.6,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.34
+    },
+    "21361": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.12
+    },
+    "21505": {
+      "health": 1.5,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "21521": {
+      "health": 1.2,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.13
+    },
+    "21569": {
+      "health": 1.3,
+      "penetration": 1.22,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "21585": {
+      "health": 1.9,
+      "penetration": 1.53,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.79
+    },
+    "21617": {
+      "health": 1.3,
+      "penetration": 1.36,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "21761": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "21825": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.14
+    },
+    "21841": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.45,
+      "armor": 1.35
+    },
+    "21889": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "22033": {
+      "health": 1.9,
+      "penetration": 1.53,
+      "module_health": 1.6,
+      "damage": 1.59,
+      "armor": 1.95
+    },
+    "22049": {
+      "health": 2.1,
+      "penetration": 1.6,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.77
+    },
+    "22081": {
+      "health": 1.4,
+      "penetration": 1.28,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "22097": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.56,
+      "armor": 1.79
+    },
+    "22145": {
+      "health": 1.3,
+      "penetration": 1.31,
+      "module_health": 1.5,
+      "damage": 1.32,
+      "armor": 1.35
+    },
+    "22305": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.15,
+      "armor": 1.14
+    },
+    "22337": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "22353": {
+      "health": 2.1,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.79
+    },
+    "22385": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "22401": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.17
+    },
+    "22529": {
+      "health": 1.4,
+      "penetration": 1.34,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "22545": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.04,
+      "armor": 1.18
+    },
+    "22561": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.35
+    },
+    "22609": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "22641": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.35
+    },
+    "22657": {
+      "health": 1.2,
+      "penetration": 1.021,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.14
+    },
+    "22785": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.87
+    },
+    "22801": {
+      "health": 2.1,
+      "penetration": 1.68,
+      "module_health": 1.4,
+      "damage": 1.56,
+      "armor": 1.79
+    },
+    "22849": {
+      "health": 1.35,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "22865": {
+      "health": 1.4,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "22913": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.5,
+      "damage": 1.12,
+      "armor": 1.27
+    },
+    "23041": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.11
+    },
+    "23057": {
+      "health": 1.7,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.61
+    },
+    "23073": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.2,
+      "armor": 1.14
+    },
+    "23121": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.16
+    },
+    "23169": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.18,
+      "armor": 1.14
+    },
+    "23297": {
+      "health": 2.1,
+      "penetration": 1.71,
+      "module_health": 1.4,
+      "damage": 1.55,
+      "armor": 1.82
+    },
+    "23329": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "23377": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.5,
+      "damage": 1.24,
+      "armor": 1.33
+    },
+    "23553": {
+      "health": 4.3,
+      "penetration": 4.71,
+      "module_health": 2.7,
+      "damage": 4.18,
+      "armor": 6.98
+    },
+    "23569": {
+      "health": 2.7,
+      "penetration": 2.53,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "23585": {
+      "health": 1.7,
+      "penetration": 1.32,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.61
+    },
+    "23617": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.1,
+      "armor": 1.18
+    },
+    "23633": {
+      "health": 2.5,
+      "penetration": 1.97,
+      "module_health": 2.3,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "23809": {
+      "health": 1.1,
+      "penetration": 1.07,
+      "module_health": 1.5,
+      "damage": 1.12,
+      "armor": 1.17
+    },
+    "23825": {
+      "health": 1.8,
+      "penetration": 1.37,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.6
+    },
+    "23841": {
+      "health": 1.7,
+      "penetration": 1.51,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.6
+    },
+    "23889": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.15
+    },
+    "24065": {
+      "health": 1.6,
+      "penetration": 1.61,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.61
+    },
+    "24081": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.87
+    },
+    "24097": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 2.02
+    },
+    "24145": {
+      "health": 1.6,
+      "penetration": 1.18,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.34
+    },
+    "24177": {
+      "health": 1.4,
+      "penetration": 1.3,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.34
+    },
+    "24337": {
+      "health": 1.3,
+      "penetration": 1.18,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "24401": {
+      "health": 1.3,
+      "penetration": 1.28,
+      "module_health": 1.5,
+      "damage": 1.12,
+      "armor": 1.14
+    },
+    "24433": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.61
+    },
+    "24593": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "24657": {
+      "health": 1.5,
+      "penetration": 1.56,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.6
+    },
+    "24689": {
+      "health": 1.17,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.07,
+      "armor": 1.14
+    },
+    "24849": {
+      "health": 2.0,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.49,
+      "armor": 1.8
+    },
+    "24865": {
+      "health": 1.4,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "24913": {
+      "health": 1.3,
+      "penetration": 1.29,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "24945": {
+      "health": 1.4,
+      "penetration": 1.13,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "25089": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.13,
+      "armor": 1.13
+    },
+    "25105": {
+      "health": 2.1,
+      "penetration": 1.68,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.79
+    },
+    "25121": {
+      "health": 1.1,
+      "penetration": 1.04,
+      "module_health": 1.4,
+      "damage": 1.08,
+      "armor": 1.17
+    },
+    "25201": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.19,
+      "armor": 1.13
+    },
+    "25345": {
+      "health": 1.3,
+      "penetration": 1.31,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "25361": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.06,
+      "armor": 1.19
+    },
+    "25377": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "25601": {
+      "health": 1.6,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.61
+    },
+    "25617": {
+      "health": 1.4,
+      "penetration": 1.27,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.34
+    },
+    "25633": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "25873": {
+      "health": 1.4,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.21,
+      "armor": 1.35
+    },
+    "25889": {
+      "health": 1.9,
+      "penetration": 1.81,
+      "module_health": 1.6,
+      "damage": 1.56,
+      "armor": 2.24
+    },
+    "25937": {
+      "health": 7.2,
+      "penetration": 5.53,
+      "module_health": 3.3,
+      "damage": 5.5,
+      "armor": 6.5
+    },
+    "26113": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.15,
+      "armor": 1.13
+    },
+    "26129": {
+      "health": 2.0,
+      "penetration": 1.51,
+      "module_health": 1.4,
+      "damage": 1.5,
+      "armor": 2.24
+    },
+    "26145": {
+      "health": 2.7,
+      "penetration": 2.4,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "26369": {
+      "health": 1.3,
+      "penetration": 1.31,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "26385": {
+      "health": 1.7,
+      "penetration": 1.43,
+      "module_health": 1.4,
+      "damage": 1.23,
+      "armor": 1.5
+    },
+    "26401": {
+      "health": 2.1,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.53,
+      "armor": 1.85
+    },
+    "26625": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.62
+    },
+    "26641": {
+      "health": 1.3,
+      "penetration": 1.15,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "26657": {
+      "health": 1.3,
+      "penetration": 1.31,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "26881": {
+      "health": 1.3,
+      "penetration": 1.32,
+      "module_health": 1.5,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "26897": {
+      "health": 1.3,
+      "penetration": 1.22,
+      "module_health": 1.5,
+      "damage": 1.3,
+      "armor": 1.34
+    },
+    "26913": {
+      "health": 1.9,
+      "penetration": 1.73,
+      "module_health": 1.6,
+      "damage": 1.55,
+      "armor": 2.36
+    },
+    "27137": {
+      "health": 1.4,
+      "penetration": 1.12,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "27153": {
+      "health": 1.5,
+      "penetration": 1.49,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "27169": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.53,
+      "armor": 1.78
+    },
+    "27393": {
+      "health": 1.5,
+      "penetration": 1.16,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "27409": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.16,
+      "armor": 1.14
+    },
+    "27425": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.14
+    },
+    "27665": {
+      "health": 1.3,
+      "penetration": 1.22,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.35
+    },
+    "27681": {
+      "health": 2.1,
+      "penetration": 1.68,
+      "module_health": 1.4,
+      "damage": 1.58,
+      "armor": 1.85
+    },
+    "27921": {
+      "health": 1.1,
+      "penetration": 1.06,
+      "module_health": 1.4,
+      "damage": 1.14,
+      "armor": 1.19
+    },
+    "27937": {
+      "health": 1.4,
+      "penetration": 1.53,
+      "module_health": 1.5,
+      "damage": 1.28,
+      "armor": 1.34
+    },
+    "28177": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.5,
+      "damage": 1.11,
+      "armor": 1.32
+    },
+    "28193": {
+      "health": 1.3,
+      "penetration": 1.14,
+      "module_health": 1.4,
+      "damage": 1.06,
+      "armor": 1.15
+    },
+    "28417": {
+      "health": 1.45,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.21,
+      "armor": 1.3
+    },
+    "28433": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.5,
+      "damage": 1.08,
+      "armor": 1.29
+    },
+    "28449": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.61
+    },
+    "28673": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.12,
+      "armor": 1.15
+    },
+    "28961": {
+      "health": 1.5,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.32,
+      "armor": 1.4
+    },
+    "29201": {
+      "health": 1.2,
+      "penetration": 1.03,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.13
+    },
+    "29217": {
+      "health": 1.2,
+      "penetration": 1.02,
+      "module_health": 1.4,
+      "damage": 1.21,
+      "armor": 1.13
+    },
+    "29457": {
+      "health": 1.4,
+      "penetration": 1.36,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.34
+    },
+    "29473": {
+      "health": 1.1,
+      "penetration": 1.02,
+      "module_health": 1.5,
+      "damage": 1.11,
+      "armor": 1.32
+    },
+    "29713": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.05,
+      "armor": 1.29
+    },
+    "30753": {
+      "health": 1.2,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.11,
+      "armor": 1.12
+    },
+    "51201": {
+      "health": 3.2,
+      "penetration": 2.27,
+      "module_health": 1.5,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "51457": {
+      "health": 2.5,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.12
+    },
+    "51473": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "51489": {
+      "health": 4.3,
+      "penetration": 5.45,
+      "module_health": 2.7,
+      "damage": 3.9,
+      "armor": 8.26
+    },
+    "51713": {
+      "health": 3.2,
+      "penetration": 2.27,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "51729": {
+      "health": 3.6,
+      "penetration": 5.5,
+      "module_health": 2.1,
+      "damage": 2.83,
+      "armor": 4.1
+    },
+    "51745": {
+      "health": 2.5,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.97,
+      "armor": 2.12
+    },
+    "51809": {
+      "health": 4.5,
+      "penetration": 4.85,
+      "module_health": 2.1,
+      "damage": 2.14,
+      "armor": 5.71
+    },
+    "51985": {
+      "health": 3.8,
+      "penetration": 2.85,
+      "module_health": 2.1,
+      "damage": 2.93,
+      "armor": 5.52
+    },
+    "52065": {
+      "health": 3.7,
+      "penetration": 2.6,
+      "module_health": 1.8,
+      "damage": 2.54,
+      "armor": 3.47
+    },
+    "52225": {
+      "health": 3.8,
+      "penetration": 2.86,
+      "module_health": 2.1,
+      "damage": 3.16,
+      "armor": 5.58
+    },
+    "52241": {
+      "health": 4.1,
+      "penetration": 2.96,
+      "module_health": 1.6,
+      "damage": 2.55,
+      "armor": 3.09
+    },
+    "52257": {
+      "health": 2.6,
+      "penetration": 2.28,
+      "module_health": 1.7,
+      "damage": 1.96,
+      "armor": 2.13
+    },
+    "52481": {
+      "health": 2.9,
+      "penetration": 4.55,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 2.51
+    },
+    "52497": {
+      "health": 4.3,
+      "penetration": 5.58,
+      "module_health": 2.7,
+      "damage": 3.99,
+      "armor": 6.04
+    },
+    "52513": {
+      "health": 1.6,
+      "penetration": 1.32,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.62
+    },
+    "52561": {
+      "health": 1.1,
+      "penetration": 1.05,
+      "module_health": 1.4,
+      "damage": 1.05,
+      "armor": 1.11
+    },
+    "52737": {
+      "health": 3.7,
+      "penetration": 5.04,
+      "module_health": 2.1,
+      "damage": 2.86,
+      "armor": 5.51
+    },
+    "52769": {
+      "health": 3.8,
+      "penetration": 4.23,
+      "module_health": 2.1,
+      "damage": 3.0,
+      "armor": 5.59
+    },
+    "52993": {
+      "health": 3.0,
+      "penetration": 2.85,
+      "module_health": 1.9,
+      "damage": 2.52,
+      "armor": 3.43
+    },
+    "53025": {
+      "health": 1.4,
+      "penetration": 1.07,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "53249": {
+      "health": 1.5,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "53505": {
+      "health": 3.8,
+      "penetration": 2.76,
+      "module_health": 2.1,
+      "damage": 3.16,
+      "armor": 5.52
+    },
+    "53537": {
+      "health": 4.4,
+      "penetration": 5.0,
+      "module_health": 2.7,
+      "damage": 4.12,
+      "armor": 8.54
+    },
+    "53585": {
+      "health": 2.5,
+      "penetration": 1.96,
+      "module_health": 1.7,
+      "damage": 1.98,
+      "armor": 2.12
+    },
+    "53761": {
+      "health": 3.1,
+      "penetration": 2.3,
+      "module_health": 1.5,
+      "damage": 1.98,
+      "armor": 2.12
+    },
+    "53841": {
+      "health": 1.9,
+      "penetration": 1.53,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.8
+    },
+    "54097": {
+      "health": 1.7,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.22,
+      "armor": 1.62
+    },
+    "54273": {
+      "health": 4.1,
+      "penetration": 3.31,
+      "module_health": 1.9,
+      "damage": 3.18,
+      "armor": 4.27
+    },
+    "54289": {
+      "health": 1.4,
+      "penetration": 1.11,
+      "module_health": 1.4,
+      "damage": 1.29,
+      "armor": 1.35
+    },
+    "54353": {
+      "health": 3.2,
+      "penetration": 2.27,
+      "module_health": 1.5,
+      "damage": 1.97,
+      "armor": 2.13
+    },
+    "54529": {
+      "health": 4.3,
+      "penetration": 3.88,
+      "module_health": 2.7,
+      "damage": 3.88,
+      "armor": 8.51
+    },
+    "54545": {
+      "health": 2.5,
+      "penetration": 2.13,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.11
+    },
+    "54785": {
+      "health": 2.1,
+      "penetration": 1.53,
+      "module_health": 1.4,
+      "damage": 1.57,
+      "armor": 1.89
+    },
+    "54801": {
+      "health": 3.8,
+      "penetration": 4.72,
+      "module_health": 2.1,
+      "damage": 2.82,
+      "armor": 5.55
+    },
+    "54865": {
+      "health": 4.3,
+      "penetration": 5.58,
+      "module_health": 2.7,
+      "damage": 4.01,
+      "armor": 9.12
+    },
+    "55057": {
+      "health": 2.5,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.11
+    },
+    "55073": {
+      "health": 4.4,
+      "penetration": 5.58,
+      "module_health": 2.7,
+      "damage": 4.26,
+      "armor": 8.54
+    },
+    "55297": {
+      "health": 1.8,
+      "penetration": 1.45,
+      "module_health": 1.4,
+      "damage": 1.25,
+      "armor": 1.61
+    },
+    "55313": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.21,
+      "armor": 1.35
+    },
+    "55889": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.5,
+      "damage": 1.55,
+      "armor": 1.94
+    },
+    "56097": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.54,
+      "armor": 1.84
+    },
+    "56577": {
+      "health": 3.8,
+      "penetration": 2.88,
+      "module_health": 2.1,
+      "damage": 3.16,
+      "armor": 5.56
+    },
+    "56609": {
+      "health": 1.7,
+      "penetration": 1.47,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.62
+    },
+    "57105": {
+      "health": 2.1,
+      "penetration": 1.57,
+      "module_health": 1.4,
+      "damage": 1.53,
+      "armor": 2.02
+    },
+    "57361": {
+      "health": 1.9,
+      "penetration": 1.65,
+      "module_health": 1.5,
+      "damage": 1.53,
+      "armor": 1.87
+    },
+    "57617": {
+      "health": 1.5,
+      "penetration": 1.54,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "58881": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "59137": {
+      "health": 1.6,
+      "penetration": 1.44,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.61
+    },
+    "59649": {
+      "health": 1.8,
+      "penetration": 1.45,
+      "module_health": 1.4,
+      "damage": 1.22,
+      "armor": 1.62
+    },
+    "59665": {
+      "health": 4.9,
+      "penetration": 3.31,
+      "module_health": 1.9,
+      "damage": 3.49,
+      "armor": 5.75
+    },
+    "59905": {
+      "health": 1.3,
+      "penetration": 1.37,
+      "module_health": 1.5,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "60161": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "60177": {
+      "health": 1.3,
+      "penetration": 1.21,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.35
+    },
+    "60417": {
+      "health": 1.4,
+      "penetration": 1.15,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.35
+    },
+    "60929": {
+      "health": 3.8,
+      "penetration": 6.27,
+      "module_health": 2.1,
+      "damage": 3.86,
+      "armor": 5.64
+    },
+    "62737": {
+      "health": 1.4,
+      "penetration": 1.29,
+      "module_health": 1.5,
+      "damage": 1.26,
+      "armor": 1.34
+    },
+    "62977": {
+      "health": 1.3,
+      "penetration": 1.33,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.35
+    },
+    "62993": {
+      "health": 1.7,
+      "penetration": 1.3,
+      "module_health": 1.4,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "63553": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.33
+    },
+    "63585": {
+      "health": 2.1,
+      "penetration": 1.64,
+      "module_health": 1.4,
+      "damage": 1.54,
+      "armor": 1.81
+    },
+    "63601": {
+      "health": 1.5,
+      "penetration": 1.58,
+      "module_health": 1.4,
+      "damage": 1.3,
+      "armor": 1.61
+    },
+    "63841": {
+      "health": 2.6,
+      "penetration": 2.22,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.12
+    },
+    "64001": {
+      "health": 1.5,
+      "penetration": 1.67,
+      "module_health": 1.4,
+      "damage": 1.26,
+      "armor": 1.61
+    },
+    "64017": {
+      "health": 1.7,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.37,
+      "armor": 1.62
+    },
+    "64065": {
+      "health": 1.3,
+      "penetration": 1.17,
+      "module_health": 1.5,
+      "damage": 1.25,
+      "armor": 1.35
+    },
+    "64257": {
+      "health": 1.9,
+      "penetration": 1.88,
+      "module_health": 1.5,
+      "damage": 1.57,
+      "armor": 1.87
+    },
+    "64273": {
+      "health": 1.4,
+      "penetration": 1.33,
+      "module_health": 1.4,
+      "damage": 1.21,
+      "armor": 1.35
+    },
+    "64337": {
+      "health": 1.9,
+      "penetration": 1.7,
+      "module_health": 1.5,
+      "damage": 1.56,
+      "armor": 1.94
+    },
+    "64529": {
+      "health": 1.8,
+      "penetration": 1.46,
+      "module_health": 1.4,
+      "damage": 1.24,
+      "armor": 1.61
+    },
+    "64561": {
+      "health": 1.4,
+      "penetration": 1.17,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "64593": {
+      "health": 3.2,
+      "penetration": 1.76,
+      "module_health": 1.5,
+      "damage": 1.98,
+      "armor": 2.08
+    },
+    "64769": {
+      "health": 1.4,
+      "penetration": 1.41,
+      "module_health": 1.4,
+      "damage": 1.33,
+      "armor": 1.35
+    },
+    "64801": {
+      "health": 1.4,
+      "penetration": 1.07,
+      "module_health": 1.4,
+      "damage": 1.31,
+      "armor": 1.35
+    },
+    "64849": {
+      "health": 3.0,
+      "penetration": 2.88,
+      "module_health": 1.9,
+      "damage": 2.55,
+      "armor": 3.47
+    },
+    "65329": {
+      "health": 1.5,
+      "penetration": 1.6,
+      "module_health": 1.5,
+      "damage": 1.27,
+      "armor": 1.61
+    },
+    "65377": {
+      "health": 2.6,
+      "penetration": 2.02,
+      "module_health": 1.7,
+      "damage": 1.95,
+      "armor": 2.11
+    }
+  }
+}

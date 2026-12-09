@@ -61,7 +61,7 @@
 
 | 版本 | 核心变更与契约影响 | 专题文档 |
 |---|---|---|
-| `Unreleased`（`main`，自 `v0.5.4` 起） | **模块维修 + 命中位图（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传） | [replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [总集 §4.1](回放与射击逆向总集.md) |
+| `Unreleased`（`main`，自 `v0.5.4` 起） | **模块维修 + 命中位图 + 并驾齐驱（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传）；Tier Equalizer 静态五系数从客户端 CSV 原生导出（`data/equalizer.json` + 逐 dataset sidecar，`TankResolver` 写入 `tank_cache` / `tank/{id}.json`），Playback 新增 `game_mode`（arena subtype 18）与 `tier_equalizer[]`（subtype 26，vehicle_id 战斗局部编号），版本 diff 输出逐车五系数 before/after | [replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [总集 §4.1](回放与射击逆向总集.md) · [并驾齐驱](game-data-sources.md#211-tier-equalizer并驾齐驱五系数--客户端-csv--逐场-protobuf2026-12-08) |
 | `v0.5.4` | **战场快捷标记（additive）**：Playback 新增 `markers[]`（Avatar method 0x2e，`moving_here`/`attack`/`ally_retreat`，未观测类型保留 raw） | [replay-chat-events.md](replay-chat-events.md) §1.3 |
 | `v0.5.3` | **快捷指令语义闭合（additive）**：`chat_events[].command_name` 从客户端注册表闭合 19 项指令语义，未映射 id fail-closed 省略 | [replay-chat-events.md](replay-chat-events.md) §1.2 |
 | `v0.5.2` | **掉血事件（additive）**：Playback 新增 `damage_events[]`（method1 血量链投影 `{t, victim_eid, damage, hp, source_eid, cause}`） | [总集 §4.2](回放与射击逆向总集.md) |

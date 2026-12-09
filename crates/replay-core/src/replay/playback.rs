@@ -40,7 +40,7 @@ use serde::Serialize;
 use super::combat::{
     self, wrap_pi, AoiPresence, AssaultBaseStateTransition, ConsumableTransition, GunPitchLimits,
     ModuleCrewStateEvent, RawReloadDuration, RawReloadPhase, ShotReplayData,
-    SupremacyBaseStateTransition, SupremacyPointsSample, VehicleLoadout,
+    SupremacyBaseStateTransition, SupremacyPointsSample, TierEqualizerEntry, VehicleLoadout,
 };
 use super::filter;
 
@@ -694,6 +694,17 @@ pub struct PlaybackData {
     /// 攻防战单基地占领进度（wrapper8/root8；非攻防战场次为空）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assault_bases: Vec<AssaultBaseStateTransition>,
+    /// 战斗模式内部名（arena `GAME_MODE_DATA` subtype 18 → GameModeData.f5）。
+    /// 原样保留客户端键（如 `regular` / `rating` / `training` / `pure_equalizer`）；
+    /// 缺省 = 该场没有可解码的模式名（旧回放/形状不符），消费方不得猜测。
+    /// 契约 additive：同版本只加字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_mode: Option<String>,
+    /// Tier Equalizer 逐车系数（arena `TIER_EQUALIZER_DATA` subtype 26）。
+    /// `vehicle_id` 是客户端原编号域（与 VEHICLE_LIST/VEHICLE_KILLED 同域，不是实体 eid）；
+    /// 空数组 = 非 Equalizer 场次/无该广播。契约 additive：消费方忽略未知键。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tier_equalizer: Vec<TierEqualizerEntry>,
     /// 消耗品生命周期事件（Type32 flag=0；非消耗品场次为空）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub consumables: Vec<ConsumableTransition>,
@@ -1091,6 +1102,10 @@ pub fn build_playback_data(input: &PlaybackInput) -> anyhow::Result<PlaybackData
 /// 文档），故回填在其后。幂等：重复调用以最新 packets 为准整体覆盖。
 pub fn attach_packet_evidence(data: &mut PlaybackData, packets: &[(u32, f32, &[u8])]) {
     data.armor_states = crate::replay::combat::collect_armor_state_tracks(packets);
+    // 模式名与 Tier Equalizer 逐车系数：客户端 GAME_MODE_DATA / TIER_EQUALIZER_DATA
+    // 原始广播。同 armor_states 的证据边界——渲染层不接触 packets，回填在此处。
+    data.game_mode = crate::replay::combat::collect_game_mode(packets);
+    data.tier_equalizer = crate::replay::combat::collect_tier_equalizer(packets);
     // 聊天域（频道表/文本消息/单发通知）：同 armor_states 的原始包证据边界——
     // 渲染层 from_model 类型上不接触 packets，回填在此处。
     data.chat_channels = crate::replay::combat::collect_chat_channels(packets);
@@ -1497,7 +1512,11 @@ pub fn from_model(
         supremacy_bases: round_clocks(&model.timeline.supremacy_bases, |t| &mut t.clock),
         supremacy_points: round_clocks(&model.timeline.supremacy_points, |p| &mut p.clock),
         assault_objective_present: model.timeline.assault_objective_present,
-        assault_bases: round_clocks(&model.timeline.assault_bases, |t| &mut t.clock),
+assault_bases: round_clocks(&model.timeline.assault_bases, |t| &mut t.clock),
+        // 原始包证据（GAME_MODE_DATA / TIER_EQUALIZER_DATA）由
+        // `attach_packet_evidence` 在持有 packets 的入口回填；渲染层不接触 packets。
+        game_mode: None,
+        tier_equalizer: Vec::new(),
         consumables: round_clocks(&model.timeline.consumables, |c| &mut c.clock),
         author_shell_timeline: author_shell_timeline(&model.timeline),
         reload_effective: round_clocks(&model.timeline.reload_effective, |d| &mut d.clock),

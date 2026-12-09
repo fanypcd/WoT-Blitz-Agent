@@ -14,7 +14,7 @@
     ├── gun-effects/                    # 逐炮后坐、炮口与射击粒子（可选）
     ├── camouflage/, attachments/, garage/  # 装甲查看器，同版客户端导出与独立清单
     ├── data/{tanks.pb, models.pb, tank_cache.json, data_version.json, shellKinds.json,
-    │         gunMaskSlices.json, tankMechanics.json}
+    │         gunMaskSlices.json, tankMechanics.json, equalizer.json}
     ├── research/**                     # 坦克百科配置器数据（data/research 非图标部分：全局目录/
     │                                   #   物品/技能/params/strings + 逐车 modules；图标留 WotbTools）
     ├── ui/{battle-damage,flags,medals,crew-skills,ribbons,tournament,lobby-icons}/**  # 客户端 UI 单图元素
@@ -58,6 +58,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
 from common_io import read_glb_json, sha256_file
 from pack_incremental import overlay_bytes
+from apply_equalizer_to_pack import apply_to_tree
 from camouflage_pack import export_files as camouflage_files, install_tree, inventory_files, validate_version
 from check_asset_coverage import authored_track_absences, require_coverage
 from export_tank_glb import read_tank_table
@@ -173,6 +174,8 @@ def main() -> None:
     ap.add_argument("--refresh-manifest", action="store_true",
                     help="不重新打包：按 --out 现有内容重算 manifest.json 的逐文件 sha256")
     ap.add_argument("--dataset-id", help="WG 原图所属 dataset；与稍后 stamp 的公开路径独立")
+    ap.add_argument("--equalizer", type=Path, default=None,
+                    help="该客户端版本的 Equalizer sidecar；缺省读 <data>/equalizer.json，缺失则清空内嵌系数")
     ap.add_argument("--raw-tank-images", type=Path,
                     help="增量候选包的 WG 原始封面目录（与 --refresh-manifest、--dataset-id 一起使用）")
     ap.add_argument("--camouflage-dir", type=Path,
@@ -397,6 +400,25 @@ def main() -> None:
         if cp(data / name, f"data/{name}"):
             core_n += 1
 
+    # Equalizer 系数必须以 pack 所属客户端版本为准：sidecar 是唯一权威，
+    # 同时重写 tank/*.json 与 tank_cache 的内嵌字段，避免旧版本包继承当前工作区系数。
+    eq_path = args.equalizer if args.equalizer is not None else data / "equalizer.json"
+    if args.equalizer is not None and not eq_path.is_file():
+        ap.error(f"缺少 --equalizer 文件: {eq_path}")
+    if eq_path.is_file() and args.dataset_id:
+        try:
+            sidecar_dataset = (json.loads(eq_path.read_text(encoding="utf-8")).get("meta") or {}).get("datasetId")
+        except (OSError, json.JSONDecodeError) as exc:
+            ap.error(f"无法读取 --equalizer {eq_path}: {exc}")
+        if sidecar_dataset and sidecar_dataset != args.dataset_id:
+            ap.error(f"Equalizer sidecar 属于 dataset {sidecar_dataset!r}，"
+                     f"但打包 dataset 是 {args.dataset_id!r} —— 拒绝把其他版本系数带进包")
+    eq_info = apply_to_tree(out, eq_path if eq_path.is_file() else None,
+                            write_sidecar=eq_path.is_file())
+    if eq_path.is_file():
+        files.append(out / "data" / "equalizer.json")
+        core_n += 1
+    print(f"equalizer: {eq_info}")
     # 精简展示名表（id → 名称）：客户端路径 tank_name 的自足来源（wotbagent 数据，不依赖消费方 tankopedia）
     tc = data / "tank_cache.json"
     if tc.is_file():

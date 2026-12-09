@@ -125,6 +125,28 @@ pub(crate) fn read_fixed64(b: &[u8], field: u32) -> Option<f64> {
     Some(f64::from_le_bytes(v.try_into().ok()?))
 }
 
+/// protobuf `fixed32`（wire type 5）读成 f32。
+pub(crate) fn read_fixed32(b: &[u8], field: u32) -> Option<f32> {
+    let (v, wire) = field_value(b, field)?;
+    if wire != 5 || v.len() != 4 {
+        return None;
+    }
+    Some(f32::from_le_bytes(v.try_into().ok()?))
+}
+
+/// 收集一个 message 内所有 `field`（wire type 2）的长度前缀子消息。
+/// 用于 repeated/map 条目；格式不合法时返回已解析的前缀，调用方按 fail-soft 处理。
+pub(crate) fn len_fields(b: &[u8], want: u32) -> Vec<&[u8]> {
+    let Some(fields) = proto_fields(b) else {
+        return Vec::new();
+    };
+    fields
+        .into_iter()
+        .filter(|(no, wire, _, _)| *no == want && *wire == 2)
+        .filter_map(|(_, _, start, len)| b.get(start..start + len))
+        .collect()
+}
+
 /// type=8 实体方法包信封解包：`[eid: u32][method: u32][alen: u32][args: alen]`（checked_add 边界保护）。
 #[inline]
 pub(crate) fn method_envelope(kind: u32, p: &[u8]) -> Option<(u32, u32, &[u8])> {

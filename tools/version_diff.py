@@ -44,7 +44,7 @@ if str(TOOLS_DIR) not in sys.path:
 from common_io import atomic_write_json, read_glb_json, sha256_file  # noqa: E402
 
 SCHEMA = 1
-TOOL_VERSION = "0.2.1"
+TOOL_VERSION = "0.2.2"
 TOL = 1e-6
 
 
@@ -201,6 +201,76 @@ def tank_cache(pack: pathlib.Path) -> dict[str, dict]:
     if not isinstance(data, dict):
         raise DiffError(f"{pack}: tank_cache.json 不是对象")
     return data
+
+
+EQUALIZER_FACTORS = ("health", "penetration", "module_health", "damage", "armor")
+
+
+def _equalizer_factors(value: Any, where: str) -> dict[str, float]:
+    if not isinstance(value, dict) or set(value) != set(EQUALIZER_FACTORS):
+        raise DiffError(f"{where}: Equalizer 系数必须恰好包含 {EQUALIZER_FACTORS}")
+    out: dict[str, float] = {}
+    for field in EQUALIZER_FACTORS:
+        number = value[field]
+        if not is_num(number) or not math.isfinite(float(number)) or float(number) <= 0:
+            raise DiffError(f"{where}: Equalizer 系数 {field} 必须是有限正数: {number!r}")
+        out[field] = float(number)
+    return out
+
+
+def pack_equalizer(pack: pathlib.Path, cache: dict[str, dict]) -> tuple[dict[str, dict[str, float]] | None, dict]:
+    """读取 pack 所属版本的 Equalizer 系数。
+
+    权威源是该版本随包发布的 `data/equalizer.json`（sidecar）；旧包没有 sidecar
+    时回退 tank_cache 内嵌字段。两侧都没有则返回 None（不可比较，fail-closed），
+    绝不把缺失当成 1 系数或用来做推断。
+    """
+    sidecar = pack / "data" / "equalizer.json"
+    if sidecar.is_file():
+        doc = load_json(sidecar)
+        tanks = doc.get("tanks") if isinstance(doc, dict) else None
+        if not isinstance(tanks, dict):
+            raise DiffError(f"{sidecar}: 缺少 tanks 对象")
+        out: dict[str, dict[str, float]] = {}
+        for raw_id, value in tanks.items():
+            try:
+                tank_id = str(int(raw_id))
+            except (TypeError, ValueError) as exc:
+                raise DiffError(f"{sidecar}: tank_id 非法: {raw_id!r}") from exc
+            out[tank_id] = _equalizer_factors(value, f"{sidecar}#{tank_id}")
+        meta = doc.get("meta") or {}
+        dataset = dataset_identity(pack).get("dataset")
+        if meta.get("datasetId") and dataset and meta["datasetId"] != dataset:
+            raise DiffError(
+                f"{sidecar}: sidecar dataset {meta['datasetId']!r} 与包 {dataset!r} 不一致"
+            )
+        return out, {
+            "source": "data/equalizer.json",
+            "clientVersion": meta.get("clientVersion"),
+            "datasetId": meta.get("datasetId"),
+            "sha256": meta.get("sha256"),
+            "tanks": len(out),
+        }
+
+    embedded: dict[str, dict[str, float]] = {}
+    for tank_id, entry in cache.items():
+        value = (entry or {}).get("equalizer") if isinstance(entry, dict) else None
+        if value is None:
+            continue
+        embedded[str(tank_id)] = _equalizer_factors(value, f"{pack}:tank_cache#{tank_id}")
+    if embedded:
+        return embedded, {"source": "data/tank_cache.json", "tanks": len(embedded)}
+    return None, {"source": None, "tanks": 0}
+
+
+def diff_equalizer(old: dict | None, new: dict | None, changes: list[dict]) -> None:
+    if old is None and new is None:
+        return
+    for field in EQUALIZER_FACTORS:
+        old_value = (old or {}).get(field)
+        new_value = (new or {}).get(field)
+        if not same_value(old_value, new_value):
+            add_change(changes, f"equalizer.{field}", old_value, new_value, "equalizer")
 
 
 def map_index(pack: pathlib.Path) -> dict[str, dict]:
@@ -1916,8 +1986,10 @@ def diff_tank(
     old_vehicles: dict,
     new_vehicles: dict,
     loadout_changes: list[dict] | None = None,
-    *,
+*,
     model_changed: bool | None = None,
+    old_equalizer: dict | None = None,
+    new_equalizer: dict | None = None,
 ) -> dict | None:
     changes = list(loadout_changes or [])
     schema = schema_bucket()
@@ -1926,6 +1998,7 @@ def diff_tank(
     changes.extend(summary_changes)
     merge_schema(schema, summary_schema)
     unresolved.extend(summary_unresolved)
+    diff_equalizer(old_equalizer, new_equalizer, changes)
 
     armor_summary = diff_tank_armor_summary((old_tank or {}).get("armor"), (new_tank or {}).get("armor"))
     armor_model = diff_armor_model((old_tank or {}).get("armor_model"), (new_tank or {}).get("armor_model"))
@@ -1958,7 +2031,7 @@ def diff_tank(
         "hull_traverse", "turret_traverse_speed", "view_range", "gun_depression", "gun_elevation",
         "is_premium", "is_collector", "tier", "type", "nation", "name", "tank_id",
         "model_url", "visual_model_url", "collision_boxes", "gun_collision", "model_origins",
-        "hull_spaced", "initial_turret_rotation",
+        "hull_spaced", "initial_turret_rotation", "equalizer",
     }
     for field in sorted(set(old_tank or {}) | set(new_tank or {})):
         if field in handled:
@@ -2057,6 +2130,9 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
     new_manifest = manifest_index(target_dir)
     old_cache = tank_cache(base_dir)
     new_cache = tank_cache(target_dir)
+    old_equalizer, old_equalizer_meta = pack_equalizer(base_dir, old_cache)
+    new_equalizer, new_equalizer_meta = pack_equalizer(target_dir, new_cache)
+    equalizer_comparable = old_equalizer is not None and new_equalizer is not None
     old_research = research_modules(base_dir)
     new_research = research_modules(target_dir)
     old_items = item_catalogs(base_dir)
@@ -2102,7 +2178,9 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
             old_manifest, new_manifest,
             old_modules, new_modules, old_vehicles, new_vehicles,
             diff_loadout(old_items, new_items, old_modules, new_modules, old_tank, new_tank),
-            model_changed=model_changed,
+model_changed=model_changed,
+            old_equalizer=(old_equalizer or {}).get(tank_id) if equalizer_comparable else None,
+            new_equalizer=(new_equalizer or {}).get(tank_id) if equalizer_comparable else None,
         )
         if detail is None:
             if model_changed:
@@ -2205,6 +2283,37 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
     gun_health.sort(key=lambda row: (-(row.get("tier") or 0), str(row.get("name") or ""),
                                      str(row.get("gun") or "")))
 
+    # 逐车 Equalizer 系数变化：独立摘要供版本页直接展示，详情里也有
+    # equalizer.<factor> 行。只在两侧都有该版本系数表时比较，避免旧包缺表时
+    # 把整表误报为“新增”。
+    equalizer_rows = []
+    if equalizer_comparable:
+        for tank_id in sorted(old_ids & new_ids, key=lambda x: int(x) if x.isdigit() else x):
+            old_values = old_equalizer.get(tank_id)
+            new_values = new_equalizer.get(tank_id)
+            if old_values is None and new_values is None:
+                continue
+            factors: dict[str, dict] = {}
+            for field in EQUALIZER_FACTORS:
+                old_value = (old_values or {}).get(field)
+                new_value = (new_values or {}).get(field)
+                if not same_value(old_value, new_value):
+                    factors[field] = {"old": old_value, "new": new_value}
+            if not factors:
+                continue
+            cache = new_cache.get(tank_id) or {}
+            equalizer_rows.append({
+                "id": int(tank_id) if tank_id.isdigit() else tank_id,
+                "name": cache.get("name"),
+                "tier": cache.get("tier"),
+                "nation": cache.get("nation"),
+                "type": cache.get("type"),
+                **tank_flags(cache),
+                "factors": factors,
+                "detail": f"tanks/{tank_id}.json",
+            })
+        equalizer_rows.sort(key=lambda row: (-(row.get("tier") or 0), str(row.get("name") or "")))
+
     counts = {
         "tanks": {
             "added": len(added_ids),
@@ -2214,6 +2323,7 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
             "configChanged": config_changed,
             "modelOnly": len(model_only),
             "technicalOnly": technical_only,
+            "equalizerChanged": len(equalizer_rows),
         },
         "maps": {
             "added": len(map_diff["added"]),
@@ -2277,6 +2387,12 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
         "counts": counts,
         "itemChanges": item_changes,
         "gunHealth": gun_health,
+        "equalizer": equalizer_rows,
+        "equalizerMeta": {
+            "comparable": equalizer_comparable,
+            "from": old_equalizer_meta,
+            "to": new_equalizer_meta,
+        },
         "appearanceTanks": appearance_tanks,
         "appearanceAvailability": appearance_availability,
         "appearanceResources": appearance_resources,

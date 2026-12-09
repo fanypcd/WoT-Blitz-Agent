@@ -1270,6 +1270,82 @@ def test_build_pair_emits_gun_health_contract() -> None:
         assert summary["counts"]["schema"]["added"] == {}
 
 
+def _eq(factors: dict, **overrides) -> dict:
+    values = {"health": 1.0, "penetration": 1.0, "module_health": 1.0,
+              "damage": 1.0, "armor": 1.0}
+    values.update(factors)
+    values.update(overrides)
+    return values
+
+
+def test_equalizer_sidecar_comparison_reaches_summary_and_detail() -> None:
+    old_eq = {"meta": {"clientVersion": "11.21.0", "datasetId": "a"},
+              "tanks": {"1": _eq({"armor": 3.64})}}
+    new_eq = {"meta": {"clientVersion": "11.22.0", "datasetId": "b"},
+              "tanks": {"1": _eq({"armor": 3.1})}}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, out = root / "old", root / "new", root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={},
+                   extra_files={"data/equalizer.json": old_eq})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={},
+                   extra_files={"data/equalizer.json": new_eq})
+        entry = vd.build_pair(old, new, out, strict=True)
+        summary = json.loads((out / entry["path"] / "summary.json").read_text(encoding="utf-8"))
+        assert summary["equalizerMeta"]["comparable"] is True
+        row, = summary["equalizer"]
+        assert row["id"] == 1 and row["name"] == "T-34"
+        assert row["factors"] == {"armor": {"old": 3.64, "new": 3.1}}
+        assert summary["counts"]["tanks"]["equalizerChanged"] == 1
+        tank, = summary["tanks"]
+        assert tank["status"] == "changed" and "equalizer" in tank["categories"]
+        detail = json.loads((out / entry["path"] / "tanks" / "1.json").read_text(encoding="utf-8"))
+        change, = detail["changes"]
+        assert (change["path"], change["category"], change["old"], change["new"]) == (
+            "equalizer.armor", "equalizer", 3.64, 3.1)
+
+
+def test_equalizer_missing_sidecar_is_not_comparable_and_not_reported_as_added() -> None:
+    new_eq = {"meta": {"clientVersion": "11.22.0", "datasetId": "b"},
+              "tanks": {"1": _eq({"armor": 3.1})}}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, out = root / "old", root / "new", root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={},
+                   extra_files={"data/equalizer.json": new_eq})
+        entry = vd.build_pair(old, new, out, strict=True)
+        summary = json.loads((out / entry["path"] / "summary.json").read_text(encoding="utf-8"))
+        assert summary["equalizerMeta"]["comparable"] is False
+        assert summary["equalizer"] == []
+        assert summary["tanks"] == []
+        assert summary["counts"]["tanks"]["equalizerChanged"] == 0
+
+
+def test_equalizer_falls_back_to_embedded_tank_cache() -> None:
+    old_cache = base_cache()
+    new_cache = base_cache()
+    old_cache["1"] = dict(old_cache["1"], equalizer=_eq({"armor": 3.64}))
+    new_cache["1"] = dict(new_cache["1"], equalizer=_eq({"armor": 3.1}))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, out = root / "old", root / "new", root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=old_cache,
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={})
+        write_pack(new, dataset="b", release="b-r1", caches=new_cache,
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={})
+        entry = vd.build_pair(old, new, out, strict=True)
+        summary = json.loads((out / entry["path"] / "summary.json").read_text(encoding="utf-8"))
+        assert summary["equalizerMeta"]["comparable"] is True
+        assert summary["equalizerMeta"]["from"]["source"] == "data/tank_cache.json"
+        row, = summary["equalizer"]
+        assert row["factors"]["armor"] == {"old": 3.64, "new": 3.1}
+
+
 def main() -> int:
     tests = [fn for name, fn in globals().items()
              if name.startswith("test_") and callable(fn)]

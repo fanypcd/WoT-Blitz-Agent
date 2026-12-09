@@ -514,6 +514,106 @@ pub fn parse_arena_periods(updates: &[ArenaUpdate]) -> Vec<ArenaPeriod> {
     out
 }
 
+/// `GAME_MODE_DATA`（arena subtype 18）里的模式内部名。
+///
+/// 客户端布局（`wotblitz.exe` 的 `UpdateArenaGenerated` 描述符 + 真实回放实测）：
+/// 顶层 `UpdateArena.game_mode_data` = field 17（bytes）→ `GameModeData.f5` = 模式内部名
+/// （实测 `training` / `rating` / `regular` / `lunar` / `tenvsten`；Pure Equalizer 为
+/// `pure_equalizer`）。服务器可能重发，取最后一条非空值；不做名称归一化/猜测。
+pub fn parse_game_mode(updates: &[ArenaUpdate]) -> Option<String> {
+    let mut mode = None;
+    for u in updates {
+        if u.subtype != 18 {
+            continue;
+        }
+        let Some(inner) = len_fields(&u.payload, 17).into_iter().next() else {
+            continue;
+        };
+        let Some(raw) = len_fields(inner, 5).into_iter().next() else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            mode = Some(text.to_string());
+        }
+    }
+    mode
+}
+
+/// 从 updateArena 流解析模式内部名（subtype 18）。
+pub fn collect_game_mode(packets: &[(u32, f32, &[u8])]) -> Option<String> {
+    parse_game_mode(&collect_arena_updates_filtered(packets, |s| s == 18))
+}
+
+/// Tier Equalizer 逐车系数（客户端 `UpdateArenaGenerated.TierEqualizerVehicleData`）。
+///
+/// 原样保留客户端的 `vehicle_id` 编号域（与 VEHICLE_LIST / VEHICLE_KILLED 同域，
+/// **不是**实体 `eid`；跨域映射需 VEHICLE_LIST 交叉，未在本容器内做猜测）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct TierEqualizerEntry {
+    pub vehicle_id: u32,
+    /// 装甲厚度倍率（客户端 `armor_factor`，field 1）
+    pub armor_factor: f32,
+    /// 穿深倍率（客户端 `piercing_power_factor`，field 2）
+    pub piercing_power_factor: f32,
+}
+
+/// `TIER_EQUALIZER_DATA`（arena subtype 26）解析。
+///
+/// 客户端布局：顶层 `UpdateArena.tier_equalizer_data` = field 24（bytes）→
+/// `TierEqualizerData.vehicles_data` = field 1（repeated map entry）：
+/// entry.field1 = vehicle_id（varint），entry.field2 = `TierEqualizerVehicleData`：
+/// field1 = armor_factor（fixed32/f32），field2 = piercing_power_factor（fixed32/f32）。
+/// 同一 vehicle 多次出现时后者覆盖前者；按 vehicle_id 升序输出（确定性）。
+pub fn parse_tier_equalizer(updates: &[ArenaUpdate]) -> Vec<TierEqualizerEntry> {
+    let mut by_id: std::collections::BTreeMap<u32, TierEqualizerEntry> =
+        std::collections::BTreeMap::new();
+    for u in updates {
+        if u.subtype != 26 {
+            continue;
+        }
+        let Some(inner) = len_fields(&u.payload, 24).into_iter().next() else {
+            continue;
+        };
+        for entry in len_fields(inner, 1) {
+            let Some(vehicle_id) = read_varint(entry, 1) else {
+                continue;
+            };
+            let Ok(vehicle_id) = u32::try_from(vehicle_id) else {
+                continue;
+            };
+            let Some(data) = len_fields(entry, 2).into_iter().next() else {
+                continue;
+            };
+            let (Some(armor), Some(piercing)) = (read_fixed32(data, 1), read_fixed32(data, 2))
+            else {
+                continue;
+            };
+            // 客户端系数是正倍率；0/NaN/∞ 不写入（fail-closed，不拿默认值猜）。
+            if !armor.is_finite() || !piercing.is_finite() || armor <= 0.0 || piercing <= 0.0 {
+                continue;
+            }
+            by_id.insert(
+                vehicle_id,
+                TierEqualizerEntry {
+                    vehicle_id,
+                    armor_factor: armor,
+                    piercing_power_factor: piercing,
+                },
+            );
+        }
+    }
+    by_id.into_values().collect()
+}
+
+/// 从 updateArena 流解析 Tier Equalizer 逐车系数（subtype 26）。
+pub fn collect_tier_equalizer(packets: &[(u32, f32, &[u8])]) -> Vec<TierEqualizerEntry> {
+    parse_tier_equalizer(&collect_arena_updates_filtered(packets, |s| s == 26))
+}
+
 #[cfg(test)]
 mod arena_tests {
     use super::*;
@@ -575,6 +675,116 @@ mod arena_tests {
         assert_eq!(ev[0].count, 5);
         assert_eq!(ev[0].value, 3);
         assert!((ev[0].clock - 10.0).abs() < 1e-6);
+    }
+
+    // ---- GAME_MODE_DATA / TIER_EQUALIZER_DATA（客户端 descriptor 逐字段构造） ----
+
+    fn pb_varint(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                return out;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    fn pb_bytes(field: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = pb_varint(u64::from(field) << 3 | 2);
+        out.extend(pb_varint(payload.len() as u64));
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn pb_f32(field: u32, value: f32) -> Vec<u8> {
+        let mut out = pb_varint(u64::from(field) << 3 | 5);
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
+    fn pb_u32(field: u32, value: u64) -> Vec<u8> {
+        let mut out = pb_varint(u64::from(field) << 3);
+        out.extend(pb_varint(value));
+        out
+    }
+
+    /// subtype 18：UpdateArena field17 → GameModeData.f5 字符串；取最后一条非空。
+    #[test]
+    fn game_mode_data_decode() {
+        let mk = |name: &str| {
+            let inner = pb_bytes(5, name.as_bytes());
+            ArenaUpdate {
+                clock: 0.2,
+                subtype: 18,
+                name: "GAME_MODE_DATA",
+                payload: pb_bytes(17, &inner),
+            }
+        };
+        let updates = vec![mk("regular"), mk("pure_equalizer"), mk("")];
+        assert_eq!(parse_game_mode(&updates).as_deref(), Some("pure_equalizer"));
+        assert_eq!(parse_game_mode(&[]), None);
+
+        // 顶层不是 field17 / 内层不是 field5 → 不猜
+        let wrong = ArenaUpdate {
+            clock: 0.2,
+            subtype: 18,
+            name: "GAME_MODE_DATA",
+            payload: pb_bytes(16, &pb_bytes(5, b"pure_equalizer")),
+        };
+        assert_eq!(parse_game_mode(&[wrong]), None);
+    }
+
+    /// subtype 26：UpdateArena field24 → TierEqualizerData.vehicles_data map
+    /// （entry f1=vehicle_id, entry f2={f1 armor_factor, f2 piercing_power_factor}）。
+    #[test]
+    fn tier_equalizer_decode() {
+        let entry = |vehicle_id: u64, armor: f32, piercing: f32| {
+            let mut data = pb_f32(1, armor);
+            data.extend(pb_f32(2, piercing));
+            let mut e = pb_u32(1, vehicle_id);
+            e.extend(pb_bytes(2, &data));
+            e
+        };
+        let mk = |entries: &[u8]| ArenaUpdate {
+            clock: 0.2,
+            subtype: 26,
+            name: "TIER_EQUALIZER_DATA",
+            payload: pb_bytes(24, entries),
+        };
+
+        let mut map = pb_bytes(1, &entry(927_260, 3.1, 2.83));
+        map.extend(pb_bytes(1, &entry(927_261, 1.15, 1.05)));
+        let got = parse_tier_equalizer(&[mk(&map)]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].vehicle_id, 927_260);
+        assert!((got[0].armor_factor - 3.1).abs() < 1e-6);
+        assert!((got[0].piercing_power_factor - 2.83).abs() < 1e-6);
+        assert_eq!(got[1].vehicle_id, 927_261);
+        assert!((got[1].armor_factor - 1.15).abs() < 1e-6);
+
+        // 同一车后发覆盖先发（map 语义）
+        let mut overwrite = pb_bytes(1, &entry(927_260, 3.1, 2.83));
+        overwrite.extend(pb_bytes(1, &entry(927_260, 4.0, 2.0)));
+        let got = parse_tier_equalizer(&[mk(&overwrite)]);
+        assert_eq!(got.len(), 1);
+        assert!((got[0].armor_factor - 4.0).abs() < 1e-6);
+
+        // 0/NaN 系数不写入（fail-closed，不拿默认值猜）
+        let mut bad = pb_bytes(1, &entry(1, 0.0, 2.0));
+        bad.extend(pb_bytes(1, &entry(2, f32::NAN, 2.0)));
+        assert!(parse_tier_equalizer(&[mk(&bad)]).is_empty());
+
+        // 顶层不是 field24 → 空
+        let wrong = ArenaUpdate {
+            clock: 0.2,
+            subtype: 26,
+            name: "TIER_EQUALIZER_DATA",
+            payload: pb_bytes(25, &map),
+        };
+        assert!(parse_tier_equalizer(&[wrong]).is_empty());
     }
 }
 
