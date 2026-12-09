@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "datasets": {
+    "11.21.0": {
+      "file": "11.21.0.json",
+      "clientVersion": "11.21.0.1235_7376187",
+      "sha256": "0e04f33c1cd50fe20b23c075b9da490c29eb20785e7a6988ba2ea4f1d4b8c860",
+      "rows": 644,
+      "matched": 644,
+      "staleCopy": false
+    },
+    "11.21.0_1": {
+      "file": "11.21.0_1.json",
+      "clientVersion": "11.21.0.1235_7376187",
+      "sha256": "0e04f33c1cd50fe20b23c075b9da490c29eb20785e7a6988ba2ea4f1d4b8c860",
+      "rows": 644,
+      "matched": 644,
+      "staleCopy": false
+    },
+    "11.22.0": {
+      "file": "11.22.0.json",
+      "clientVersion": "11.22.0.1379_7407169",
+      "sha256": "c3a257e3246e40d09b4c1aac29e055cdb0dedbe355d0c50f7810fcd095b8d2af",
+      "rows": 647,
+      "matched": 647,
+      "staleCopy": false
+    },
+    "11.22.0_1": {
+      "file": "11.22.0_1.json",
+      "clientVersion": "11.22.0.1379_7407169",
+      "sha256": "c3a257e3246e40d09b4c1aac29e055cdb0dedbe355d0c50f7810fcd095b8d2af",
+      "rows": 647,
+      "matched": 647,
+      "staleCopy": false
+    },
+    "11.22.0_2": {
+      "file": "11.22.0_2.json",
+      "clientVersion": "11.22.0.1379_7407169",
+      "sha256": "c3a257e3246e40d09b4c1aac29e055cdb0dedbe355d0c50f7810fcd095b8d2af",
+      "rows": 647,
+      "matched": 647,
+      "staleCopy": false
+    }
+  }
+}

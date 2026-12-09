@@ -51,6 +51,22 @@ pub struct TankInfo {
     pub turret_traverse_left: Option<f32>,
     #[serde(default)]
     pub turret_traverse_right: Option<f32>,
+    /// Tier Equalizer（并驾齐驱）模式的客户端原生五系数
+    /// （`data/equalizer.json`，源 = 客户端 `tier_equializer.csv.dvpl`）。
+    /// 缺省 = CSV 无该车行：十级车仍参与模式、系数按 1（无加成）；其他等级由消费方
+    /// fail-closed（不推断系数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equalizer: Option<EqualizerCoefficients>,
+}
+
+/// 客户端 `tier_equializer.csv` 的逐车五系数（键顺序与表头一致）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct EqualizerCoefficients {
+    pub health: f64,
+    pub penetration: f64,
+    pub module_health: f64,
+    pub damage: f64,
+    pub armor: f64,
 }
 
 /// 装甲摘要（前/侧/后，单位 mm），用于信息面板显示。
@@ -253,9 +269,10 @@ impl TankResolver {
         Ok(())
     }
 
-    /// 从本地 pb 数据文件构建完整解析器（无需 WG API）。
+/// 从本地 pb 数据文件构建完整解析器（无需 WG API）。
     /// 数据源：tanks.pb（本地客户端编码或 BlitzKit 兜底，运行时解析）、models.pb（俯仰角/装甲回退）、
-    /// game_data/{id}.json（装甲模型）；装甲摘要缺失/损坏时回退 models.pb。
+    /// game_data/{id}.json（装甲模型）、equalizer.json（客户端 Tier Equalizer 五系数）；
+    /// 装甲摘要缺失/损坏时回退 models.pb。
     pub fn from_blitzkit() -> Result<Self> {
         Self::from_blitzkit_with_game_data(&crate::data::data_path("game_data"))
     }
@@ -267,6 +284,9 @@ impl TankResolver {
         let tanks = crate::wargaming::blitzkit::load_tanks();
         let top_hp = load_top_hp_map();
         let top_shell_bonuses = load_top_shell_bonuses()?;
+        // 客户端原生 Equalizer 五系数（`tier_equializer.csv.dvpl` 的导出侧车）。
+        // 旧数据集没有该文件 → 空表；文件存在但损坏 → fail-closed（不静默丢系数）。
+        let equalizers = load_equalizer_coefficients()?;
 
         for (id, tank) in tanks.iter() {
             let name = tank.name.clone();
@@ -350,6 +370,7 @@ impl TankResolver {
                     gun_elevation,
                     turret_traverse_left: None,
                     turret_traverse_right: None,
+                    equalizer: equalizers.get(id).copied(),
                 },
             );
         }
@@ -462,6 +483,28 @@ fn load_top_shell_bonuses() -> Result<HashMap<u32, Vec<ShellTopBonus>>> {
     }
 }
 
+/// 客户端 Equalizer 五系数侧车（`data/equalizer.json`，由
+/// `tools/export_equalizer.py` 从客户端 `tier_equializer.csv.dvpl` 导出）。
+/// 文件可选：旧数据集没有它时返回空表；文件存在但 JSON/字段非法 → fail-closed。
+fn parse_equalizer_sidecar(content: &str) -> Result<HashMap<u32, EqualizerCoefficients>> {
+    #[derive(Deserialize)]
+    struct Sidecar {
+        tanks: HashMap<u32, EqualizerCoefficients>,
+    }
+    let doc: Sidecar = serde_json::from_str(content).context("invalid equalizer.json")?;
+    Ok(doc.tanks)
+}
+
+fn load_equalizer_coefficients() -> Result<HashMap<u32, EqualizerCoefficients>> {
+    let path = crate::data::data_path("equalizer.json");
+    match std::fs::read_to_string(&path) {
+        Ok(content) => parse_equalizer_sidecar(&content)
+            .with_context(|| format!("reading {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
 /// 提取装甲摘要（前/侧/后，mm）：优先用游戏提取的精确装甲模型（game_data/{id}.json，
 /// 按 primary 板 ID 定位各板块厚度）；缺失或 JSON 损坏时回退 models.pb（取每组最大厚度近似）。
 fn extract_armor_summary(tank_id: u32, game_data_dir: &Path) -> Option<ArmorData> {
@@ -536,6 +579,30 @@ mod tests {
         assert_eq!(result[&15153][0].damage, 30.0);
         assert_eq!(result[&23361][0].pen, 10.0);
         assert!(parse_top_shell_bonuses(r#"{"tanks":{"15153":{"slots":"broken"}}}"#).is_err());
+    }
+
+    /// Equalizer 侧车（客户端 `tier_equializer.csv.dvpl` 导出）：五系数逐值解析，
+    /// 缺字段/非对象形状 fail-closed——不能被当成“该车无系数”静默吞掉。
+    #[test]
+    fn equalizer_sidecar_parses_five_factors_and_rejects_bad_shapes() {
+        let source = r#"{
+            "meta": {"source": "tier_equializer.csv.dvpl", "sha256": "x", "rows": 1},
+            "tanks": {"849": {"health": 4.1, "penetration": 2.83, "module_health": 1.6,
+                              "damage": 2.56, "armor": 3.1}}
+        }"#;
+        let result = parse_equalizer_sidecar(source).unwrap();
+        assert_eq!(
+            result[&849],
+            EqualizerCoefficients {
+                health: 4.1,
+                penetration: 2.83,
+                module_health: 1.6,
+                damage: 2.56,
+                armor: 3.1,
+            }
+        );
+        assert!(parse_equalizer_sidecar(r#"{"tanks":{"849":{"health":4.1}}}"#).is_err());
+        assert!(parse_equalizer_sidecar("[]").is_err());
     }
 
     /// 俯仰锚定按实际搭载（comp blob 对号的炮）取，而非一律顶级配置。
@@ -673,6 +740,7 @@ mod tests {
             gun_elevation: None,
             turret_traverse_left: None,
             turret_traverse_right: None,
+            equalizer: None,
         };
         r.add(7169, mk("IS-7 Old"));
         r.add(7169, mk("IS-7"));

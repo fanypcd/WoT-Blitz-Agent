@@ -669,7 +669,7 @@ async fn tanks_handler(axum::extract::State(state): axum::extract::State<AppStat
     let mut out: Vec<Value> = crate::wargaming::blitzkit::load_tanks()
         .values()
         .map(|t| {
-            let info = resolver.as_deref().and_then(|r| r.resolve_info(t.tank_id));
+let info = resolver.as_deref().and_then(|r| r.resolve_info(t.tank_id));
             let hp = info.and_then(|i| i.hp);
             let pen = info.and_then(|i| i.shells.iter().map(|s| s.penetration).max());
             let premium = info.map(|i| i.is_premium).unwrap_or(false);
@@ -681,6 +681,7 @@ async fn tanks_handler(axum::extract::State(state): axum::extract::State<AppStat
             let speed_reverse = info.and_then(|i| i.speed_reverse);
             let hull_traverse = info.and_then(|i| i.hull_traverse);
             let dmg_max = info.and_then(|i| i.shells.iter().map(|s| s.damage).max());
+            let equalizer = info.and_then(|i| i.equalizer);
             let name = if t.name.is_empty() {
                 t.dev_name.as_str()
             } else {
@@ -703,6 +704,7 @@ async fn tanks_handler(axum::extract::State(state): axum::extract::State<AppStat
                 "speed_forward": speed_forward,
                 "speed_reverse": speed_reverse,
                 "hull_traverse": hull_traverse,
+                "equalizer": equalizer,
             })
         })
         .collect();

@@ -271,7 +271,6 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
 - **`module_repair_progress`**（`collect_module_repair_progress`，来源 Avatar `method19` 恒 25B，状态码 `7`）：
   记录禁用模块的维修倒计时采样，每条 `{ vehicle_eid, component_code, clock, progress_pct, remaining_s }`，仅接受已确认机械模块编号 `31..=38` 且 `progress_pct <= 100`、`remaining_s >= 0` 有限值。
 - **键名与兼容边界**：`module_repair_events` 与 `module_repair_progress` 为唯一规范输出键名；历史履带专用名 `track_repair_events` / `track_repair_progress` 仅作为 serde **反序列化 `alias`** 兼容旧产物读取，**新产物不再输出**。录制端无对应通知时两数组均缺省省略。
-
 ## 13. 装填状态快照（Additive，2026-12-08）
 
 `PlaybackData.version` 保持 **2**，新增可选数组 `reload_states[]`（空则省略，additive）。来源为
@@ -296,3 +295,26 @@ arena `updateArena` subtype 15/17 中**没有 f2 相位码**的条目（`reloads
 `burst_size` 逐车一致（Kranvagn 3、GSOR 2/3/4、单发 1）。`crates/replay-core/tests/
 playback_reload_states.rs` 用 `2.wotbreplay`（整场零射击）锁定该投影；真实 KV2 回放的
 vk3001p（零射击）由 `reload_states` 在 `t=0` / `t=95.43` 给出 1 发满弹状态。
+
+## 14. 战斗模式与并驾齐驱系数（additive，2026-12-08）
+
+`PlaybackData` 新增两个可选字段（`PlaybackData.version` 保持 **2**；空时省略）：
+
+- `game_mode?: string`：`UpdateArena` 子类型 **18 = GAME_MODE_DATA**（UpdateArena 字段 17）
+  内的模式内部名（f5 字符串）。实测值：`training` / `rating` / `regular` / `Lunar`；
+  Equalizer 模式为 `pure_equalizer`。取最后一条非空值（同一场可能多次广播）。
+- `tier_equalizer?: TierEqualizerEntry[]`：`UpdateArena` 子类型 **26 =
+  TIER_EQUALIZER_DATA**（UpdateArena 字段 24）。客户端 descriptor：
+  `TierEqualizerData { vehicles_data = 1 map<uint32, TierEqualizerVehicleData> }`，
+  `TierEqualizerVehicleData { armor_factor = 1 float, piercing_power_factor = 2 float }`
+  （wire type 5 / fixed32）。条目 `{vehicle_id, armor_factor, piercing_power_factor}`，
+  按 vehicle_id 排序、只保留正有限值、同 id 后到覆盖先到。
+- `vehicle_id` 是**战斗局部车辆编号空间**（与 VEHICLE_LIST / 击杀三元组同域），不是实体
+  eid、不是 tank_id；跨表映射需经 VEHICLE_LIST。消费方当前优先用逐场值，缺该车条目时回落
+  客户端静态 CSV（`tank_cache`/`tank/{id}.json` 的 `equalizer`），两者都缺则**不缩放**并
+  如实提示，不得用 1 或统计推断冒充。
+- 真实 Equalizer 回放本地尚未取得，子类型 26 只有按客户端 descriptor 构造的结构测试
+  （正例/空/截断/未知字段）与现有回放的 `game_mode` 实测；`tier_equalizer` 在非该模式的
+  样本中缺省。CSV 侧车与逐场广播的完整数据链见
+  [game-data-sources.md](game-data-sources.md) §2.11。
+
