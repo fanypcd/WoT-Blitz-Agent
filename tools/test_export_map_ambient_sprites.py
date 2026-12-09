@@ -99,6 +99,86 @@ def test_scene_start_fixed_and_rate_layers_inherit_nearest_variant():
     assert [row["softDepthSlope"] for row in entries] == [2.0, 4.0] * 3
 
 
+def test_scene_start_action_resolves_a_named_child_effect():
+    from export_map_ambient_sprites import SCENE_ADDED, PARTICLE_START, _scene_start_starts
+
+    child = {"name": "bonfire", "id": 7}
+    action = {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "bonfire",
+              "act.delay": 1.5, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
+              "act.stopWhenEmpty": False, "act.stateActivated": -1, "act.switchIndex": -1}
+    parent = {"name": "prop", "ActionComponent": {"start": action}}
+    entities = [("#hierarchy[0]", parent), ("#hierarchy[0].#hierarchy[0]", child)]
+    with patch("attachment_preview_actions._resolve_targets", return_value=[child]):
+        starts = _scene_start_starts(entities, dict.get)
+    assert starts == {id(child): (1.5, action)}
+
+    with patch("attachment_preview_actions._resolve_targets", return_value=[child, {}]):
+        assert _scene_start_starts(entities, dict.get) == {}
+    duplicate = {**parent, "ActionComponent": {"a": action, "b": action}}
+    with patch("attachment_preview_actions._resolve_targets", return_value=[child]):
+        assert _scene_start_starts([("#hierarchy[0]", duplicate), entities[1]], dict.get) == {}
+
+
+def test_uniform_entity_scale_keeps_particle_effects():
+    from export_map_ambient_sprites import SCENE_ADDED, PARTICLE_START, IDENTITY_QUAT, export_scene_ambient_sprites
+
+    action = {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "*** Self ***",
+              "act.delay": 0, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
+              "act.stopWhenEmpty": False, "act.stateActivated": -1, "act.switchIndex": -1}
+    effect = {"pe.effectDuration": 10, "pe.repeatsCount": 0xFFFFFFFF, "pe.startFromTime": 0,
+              "pe.clearOnRestart": True,
+              "pe.emitters": [{"emitter.rotation": IDENTITY_QUAT, "emitter.scale": [1, 1, 1],
+                               "emitter.position": [0, 0, 0]}]}
+    entity = {"ActionComponent": {"start": action}, "ParticleEffectComponent": effect,
+              "LodComponent": {"lc.loddist": {f"distance{i}": i + 1 for i in range(4)}}}
+    entities = [("#hierarchy[0]", entity)]
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "layers": [{"spritePath": "~res:/fx", "activeLODS": [True] * 4}]}
+    glb = type("Glb", (), {"add_texture": lambda *_: 1})()
+
+    def export(scale):
+        transform = {"translation": [0, 0, 0], "rotation": IDENTITY_QUAT, "scale": scale}
+        with patch("export_map_ambient_sprites._emitter", return_value=emitter), \
+             patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
+             patch("export_map_ambient_sprites._fixed_sprite", return_value={"fps": 0}):
+            return export_scene_ambient_sprites(None, {}, entities, dict.get, lambda _: transform, glb,
+                                                variant_label=lambda _: None)
+
+    assert len(export([0.44755101203918457] * 3)) == 1
+    assert export([0.4, 0.5, 0.6]) == []
+
+
+def test_external_one_shot_effect_uses_the_parent_delay():
+    from export_map_ambient_sprites import SCENE_ADDED, PARTICLE_START, IDENTITY_QUAT, export_scene_ambient_sprites
+
+    action = {"act.event": SCENE_ADDED, "act.type": PARTICLE_START, "act.entityName": "leaf",
+              "act.delay": 1.5, "act.delayVariation": 0, "act.stopAfterNRepeats": -1,
+              "act.stopWhenEmpty": False, "act.stateActivated": -1, "act.switchIndex": -1}
+    effect = {"pe.effectDuration": 10, "pe.repeatsCount": 1, "pe.startFromTime": 0,
+              "pe.clearOnRestart": True,
+              "pe.emitters": [{"emitter.rotation": IDENTITY_QUAT, "emitter.scale": [1, 1, 1],
+                               "emitter.position": [0, 0, 0]}]}
+    child = {"name": "leaf", "ParticleEffectComponent": effect,
+             "LodComponent": {"lc.loddist": {f"distance{i}": i + 1 for i in range(4)}}}
+    parent = {"name": "tree", "ActionComponent": {"start": action}}
+    entity_pairs = [("#hierarchy[0]", parent), ("#hierarchy[0].#hierarchy[0]", child)]
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "layers": [{"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+                           "size3d": [1, 1, 1], "life": 1., "number": 4., "startTime": 0.,
+                           "endTime": 10., "particleOrientation": 1, "blending": 1,
+                           "inheritPosition": False, "forces": [], "spritePath": "~res:/fx"}]}
+    glb = type("Glb", (), {"add_texture": lambda *_: 1})()
+    transform = {"translation": [0, 0, 0], "rotation": IDENTITY_QUAT, "scale": [1, 1, 1]}
+    with patch("attachment_preview_actions._resolve_targets", return_value=[child]), \
+         patch("export_map_ambient_sprites._emitter", return_value=emitter), \
+         patch("export_map_ambient_sprites._atlas", return_value=(b"image", [[0, 0, 1, 1]])), \
+         patch("export_map_ambient_sprites._particle_sprite", return_value={}):
+        entries = export_scene_ambient_sprites(None, {}, entity_pairs, dict.get, lambda _: transform,
+                                               glb, variant_label=lambda _: None)
+    assert len(entries) == 1
+    assert entries[0]["offset"] == 1.5 and entries[0]["mapSingleCycle"] is True
+
+
 def test_battle_start_requires_unambiguous_control_in_first_epoch():
     from export_map_ambient_sprites import _first_battle_particle_start
 
@@ -210,7 +290,33 @@ def test_drag_survives_an_adjacent_wind_force_in_a_stretched_rate_layer():
         "turbulence": 1, "turbulenceFrequency": 0, "backward": 0, "velocityTurbulence": False,
     }]
     unsupported_drag = {**layer, "forces": [{**drag, "killParticles": True}, wind]}
-    assert _battle_one_shot_layer(unsupported_drag, emitter, 1.) == (None, False)
+    partial, partial_rate = _battle_one_shot_layer(unsupported_drag, emitter, 1.)
+    assert partial_rate and partial["frequencyWinds"] == entry["frequencyWinds"]
+    assert "constantForces" not in partial
+
+
+def test_wind_survives_an_unsupported_curved_drag():
+    """A curved drag has no runtime payload; keep the authored wind instead of rejecting."""
+    drag = {"forceType": "drag", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceTimingType": "ovr_prt",
+            "dragForceLine": [2, [[1, .5, 0.], [1, 1., 1.]], [[1, .5, 0.], [1, 1., 1.]],
+                              [[1, 0., 0.], [1, 0., 1.]]],
+            "startTime": 0, "endTime": 15}
+    wind = {"forceType": "wind", "forceIsActive": True, "worldAlign": True, "isGlobal": False,
+            "dragForceInfinityRange": True, "killParticles": False,
+            "dragForceLine": [1, 0, 0], "forceDirection": [0, 1, 0],
+            "forceWindFreq": 2, "forceWindBias": 1, "turbulenceLine": 0,
+            "startTime": 0, "endTime": 15}
+    layer = {"layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+             "size3d": [.09, .09, 1], "life": .5, "number": 3, "startTime": 0, "endTime": 3.5,
+             "particleOrientation": 1, "blending": 3, "inheritPosition": False,
+             "forces": [drag, wind]}
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0, "generateOnSurface": False,
+               "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 3.5)
+    assert rate and sprite["frequencyWinds"][0]["power"] == 1
+    assert "simpleForce" not in sprite and "constantForces" not in sprite
 
 
 def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth():
@@ -225,7 +331,12 @@ def test_one_shot_point_particle_uses_its_separate_velocity_and_a_single_birth()
     assert rate and sprite["singleParticle"] is True
     assert sprite["speed"] == 10 and sprite["birthWindow"] == [0, .1]
     assert _battle_one_shot_layer(layer, {**emitter, "type": 1}, 1., simulate_single=True) == (None, False)
-    assert _battle_one_shot_layer({**layer, "life": .05}, emitter, 1., simulate_single=True) == (None, False)
+    # A one-shot single particle may outlive its emission window; the client
+    # stops births but keeps the live particle until its authored life ends.
+    short_lived, short_rate = _battle_one_shot_layer(
+        {**layer, "life": .05}, emitter, 1., simulate_single=True, replenish_single=True)
+    assert short_rate and short_lived["singleParticle"] is True
+    assert short_lived["singleReplenish"] is True and short_lived["life"] == .05
 
 
 def test_scene_rate_loop_exports_the_original_local_restart_ranges():
@@ -335,6 +446,156 @@ def test_finite_nested_parent_keeps_source_forces_and_inheritance():
     assert graph["source"]["simple"] == {"vector": [0, 0, .1], "curve": [[0, 1], [1, .4]], "world": False}
     assert not list(nested_rate_layers({**parent, "isLooped": True}, emitter, 5))
     assert not list(nested_rate_layers({**parent, "lifeVariation": 1.0}, emitter, 5))
+
+
+def test_simplified_force_over_life_maps_to_simple_force():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 2., "number": 4., "startTime": 0., "endTime": 3.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "simplifiedForces": [{
+            "force": [0, 0, -.8], "worldAlign": False,
+            "forceOverLife": [2, [[1, 1., 0.], [1, .4, 1.]]],
+        }],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 3.)
+    assert rate
+    assert sprite["simpleForce"] == {
+        "axes": [[[0., 0.]], [[0., 0.]], [[0., -.8]]],
+        "world": False, "overLife": [[0., 1.], [1., .4]],
+    }
+
+
+def test_gravity_over_life_curve_maps_to_downward_simple_force():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    gravity = {
+        "forceIsActive": True, "forceType": "grav", "worldAlign": True,
+        "dragForceInfinityRange": True, "isGlobal": False, "killParticles": False,
+        "dragForceTimingType": "ovr_prt",
+        "dragForceLine": [2, [[1, .2, 0.], [1, 1., 1.]], [[1, .5, 0.], [1, .5, 1.]],
+                          [[1, .1, 0.], [1, .1, 1.]]],
+        "startTime": 0, "endTime": 15,
+    }
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 7., "number": 4., "startTime": 0., "endTime": 10.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "forces": [gravity],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 10.)
+    assert rate
+    # Gravity is down * value.x (ParticleForces.cpp ApplyGravity), never the
+    # authored y/z direction; over-life maps to the scalar multiplier.
+    assert sprite["simpleForce"] == {
+        "axes": [[[0., 0.]], [[0., 0.]], [[0., -1.]]],
+        "world": True, "overLife": [[0., .2], [1., 1.]],
+    }
+
+
+def test_gravity_layer_curve_maps_to_seconds_on_z_axis():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    gravity = {
+        "forceIsActive": True, "forceType": "grav", "worldAlign": True,
+        "dragForceInfinityRange": True, "isGlobal": False, "killParticles": False,
+        "dragForceTimingType": "ovr_layer",
+        "dragForceLine": [2, [[1, 5., 0.], [1, 20., 1.]], [[1, 0., 0.], [1, 0., 1.]],
+                          [[1, 0., 0.], [1, 0., 1.]]],
+        "startTime": 0, "endTime": 20,
+    }
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 1., "number": 4., "startTime": 0., "endTime": 4.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "forces": [gravity],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 4.)
+    assert rate
+    # ovr_layer is normalized layer time; the runtime axis domain is seconds.
+    assert sprite["simpleForce"]["axes"] == [
+        [[0., 0.]], [[0., 0.]], [[0., -5.], [4., -20.]],
+    ]
+
+
+def test_drag_is_not_folded_into_simple_force():
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    drag = {
+        "forceIsActive": True, "forceType": "drag", "worldAlign": True,
+        "dragForceInfinityRange": True, "isGlobal": False, "killParticles": False,
+        "dragForceTimingType": "ovr_prt",
+        "dragForceLine": [2, [[1, .5, 0.], [1, 1., 1.]], [[1, .5, 0.], [1, 1., 1.]],
+                          [[1, .1, 0.], [1, .2, 1.]]],
+        "startTime": 0, "endTime": 15,
+    }
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 1.5, "number": 4., "startTime": 0., "endTime": 3.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "forces": [drag],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, rate = _battle_one_shot_layer(layer, emitter, 3.)
+    assert rate
+    # Drag is multiplicative velocity damping, not acceleration.
+    assert "simpleForce" not in sprite and "constantForces" not in sprite
+
+
+def test_steady_force_row_marks_the_effect_cycle():
+    from export_map_ambient_sprites import _scene_rate_layer
+
+    layer = {
+        "layerType": "particles", "isSingle": False, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 1., "number": 4., "startTime": 0., "endTime": 10.,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "simplifiedForces": [{"force": [0, 0, -1], "worldAlign": False}],
+    }
+    emitter = {"type": 1, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1], "size": [0, 0, 0]}
+    sprite, particles = _scene_rate_layer(layer, emitter, 10., looping=True)
+    assert particles and sprite["simpleForce"] == {
+        "axes": [[[0., 0.]], [[0., 0.]], [[0., -1.]]], "world": False,
+    }
+    assert sprite["forceCycle"] == 10.
+
+
+def test_long_sentinel_single_becomes_one_steady_particle():
+    from export_map_ambient_sprites import _scene_rate_layer
+
+    layer = {
+        "layerType": "particles", "isSingle": True, "activeLODS": [True] * 4,
+        "size3d": [1, 1, 1], "life": 950., "number": 1., "startTime": 0., "endTime": .1,
+        "particleOrientation": 1, "blending": 1, "inheritPosition": False,
+        "isLong": True, "scaleVelocityBase": 1, "scaleVelocityFactor": 0,
+        "velocity": 2, "forces": [],
+    }
+    emitter = {"type": 0, "shortEffect": False, "shockwaveMode": 0,
+               "generateOnSurface": False, "emissionVector": [0, 0, 1]}
+    sprite, particles = _scene_rate_layer(layer, emitter, 10000., looping=False)
+    assert particles and sprite["count"] == 1. / 30.
+    assert "singleParticle" not in sprite and "mapSingleCycle" not in sprite
+    assert "stretchVelocity" not in sprite
+
+
+def test_number_rate_curve_collapses_to_its_average():
+    from export_map_ambient_sprites import _number_average
+
+    layer = {"number": [2, [[1, 1., 0.], [1, 4., 1.]],
+                        ], "numberVariation": 0}
+    assert _number_average(layer)["number"] == 2.5
+    # A tangent-bearing key still interpolates linearly in the engine.
+    tangent = {"number": [2, [[1, 1., 0.], [2, 4., 1., 0., 0.]]]}
+    assert _number_average(tangent)["number"] == 2.5
 
 
 if __name__ == "__main__":

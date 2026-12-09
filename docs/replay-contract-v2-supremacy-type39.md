@@ -271,7 +271,32 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
 - **`module_repair_progress`**（`collect_module_repair_progress`，来源 Avatar `method19` 恒 25B，状态码 `7`）：
   记录禁用模块的维修倒计时采样，每条 `{ vehicle_eid, component_code, clock, progress_pct, remaining_s }`，仅接受已确认机械模块编号 `31..=38` 且 `progress_pct <= 100`、`remaining_s >= 0` 有限值。
 - **键名与兼容边界**：`module_repair_events` 与 `module_repair_progress` 为唯一规范输出键名；历史履带专用名 `track_repair_events` / `track_repair_progress` 仅作为 serde **反序列化 `alias`** 兼容旧产物读取，**新产物不再输出**。录制端无对应通知时两数组均缺省省略。
-## 13. 战斗模式与并驾齐驱系数（additive，2026-12-08）
+## 13. 装填状态快照（Additive，2026-12-08）
+
+`PlaybackData.version` 保持 **2**，新增可选数组 `reload_states[]`（空则省略，additive）。来源为
+arena `updateArena` subtype 15/17 中**没有 f2 相位码**的条目（`reloads[]` 仍只承载带 f2 的相位，
+语义不变）：
+
+- 每条 `{ clock, eid, duration_s, count }`；
+- `count` = 该时刻服务器**已装填发数**（f4）：开局 = 满弹夹容量（单发 1、弹夹 = `burst_size`），
+  之后随开火/补弹变化（GSOR 1008 等弹夹车中途中在 1↔N 变化）；
+- `duration_s` = 该状态下**下一发的装填节奏时长**（f3）：单发车 = 完整装填；弹夹/弹鼓 = 当前生效的
+  装填间隔——满弹为夹内间隔（GSOR 2.5s）、空夹为整夹/补槽时长（GSOR 14.486s）；含消耗品/乘员修正。
+  **不得**把它当作恒定的整夹时长（如 `reload_effective`）使用；
+- 开局 subtype 17 列表 = 本方全队满弹清单；之后在装填完成与装填时长变化（如 95.33s 激活
+  ADRENALINE，0.1s 后下发 6.057→5.263s）时更新。
+
+**存在性语义**：这是“装填状态已知”的权威证据。整场未开火的本方车只有这一路遥测（无 f2 相位），
+消费方**不得**把它当作“无装填遥测”而隐藏整条装填 UI；也不得把时长/发数反推给敌方（协议只广播
+本方全队）。推荐消费：把每条快照作为 `phase=0` 的 count 快照并入逐发状态机，只更新已装填发数，
+不生成装填相位、不伪造 f2 码。
+
+**证据与回归**：16 个样本中无 f2 条目占装填族 30–40%（J39 87/234）；开局 `count` 与客户端
+`burst_size` 逐车一致（Kranvagn 3、GSOR 2/3/4、单发 1）。`crates/replay-core/tests/
+playback_reload_states.rs` 用 `2.wotbreplay`（整场零射击）锁定该投影；真实 KV2 回放的
+vk3001p（零射击）由 `reload_states` 在 `t=0` / `t=95.43` 给出 1 发满弹状态。
+
+## 14. 战斗模式与并驾齐驱系数（additive，2026-12-08）
 
 `PlaybackData` 新增两个可选字段（`PlaybackData.version` 保持 **2**；空时省略）：
 
@@ -292,3 +317,4 @@ AoI 收集器已实证"同 eid 重入"）。切面以 additive 字段表达多�
   （正例/空/截断/未知字段）与现有回放的 `game_mode` 实测；`tier_equalizer` 在非该模式的
   样本中缺省。CSV 侧车与逐场广播的完整数据链见
   [game-data-sources.md](game-data-sources.md) §2.11。
+

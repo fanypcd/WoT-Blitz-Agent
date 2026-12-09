@@ -54,14 +54,15 @@
 
 ## 版本与发行（WASM / 解析核心）
 
-- **唯一版本源**：`Cargo.toml` → `[workspace.metadata.release].version`（当前已发布 **`v0.5.4`**）。
+- **唯一版本源**：`Cargo.toml` → `[workspace.metadata.release].version`（当前已发布 **`v0.5.5`**）。
   该值变更合入 `main` 后，`.github/workflows/release.yml` 自动测试、构建并发布 `wotb-replay-wasm-v<version>.zip`。
 - **消费方**：WotbTools 经 `deploy/agent/source.json` 按 tag + sha256 锁定 WASM；pin bump 须同步重生成并
   校验 AI 投影 golden（见 [AGENTS.md](../AGENTS.md)）。
 
 | 版本 | 核心变更与契约影响 | 专题文档 |
 |---|---|---|
-| `Unreleased`（`main`，自 `v0.5.4` 起） | **模块维修 + 命中位图 + 并驾齐驱（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传）；Tier Equalizer 静态五系数从客户端 CSV 原生导出（`data/equalizer.json` + 逐 dataset sidecar，`TankResolver` 写入 `tank_cache` / `tank/{id}.json`），Playback 新增 `game_mode`（arena subtype 18）与 `tier_equalizer[]`（subtype 26，vehicle_id 战斗局部编号），版本 diff 输出逐车五系数 before/after | [replay-contract-v2-supremacy-type39.md](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [总集 §4.1](回放与射击逆向总集.md) · [并驾齐驱](game-data-sources.md#211-tier-equalizer并驾齐驱五系数--客户端-csv--逐场-protobuf2026-12-08) |
+| `Unreleased`（`main`，自 `v0.5.5` 起） | **并驾齐驱（additive）**：Tier Equalizer 静态五系数从客户端 CSV 原生导出（`data/equalizer.json` + 逐 dataset sidecar，`TankResolver` 写入 `tank_cache` / `tank/{id}.json`），Playback 新增 `game_mode`（arena subtype 18）与 `tier_equalizer[]`（subtype 26，vehicle_id 战斗局部编号），版本 diff 输出逐车五系数 before/after | [契约 §14](replay-contract-v2-supremacy-type39.md#14-战斗模式与并驾齐驱系数additive2026-12-08) · [并驾齐驱](game-data-sources.md#211-tier-equalizer并驾齐驱五系数--客户端-csv--逐场-protobuf2026-12-08) · [装填裁决 §六](wotbtools-cross-reference.md) |
+| `v0.5.5` | **模块维修 + 命中位图 + 装填状态快照（additive）**：纠正履带组件左右方向，解码履带自动维修完成、逐侧履带维修倒计时与机械模块维修进度（`module_repair_events` / `module_repair_progress`）；Playback 新增 `shots[].hit_flags`（作者 method38 位图，他人恒 0）；method8 `result=4` 客户端逆向定名为 `moduleDamageHit`（模块损伤/瘫痪，解析器保持 raw 透传）；新增 `reload_states[]`（arena subtype 15/17 无 f2 状态快照：已装填发数 + 下一发装填节奏，补齐“整场未开火本方车无装填遥测”） | [契约 §12](replay-contract-v2-supremacy-type39.md#12-模块损伤乘员状态与模块维修进度additive) · [契约 §13](replay-contract-v2-supremacy-type39.md#13-装填状态快照additive2026-12-08) · [总集 §4.1](回放与射击逆向总集.md) · [装填裁决 §六](wotbtools-cross-reference.md) |
 | `v0.5.4` | **战场快捷标记（additive）**：Playback 新增 `markers[]`（Avatar method 0x2e，`moving_here`/`attack`/`ally_retreat`，未观测类型保留 raw） | [replay-chat-events.md](replay-chat-events.md) §1.3 |
 | `v0.5.3` | **快捷指令语义闭合（additive）**：`chat_events[].command_name` 从客户端注册表闭合 19 项指令语义，未映射 id fail-closed 省略 | [replay-chat-events.md](replay-chat-events.md) §1.2 |
 | `v0.5.2` | **掉血事件（additive）**：Playback 新增 `damage_events[]`（method1 血量链投影 `{t, victim_eid, damage, hp, source_eid, cause}`） | [总集 §4.2](回放与射击逆向总集.md) |
@@ -120,7 +121,7 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
 - **血量、伤害与命中**：method8 结算伤害优先、隐藏段重入快照在 `t_in` 落台阶；`hp_state` 为血量终态
   唯一权威分类；命中通知按同射手弹着区间顺序归属，保留多交互 `hits[]` 与无对应发射的 `unattached_hits[]`。
 - **状态、战场与交互**：`armor_states`（propID 16）、复活轨道 `death_times`/`resurrection_times`、
-  独立炮塔 `detached_turrets`、`author_shell_timeline`、`visibility[]`、`reloads`/`reload_effective`、
+  独立炮塔 `detached_turrets`、`author_shell_timeline`、`visibility[]`、`reloads`/`reload_states`/`reload_effective`、
   `destructible_*`、`supremacy_*`、聊天/标记/掉血/模块损伤与自动维修事件流。
 
 ## 当前数据面现状（索引摘要）
@@ -129,9 +130,10 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
    退居对照校验源与休眠兜底（[data-inventory.md](data-inventory.md) · [decoupling-status.md](decoupling-status.md)）。
 2. **唯一生产 origin 与多版本发布**：静态资产统一发布于 `https://assets.wotbtools.com`（Alibaba 主机
    不可变 release + 内容寻址对象库去重 + 按游戏版本 dataset 通道），COS 仅作旧 APK 回滚；三个 11.22
-   dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261207-native-flow1`，合入涂装原生动画流与粒子、
-   24 图地图动效/动态雾及 `gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
-   [asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
+dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261208-map-anim1`，合入涂装原生动画流与粒子、
+36 图全量场景动效/动态雾、262 条 `mapMotions`（含 Dead Rail 高射炮/飞机等 215 条内联 `AnimationComponent`）及
+`gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
+[asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。
 3. **地图与环境资产**：覆盖对战地图 GLB、逐图光照/IBL、可破坏物与多变体目录物化、草系统、水体/投影贴花/
    地图边界、进场/开战/破坏骨骼动作与可见性切换、嵌套与网格流图粒子、荒原线性动态雾，以及与俯视合成和 2D 战术底图
    严格排序的派生链（[game-data-sources.md#地图动作事件和动态雾](game-data-sources.md#地图动作事件和动态雾) ·

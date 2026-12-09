@@ -1178,6 +1178,13 @@ pub fn has_assault_objective(raw: &[RawAssaultBaseUpdate]) -> bool {
 // 线格式：args = [subtype u8][len u8][protobuf]；protobuf 里 wrapper field14（sub15）/ field16（sub17）
 // → repeated field1 → 条目 { f1=eid varint, f2=相位码 varint, f3=fixed32 f32 秒, f4=计数 varint }。
 //
+// 同一布局还有**无 f2 的条目**（sub15/17 均有）：引擎在开局与装填状态变化（装填完成、消耗品/
+// 乘员改变装填时长）时广播的**状态快照**——f3 = 该状态下**下一发的装填节奏时长**（单发车 =
+// 完整装填；弹夹/弹鼓 = 当前生效的装填间隔：满弹为夹内间隔、空夹为整夹/补槽时长），
+// f4 = 该时刻已装填发数。开局 subtype 17 列表 = 本方全队满弹清单（单发 1、弹夹 = 弹夹容量；
+// 与客户端 `burst_size` 逐车一致）。这类条目不是相位转移，单独投影为 [`RawReloadState`]，
+// **不得伪造成某个 f2 相位码**。
+//
 // 语义边界（只消费已验证者）：f2=3 装填开始（f3 = 本次相位时长）、f2=4 装填中途时长变更
 // （肾上腺素/弹药架）、f2=7 弹夹/弹鼓内单发间隔（f3 = 该发时长）、f4=1 = 枪管就绪。
 // f2 其余取值、f4 其余计数**语义未闭环**（研究只闭环 f4=1）→ 原样透传、不赋语义。
@@ -1266,11 +1273,84 @@ pub struct RawReloadPhase {
     pub count: Option<u64>,
 }
 
+/// 单条装填状态快照（sub15/17 中**没有 f2 相位码**的条目）。
+///
+/// 语义（真实回放 + 客户端静态数据交叉验证）：f3 = 该状态下**下一发的装填节奏时长**（单发车 =
+/// 完整装填；弹夹/弹鼓 = 当前生效的装填间隔——满弹为夹内间隔、空夹为整夹/补槽时长；含消耗品/
+/// 乘员修正），f4 = 该时刻**已装填发数**（开局 = 满弹夹容量：单发 1、弹夹 = `burst_size`；
+/// 之后随开火/补弹变化）。这类条目是“状态”，不是相位转移，故与 [`RawReloadPhase`] 分流。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawReloadState {
+    pub clock: f32,
+    pub eid: u32,
+    /// 该状态下下一发的装填节奏时长（秒；已剔除非有限/非正/超 600s 的脏值）
+    pub duration_s: f32,
+    /// 该时刻服务器已装填发数（f4 原值；0 = 空夹，合法）
+    pub count: u64,
+}
+
 /// 从已收集的 arena update 流（keep_subtype 需含 15/16/17）解析装填相位条目，按 clock 升序。
 ///
 /// 消费方（前端进度条）口径：每车取 ≤ t 的最后一条**已闭环**条目——f2=3/7 带时长者 =
 /// 正在装填（`progress = clamp((t − clock) / duration_s)`），f4=1 = 就绪（条到 1 后停住）。
 pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase> {
+    let mut out: Vec<RawReloadPhase> = reload_entries_from_updates(updates)
+        .into_iter()
+        .filter_map(|e| {
+            Some(RawReloadPhase {
+                clock: e.clock,
+                eid: e.eid,
+                phase: e.phase?,
+                duration_s: e.duration_s,
+                count: e.count,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
+    out
+}
+
+/// 从已收集的 arena update 流（keep_subtype 需含 15/17）解析**状态快照**（无 f2 条目），按 clock 升序。
+///
+/// 与 [`reload_phases_from_updates`] 互斥：带 f2 的条目走相位流，缺 f2 且 f3/f4 齐全的条目走本流。
+/// 状态快照是“某时刻已装填几发、下一发的装填节奏时长多少”的权威值；未开火的本方车只有这类条目
+/// （开局 subtype 17 满弹清单），消费方不得把它当作“无装填遥测”。
+pub fn reload_states_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadState> {
+    let mut out: Vec<RawReloadState> = reload_entries_from_updates(updates)
+        .into_iter()
+        .filter_map(|e| {
+            // 相位条目归相位流；subtype 16（ReloadTimeUpdate）不属于本族。
+            if e.phase.is_some()
+                || (e.subtype != ARENA_SUB_RELOAD_TIME && e.subtype != ARENA_SUB_RELOAD_TIME_LIST)
+            {
+                return None;
+            }
+            let duration_s = e
+                .duration_s
+                .filter(|d| d.is_finite() && *d > 0.0 && *d <= 600.0)?;
+            Some(RawReloadState {
+                clock: e.clock,
+                eid: e.eid,
+                duration_s,
+                count: e.count?,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
+    out
+}
+
+/// 装填族单条原始条目（sub15/16/17 同一 protobuf 布局；f2 可缺省——状态快照没有相位码）。
+struct RawReloadEntry {
+    clock: f32,
+    subtype: u32,
+    eid: u32,
+    phase: Option<u8>,
+    duration_s: Option<f32>,
+    count: Option<u64>,
+}
+
+fn reload_entries_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadEntry> {
     let mut out = Vec::new();
     for u in updates {
         if u.subtype != ARENA_SUB_RELOAD_TIME
@@ -1351,11 +1431,12 @@ pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase
                 if !valid {
                     continue;
                 }
-                let (Some(eid), Some(phase)) = (eid, phase) else {
+                let Some(eid) = eid else {
                     continue;
                 };
-                out.push(RawReloadPhase {
+                out.push(RawReloadEntry {
                     clock: u.clock,
+                    subtype: u.subtype,
                     eid,
                     phase,
                     duration_s: dur,
@@ -1364,7 +1445,6 @@ pub fn reload_phases_from_updates(updates: &[ArenaUpdate]) -> Vec<RawReloadPhase
             }
         }
     }
-    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
     out
 }
 
@@ -2084,6 +2164,96 @@ mod assault_tests {
         assert_eq!(
             r.iter().map(|x| (x.clock, x.eid)).collect::<Vec<_>>(),
             vec![(2.0, 22), (9.0, 11)]
+        );
+    }
+
+    /// 状态快照条目：**无 f2**；f1=eid、f3=f32、f4=count（可选，用于缺 f4 的负例）
+    fn reload_state_entry(eid: u64, dur: f32, count: Option<u64>) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(varint((1 << 3) as u64));
+        b.extend(varint(eid));
+        b.extend(varint(((3 << 3) | 5) as u64));
+        b.extend_from_slice(&dur.to_le_bytes());
+        if let Some(c) = count {
+            b.extend(varint((4 << 3) as u64));
+            b.extend(varint(c));
+        }
+        b
+    }
+
+    #[test]
+    fn reload_states_from_sub17_snapshot_and_sub15_state_updates() {
+        // sub17 开局列表：无 f2 的全队满弹清单（f3=下一发装填节奏、f4=已装填发数）
+        let p17 = mk48a(
+            17,
+            &reload_root(
+                16,
+                &[
+                    reload_state_entry(700, 6.057, Some(3)),
+                    reload_state_entry(701, 9.296, Some(1)),
+                ],
+            ),
+        );
+        // sub15 状态更新：同样无 f2（装填完成/消耗品改变时长）；带 f2 的相位条目必须留在相位流
+        let p15 = mk48a(
+            15,
+            &reload_root(
+                14,
+                &[
+                    reload_state_entry(700, 5.263, Some(2)),
+                    reload_entry(700, RELOAD_PHASE_START as u64, 9.0, None),
+                    reload_state_entry(702, 7.0, None), // 缺 f4 → 不构成完整状态，fail-closed 丢弃
+                ],
+            ),
+        );
+        // subtype 16 不属于状态快照族：即使结构相同也不得混入
+        let p16 = mk48a(
+            16,
+            &reload_root(15, &[reload_state_entry(703, 4.0, Some(1))]),
+        );
+        let packets: Vec<(u32, f32, &[u8])> =
+            vec![(8, 5.0, &p15), (8, 0.0, &p17), (8, 3.0, &p16)];
+        let updates = collect_arena_updates_filtered(&packets, |s| {
+            s == ARENA_SUB_RELOAD_TIME
+                || s == ARENA_SUB_RELOAD_TIME_UPDATE
+                || s == ARENA_SUB_RELOAD_TIME_LIST
+        });
+
+        let states = reload_states_from_updates(&updates);
+        assert_eq!(states.len(), 3, "sub17 两条 + sub15 一条（缺 f4 的丢弃）");
+        assert_eq!(
+            (
+                states[0].clock,
+                states[0].eid,
+                states[0].duration_s,
+                states[0].count
+            ),
+            (0.0, 700, 6.057, 3)
+        );
+        assert_eq!(
+            (states[1].clock, states[1].eid, states[1].count),
+            (0.0, 701, 1)
+        );
+        assert_eq!(
+            (
+                states[2].clock,
+                states[2].eid,
+                states[2].duration_s,
+                states[2].count
+            ),
+            (5.0, 700, 5.263, 2)
+        );
+        assert!(
+            states.iter().all(|s| s.eid != 703),
+            "subtype 16 不进入状态快照"
+        );
+
+        // 相位流口径不变：无 f2 的条目仍不产生相位，f2=3 正常产出
+        let phases = reload_phases_from_updates(&updates);
+        assert_eq!(phases.len(), 1);
+        assert_eq!(
+            (phases[0].clock, phases[0].eid, phases[0].phase),
+            (5.0, 700, RELOAD_PHASE_START)
         );
     }
 

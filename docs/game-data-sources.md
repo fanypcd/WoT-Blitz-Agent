@@ -966,15 +966,63 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
 - `emissionVector`：客户端以行向量 `v × CreateRotation(axis=(y,-x,0), acos(z/|v|))`
   旋转出生位置与速度；导出器写等价的逆旋转四元数并与实体旋转合成 `basis`，
   运行时对 spawn 与锥方向同乘该四元数。指向 -Z 的特例按绕 X 转 π 处理。
-- 缩放：实体与发射器实例只接受单位缩放；场景变换里的 float32 舍入（如
-  `0.99999994`，判据 `|v−1|≤1e-6`）按单位处理，真正非 1 的缩放仍 fail-closed
-  （当前契约不对粒子尺寸/位移做缩放）。
+- 缩放：发射器实例只接受单位缩放；实体世界缩放按客户端 `GenerateNewParticle` 的
+  `TransformPerserveLength`（`ParticleEffectSystem.cpp:1264-1265`）不缩放粒子位置/尺寸，
+  均匀正缩放实体（Erlenberg lighthouse `0.4475`、Fort 树 `0.7635`）按作者值精确导出，
+  非均匀缩放会剪切保留长度的方向并 fail-closed。场景变换里的 float32 舍入（如
+  `0.99999994`，判据 `|v−1|≤1e-6`）按单位处理。
 - 生命周期：`count/life/lifeVariation` 决定实例数 `ceil(count×(life+max(0,variation)))`，
   粒子 `i` 的出生相位 = `i/count` 秒；`alphaOverLife`/`sizeOverLife`（来自
   `sizeOverLife3ds[1]/[2]`，缺省常驻 1）、`velocityOverLife` 为线性关键帧（越界取端点值，
   `ParticlePropertyLine.h` Keyframes；速度按曲线积分推进位移）。`sizeOverLife` 必须始终是
   关键帧列表——源层没有 `sizeOverLife3ds` 时写 `[[0,1]]`；裸 `[0,1]` 会被运行时校验整层
   拒绝（挂件粒子曾因此只剩模型）。
+- **场景启动动作解析**（2026-12-08）：`ActionComponent` 的
+  `SCENE_ADDED + PARTICLE_START` 可以指向子实体（`act.entityName` 按 DAVA 目标路径解析，
+  如 Fort 的 `tree_*_leaf1`、Lagoon 的篝火）。导出器在父实体上解析唯一目标；
+  `repeatsCount=1` 的外部效果按场景时间一次爆发导出；目标歧义、多个启动/停止控制同一
+  实体、非零 `delayVariation`、`repeatsCount>1` 或状态条件不属于当前契约时 fail-closed。
+  此前只导出 `*** Self ***`，Fort 164 层、Erlenberg lighthouse 与
+  Lagoon 等外部启动层整批缺失。
+- **单粒子/长寿命**：`TYPE_SINGLE_PARTICLE` 的一次性粒子可以活过发射窗口（发射停止后
+  存活到寿命结束）。战场哨兵寿命（>30 s）在 `_scene_rate_layer` 中按 30 s 回收为稳态
+  单实例（`count = 1/life`），避免共享 shader 的力积分步数爆炸；`isLong` 与简化力/
+  常力同时出现时保留拉伸。
+- **速率曲线**：`number` 的 `PropertyLineKeyframes`（`ParticlePropertyLine.h`）按线性
+  关键帧积分取时间平均；引擎的 5 元关键帧尾随切线仍按线性插值，不是 step。
+  `[0, "game_time", …]` 动态速率没有确定的回放时钟语义，仍不导出。
+- **力**：`simplifiedForces` 的单条常向量 + 可选 `forceOverLife` 标量曲线映射到
+  `simpleForce`（axes + overLife）。世界重力按客户端 `down * value.x`
+  （`ParticleForces.cpp ApplyGravity`）只落 Z 轴：`ovr_prt` 曲线写
+  `simpleForce.overLife`，`ovr_layer` 曲线按层时长换算成秒写 Z 轴；常向量拖曳/重力
+  仍走 `constantForces`（mode 1/2）。拖曳是速度阻尼（`velocity *= 1 - strength`），
+  曲线拖曳没有运行时载荷时显式丢弃并保留同层风，不冒充加速度。持续（无
+  `mapSingleCycle`/`layerLoop`）且带力的行写 `forceCycle = effectDuration`，供运行时
+  在效果重启后重放作者的风/重力时间窗（已发布的 2026-12-08 场景包生成于该字段之前，
+  运行时按地图构建路径推导同一周期）。
+- **网格粒子**：`export_map_mesh_particles.py` 按 `_mesh_particle_entry` /
+  `_stationary_mesh_entry` / `_flow_mesh_entry` 三类导出并带实体世界旋转；不支持的
+  mesh 子类回退为同一图集的相机朝向 billboard（纹理、帧、尺寸/透明曲线、LOD 保留，
+  仅轮廓与面外旋转近似）。
+- **内联场景动画（`AnimationComponent`）**：DAVA 把飞机航线、高射炮跟踪等直接写成
+  实体上的 `AnimationData`（`duration`/`keyCount`/`key_i_time|translation|rotation|scale`），
+  由 `ActionComponent` 的 `act.type=6` 启动，而不是外部 `.anim` SimpleMotion。导出器把
+  关键帧写成 glTF 节点动画（线性 TRS；四元数归一化并按点积保持符号连续；缺尾键按
+  duration 保持末值），在实体世界变换下建 mount、刚性 joint 与逆绑定子节点，并复用
+  既有 `mapMotions` 契约（`delay`/`playbackRate`/`duration`/`repeats`/`rewindOnFinish`/
+  `startEvent`）。`delayVariation`（作者随机起始窗口）按实体路径稳定哈希折算为固定
+  phase，不随进程变化。Dead Rail（medvedkovo 7/46/47）由此补齐 **26 条**：5 门 20 s
+  循环高射炮（含一条 0–6 s 稳定 phase）与 21 架次 25 s 单次飞机（11/88/133/222 s 三机
+  编队 + 15/17/20、200/202/206、300/303/307 s 的 Messerschmitt）；Grossberg 168 条
+  （船只/红灯）、Skit 10 条、Malinovka 2 条、Milbase 3 条、Italy 3 条、Himmelsdorf/
+  Mountain/Karieri 各 1 条。共享控制器、无 `RenderComponent` 的灯轴/轮轴（动画只作用于
+  子网格）或非场景启动触发器继续 fail-closed 并记录 `skipped_inline_animations`。
+- **覆盖**：2026-12-08 全量导出 36 个空间 / 55 个注册地图 id（36 个资产 key）共
+  24 条 `ambientSprites`、1,466 条 `ambientParticles`、8 条 `ambientMeshParticles`、
+  262 条 `mapMotions`（47 条既有 SimpleMotion + 215 条内联 `AnimationComponent`）；
+  仅 karieri、moon、iceworld、savanna_old 四个源场景没有任何场景启动粒子，其中
+  karieri 仍有 1 条内联动画；此前空效果的 key（含 Fort、Erlenberg、Lagoon 外部启动与
+  缩放实体）已消除。
 - 颜色 / 帧 / 自转：`colorOverLife` 若是 `PropertyLine<Color>` 则导出 R/G/B 三条曲线
   （渲染时按 overLife 求值；alpha 由 `alphaOverLife` 覆盖，与客户端
   `ParticleRenderObject.cpp` 一致），打包为整数时仍导出 `color/alpha`。

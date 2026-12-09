@@ -160,10 +160,22 @@ WotbTools 的 canonical 流水线（Java `wotb-core` + 前端）需要 Agent 侧
 ## §六 装填数据裁决
 
 **协议面（本仓）**：装填的唯一数据源是 updateArena（m0x30）**subtype 15/16/17**，
-条目 `{f1=eid, f2=相位码, f3=f32 秒, f4=计数}`，仅本方全队广播、相位转移驱动；
+条目 `{f1=eid, f2=相位码, f3=f32 秒, f4=计数}`（**f2 可缺省**，见下方状态快照），仅本方
+全队广播、相位转移驱动；
 完整相位码表（`f2 ∈ {1,3,4,5,6,7,8}`，其中 `f2=8` 仅 Sheridan Missile 语义未定禁猜）、实测分布
 与 `subtype 16`（分派表 `OBSERVED_STATUS` / 实测 `ReloadTimeUpdate` 载荷、与装填完成零相关）见
 [回放与射击逆向总集.md](回放与射击逆向总集.md) 第一篇 §3.8、§3.10。除 `f2=5` 外 `f4` = 服务器剩余弹数快照（63 车与 `clip.count`/BlitzKit `burst_size` 三方一致）。
+
+**无 f2 的状态快照（2026-12-08 补齐）**：subtype 15/17 里还有一类**没有 f2** 的条目——
+f3 = 该状态下**下一发的装填节奏时长**（单发 = 完整装填；弹夹/弹鼓 = 当前生效的装填间隔：
+GSOR 1008 满弹 2.5s 夹内间隔、打空后 14.486s 整夹；含消耗品/乘员/配件修正），
+f4 = 该时刻**已装填发数**（开局 = 满弹夹容量：单发 1、弹夹 = `burst_size`，GSOR 1008 等
+弹夹车中途中在 1↔N 变化）。开局 subtype 17 列表 = 本方全队满弹清单；之后在**装填完成**与
+**装填时长变化**（如 95.33s 激活 ADRENALINE，0.1s 后下发 6.057→5.263s）时更新。它不是
+相位转移，**不得伪造成 f2 相位码**；16 个样本里这类条目占装填族 30–40%（J39 87/234），
+此前被解析层连同“无 f2”一起丢弃，导致**整场未开火的本方车只剩 f2=5 就绪标志**、消费方
+误判“无装填遥测”。投影字段：`PlaybackData.reload_states[] = {clock, eid, duration_s, count}`
+（additive，与 `reloads` 互斥；`duration_s` 是节奏值，不保证等于整夹时长）。
 
 **显示面（客户端行为，我们复刻的口径）**：满夹 `A|A|A`；开火 → 夹内推弹期为 `A|B|C`
 （B = 正在推弹的那一格，**期间不补弹**）→ 完成 `A|A|C`；弹鼓另有 f2=6 补槽 `A|A|B` → 满
@@ -172,7 +184,8 @@ WotbTools 的 canonical 流水线（Java `wotb-core` + 前端）需要 Agent 侧
 （`reloadingShellTime0..5` × `gunReloadTimeFactor`/`reloadEqFactor`/`reloadBoost*`），
 拖动由 `ReloadScreenForRewind` 重建——与我们"服务器 f4 快照重锚 + 本地外推"同构。
 
-**落地口径**：本仓切面 `reloads`（相位原样透传）+ `reload_effective`（0x23）；渲染在
+**落地口径**：本仓切面 `reloads`（相位原样透传）+ `reload_states`（无 f2 状态快照，
+additive）+ `reload_effective`（0x23）；渲染在
 WotbTools `frontend/src/scene/reloadBar.js`（本仓冻结 `frontend/` 留存同构副本）。
 
 ### 弹容 N 裁决
