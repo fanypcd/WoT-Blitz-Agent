@@ -89,13 +89,13 @@
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-07 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-09 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
 
 | Dataset | Release | 车辆 / 文件 | 覆盖摘要 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261208-map-anim1` | 742 / 18,458 | 742 断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`19217`/`20497` 保持 404 fail-closed）；基础客户端 native-flow 涂装重导（7,933 件 runtime / 441 静态预览，9.22 GB）+ 射击域 `gun-effects/`（20 件）+ 36 个全量场景 GLB（917,882,524 B；24 精灵 / 1,466 速率粒子 / 8 网格粒子 / 262 场景动画，其中 215 条内联 `AnimationComponent`）；删除 42 个旧拍卖批次重复涂装文件；digest `sha256:84b27a38…` / delta 18 |
-| `11.22.0_1` | `11.22.0_1-20261208-map-anim1` | 742 / 18,466 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；native-flow 涂装 r3（7,938 件 runtime，421 GLB 含 64 状态网格粒子/原生流图、flow/噪声精灵与定时可见性）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画）；删除 42 个旧重复涂装文件；digest `sha256:ab8e4584…` / delta 18 |
-| `11.22.0_2` | `11.22.0_2-20261208-map-anim1` | 742 / 18,465 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3（7,938 件 runtime）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画），删除 42 个旧重复涂装文件；digest `sha256:bcd84168…` / delta 18 |
+| `11.22.0`（默认） | `11.22.0-20261209-camo-islong1` | 742 / 18,458 | 742 断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`19217`/`20497` 保持 404 fail-closed）；基础客户端 native-flow 涂装重导（7,934 件 runtime / 441 静态预览，9.216 GB）+ 涂装固定 isLong 精灵定向修复（8 GLB；BZT-70 光带水平）+ 射击域 `gun-effects/`（20 件）+ 36 个全量场景 GLB（917,882,524 B；24 精灵 / 1,466 速率粒子 / 8 网格粒子 / 262 场景动画，其中 215 条内联 `AnimationComponent`）；删除 42 个旧拍卖批次重复涂装文件；digest `sha256:0a4090f2…` / delta 8 |
+| `11.22.0_1` | `11.22.0_1-20261209-camo-islong1` | 742 / 18,466 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；native-flow 涂装 r3（7,939 件 runtime，421 GLB 含 64 状态网格粒子/原生流图、flow/噪声精灵与定时可见性）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画）；删除 42 个旧重复涂装文件；digest `sha256:6ab7ef50…` / delta 8 |
+| `11.22.0_2` | `11.22.0_2-20261209-camo-islong1` | 742 / 18,465 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3（7,939 件 runtime）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画），删除 42 个旧重复涂装文件；digest `sha256:1ca3aa6d…` / delta 8 |
 | `11.21.0_1` | `11.21.0_1-20261204-standard2` | 739 / 18,395 | 739 辆断带 + 7 组 UI（1,685 件）+ 739/739 [涂装相位](game-data-sources.md#涂装相位phasejson)全覆盖（`appearance3` 起，9 辆跨版车按 11.21.0_1 模型生成、19537 复用 11.22.0 验证行）；目录名同批回填（`standard2`） |
 | `11.21.0` | `11.21.0-20261204-standard1` | 738 / 8,571 | Steam depot `444202 / 7369903689024228557` 核验 737 辆断带与 7 组 UI（缺 `It115_Rinoceronte.sc2.dvpl`，SHA-1 `57ecd53c56640edf2d61d710b1e5f62e550b4a16`）；无外观目录 |
 | `11.4.0.138-r5`（超测） | `t11r3-20261125-ui3` | 747 / 6,244 | 11.21 基线 + 9 辆 XI，34 张目录 UI，显式选择（旧路径 `/v/11.4.0.130/`、`/v/11.4.0.138/` 指向同 ID） |

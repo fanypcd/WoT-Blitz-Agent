@@ -129,7 +129,7 @@ raw，禁猜）。详见 [总集 §八](回放与射击逆向总集.md#八提取
    退居对照校验源与休眠兜底（[data-inventory.md](data-inventory.md) · [decoupling-status.md](decoupling-status.md)）。
 2. **唯一生产 origin 与多版本发布**：静态资产统一发布于 `https://assets.wotbtools.com`（Alibaba 主机
    不可变 release + 内容寻址对象库去重 + 按游戏版本 dataset 通道），COS 仅作旧 APK 回滚；三个 11.22
-dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）均已推进至 `20261208-map-anim1`，合入涂装原生动画流与粒子、
+dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）的涂装域已推进至 `20261209-camo-islong1`（地图/射击域仍为 `20261208-map-anim1`），合入涂装原生动画流与粒子、固定 `isLong` 精灵按发射速度定向（BZT-70 光带水平）、
 36 图全量场景动效/动态雾、262 条 `mapMotions`（含 Dead Rail 高射炮/飞机等 215 条内联 `AnimationComponent`）及
 `gun-effects/` 20 件射击特效（[data-inventory.md](data-inventory.md) ·
 [asset-publishing.md](asset-publishing.md) · [asset-store.md](asset-store.md)）。

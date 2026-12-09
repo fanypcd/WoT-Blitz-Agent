@@ -17,12 +17,29 @@ from export_attachment_flow import material_track
 from export_attachment_motion import add_attachment_animation
 from attachment_preview_actions import (Action, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
-from export_attachment_particles import (EffectStart, _alpha_segments, _fuse_blend_edges, _preview_particle_starts,
-                                         _mesh_particle_entry, _moving_mesh_entries, _relaxed_layer,
-                                         _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry, _styled_mesh_material,
-                                         export_attachment_particles)
+from export_attachment_particles import (EffectStart, _alpha_segments, _emitted_direction, _fuse_blend_edges,
+                                         _preview_particle_starts, _mesh_particle_entry, _moving_mesh_entries,
+                                         _relaxed_layer, _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry,
+                                         _styled_mesh_material, export_attachment_particles)
 from export_tank_attachments import TESLA_PREVIEW_EVENTS, collect_slots, tesla_preview
 from export_tank_glb import Glb, Image, TexStore, decode_dds, export_visual, imagecodecs, matrix_trs
+
+
+def _quat_matrix(quat) -> np.ndarray:
+    x, y, z, w = quat
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])
+
+
+def _native_basis(angle_z: float) -> np.ndarray:
+    """WotbTools nativeSpriteBasis('z', [0, 0, angle_z])."""
+    c, s = np.cos(angle_z), np.sin(angle_z)
+    rotation = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
+    base = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    return base @ rotation
 
 
 class AttachmentSlotsTests(unittest.TestCase):
@@ -101,6 +118,72 @@ class AttachmentSlotsTests(unittest.TestCase):
         self.assertEqual(sprite["nativeRotation"], [np.pi / 2, np.pi, -np.pi / 4])
         self.assertEqual(sprite["alphaRamp"], [[0, 1, 0, 0], [0.4, 0.5, 0, -1], [1, 0, 0, 0]])
         self.assertEqual(sprite["alphaSteps"], 1)
+
+    def test_long_camera_quad_follows_the_emitted_velocity(self):
+        layer = {"layerType": "particles", "isSingle": True, "isLong": True,
+                 "particleOrientation": 0, "life": 1, "startTime": 0, "endTime": 1,
+                 "size3d": [0.8, 1.5, 0.0], "blending": 3,
+                 "angle3d": [0, 0, 180], "velocity": 1e-4,
+                 "scaleVelocityBase": 1.0, "scaleVelocityFactor": 0.0}
+        frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
+        sprite = _sprite_entry(layer, {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                               native_life=True, stretch_direction=[0.0, 1.0, 0.0])
+        self.assertEqual(sprite["axes"], "z")
+        self.assertEqual(sprite["size"], [0.8, 1.5])
+        self.assertEqual(sprite["nativeRotation"], [0.0, 0.0, np.pi])
+        total = _quat_matrix(sprite["basis"]) @ _native_basis(np.pi)
+        # The authored 1.5 side (local y) runs along the tank's forward axis,
+        # not vertically; the 0.8 side stays lateral.
+        self.assertEqual(np.round(total @ np.array([0.0, 1.0, 0.0]), 6).tolist(), [0, -1, 0])
+        self.assertEqual(np.round(total @ np.array([1.0, 0.0, 0.0]), 6).tolist(), [-1, 0, 0])
+
+    def test_long_quad_roll_and_velocity_scale_keep_the_beam_horizontal(self):
+        layer = {"layerType": "particles", "isSingle": True, "isLong": True,
+                 "particleOrientation": 0, "life": 1, "startTime": 0, "endTime": 1,
+                 "size3d": [1.5, 0.4, 0.0], "blending": 3,
+                 "angle3d": [0, 0, 90], "velocity": 1e-4,
+                 "scaleVelocityBase": 1.0, "scaleVelocityFactor": 0.0}
+        frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
+        sprite = _sprite_entry(layer, {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                               native_life=True, stretch_direction=[0.0, -1.0, 0.0])
+        total = _quat_matrix(sprite["basis"]) @ _native_basis(np.pi / 2)
+        long_side = total @ np.array([1.0, 0.0, 0.0])
+        self.assertAlmostEqual(abs(long_side[1]), 1.0, places=6)
+        self.assertAlmostEqual(long_side[2], 0.0, places=6)
+        # The 90-degree roll puts the velocity-aligned length on size.x.
+        stretched = _sprite_entry({**layer, "scaleVelocityBase": 2.0, "velocity": 0.5},
+                                  {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                                  native_life=True, stretch_direction=[0.0, -1.0, 0.0])
+        self.assertEqual(stretched["size"], [3.0, 0.4])
+
+    def test_long_quad_fails_closed_without_a_static_velocity_axis(self):
+        layer = {"layerType": "particles", "isSingle": True, "isLong": True,
+                 "particleOrientation": 0, "life": 1, "startTime": 0, "endTime": 1,
+                 "size3d": [0.8, 1.5, 0.0], "blending": 3,
+                 "angle3d": [0, 0, 180], "velocity": 1e-4,
+                 "scaleVelocityBase": 1.0, "scaleVelocityFactor": 0.0}
+        frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
+        self.assertIsNone(_sprite_entry(layer, {"type": 0}, [0, 0, 0], None, 0,
+                                        frames, 1, 0, native_life=True))
+        self.assertIsNone(_sprite_entry({**layer, "applyGlobalForces": True},
+                                        {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                                        native_life=True, stretch_direction=[0.0, 1.0, 0.0]))
+        self.assertIsNone(_sprite_entry({**layer, "angle3d": [90, 0, 0]},
+                                        {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                                        native_life=True, stretch_direction=[0.0, 1.0, 0.0]))
+        self.assertIsNone(_sprite_entry({**layer, "scaleVelocityBase": 2.0,
+                                         "scaleVelocityFactor": 0.5,
+                                         "velocityOverLife": 2.0},
+                                        {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0,
+                                        native_life=True, stretch_direction=[0.0, 1.0, 0.0]))
+
+    def test_long_quad_direction_applies_the_entity_rotation(self):
+        rotation = np.array([[1.0, 0.0, 0.0],
+                             [0.0, 0.0, -1.0],
+                             [0.0, 1.0, 0.0]])
+        self.assertEqual(np.round(_emitted_direction({"emissionVector": [0.0, 1.0, 0.0]},
+                                                    rotation), 6).tolist(), [0.0, 0.0, 1.0])
+        self.assertIsNone(_emitted_direction({"emissionVector": [0.0, 0.0, 0.0]}, rotation))
 
     def test_soft_particles_use_flag_and_shader_default(self):
         self.assertIsNone(_soft_depth_slope({"softParticles": False, "depthDifferenceSlope": 150.0}))
