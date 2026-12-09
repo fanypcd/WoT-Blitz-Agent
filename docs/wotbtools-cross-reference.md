@@ -274,13 +274,19 @@ damage / armor）。逐场真实值 = playback `tier_equalizer[]`（`vehicle_id`
    其他等级没有该字段 = 不参与，开关禁用并提示，**不得以 1 代替数据**。装甲查看器的开关
    常驻在左上方车辆卡片下方，可用性只看受击方（当前展示车）；切换射击坦克不会隐藏开关，
    射击方暂时无数据时穿深/伤害不缩放。
-2. 回放装甲高亮/射击复现按 `game_mode` 的完整 `equalizer` token 自动开启；系数优先级：
-   逐场 `tier_equalizer` 该车条目 → 静态 CSV `equalizer` → 不缩放。不做按系/按级平均。
+2. 回放装甲高亮/射击复现按 `game_mode` 的完整 `equalizer` token 自动开启；系数只取
+   静态 CSV `equalizer`（按车型）→ 无条目/十级车不缩放。逐场 `tier_equalizer[].vehicle_id`
+   属于战斗局部编号域（与 VEHICLE_LIST / VEHICLE_KILLED 同域，**既不是** `tank_id` 也
+   **不是** `eid`）；本仓库尚未导出 VEHICLE_LIST 交叉映射，WotbTools 因此**不消费**逐场表
+   ——禁止按数值碰巧相同匹配（会取错车），取得可验证映射后才启用「逐场 → 静态」优先级。
+   不做按系/按级平均。
 3. 叠乘规则：射手穿深 ×`piercingPowerFactor`（并入 `penetration` 后再由
    `penetration.js` 乘校准弹 1.06/1.07）；目标装甲 ×`armorFactor`（在装甲厚度源头缩放，
    再由热力图/判定乘强化装甲 1.04）。两侧系数都来自各自车辆，**不要**把射手系数乘到目标装甲。
-4. 射击交接：快照 `gameMode` 随 `storeShotsForViewer` 落本地；`shotViewerQuery` 命中
-   `equalizer` token 时自动带 `equalize=1`，相邻射击导航因此保持模式。模式缺失 = 旧行为。
+4. 射击交接：调用方把**当前回放已捕获**的 `gameMode` 显式传给 `shotViewerQuery`（不读
+   跨标签页共享的 `wotb_agent_shots` 反查，避免其它标签页覆盖）；命中 `equalizer` token 时
+   自动带 `equalize=1`；相邻射击导航用 `fetchReplayShots()` 返回的同一 `gameMode` 保持模式。
+   模式缺失 = 旧行为。
 5. **生效条件**：playback 新字段随 下一次 Agent WASM 发布 + WotbTools pin bump；静态系数按
    dataset 各自导出到 `data/equalizer/<dataset>.json`，packer 写入包内
    `data/equalizer.json` 并重写 `tank/*.json` / `tank_cache`；旧包不得继承当前客户端值。
@@ -288,4 +294,5 @@ damage / armor）。逐场真实值 = playback `tier_equalizer[]`（`vehicle_id`
    详情 `equalizer.<factor>`；WotbTools 版本页独立「并驾齐驱系数」区。两侧缺表时
    `comparable=false`，不得把缺失当新增。
 7. **验收**：视觉观感（开关位置、装甲色阶）由用户验收；模式回放样本尚未取得，
-   `tier_equalizer` 逐场路径只有结构测试，取得真实 Equalizer 回放后必须逐车精确比对。
+   `tier_equalizer` 逐场路径只有结构测试，且如上游尚未导出 VEHICLE_LIST 映射前 WotbTools
+   不消费该表；取得真实 Equalizer 回放并补齐映射后必须逐车精确比对。
