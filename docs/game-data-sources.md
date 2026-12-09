@@ -286,6 +286,7 @@ XI 级预览车封面来自同版客户端默认外观模型及贴图；仍为�
 - **Ho-Ri 4 客户端数据异常**：`J77_Ho_Ri_4` 的 `tier11_dmg_main_gun_01` 在客户端 XML 中写了两次 `ATTRIBUTE_NAME_SHELL_DAMAGE_SLOT_2`（30 / 55）且无 `SLOT_3`（9 辆 XI 全库仅此 1 处），按 `MODIFIER_ADD` 叠加后 APCR 625 > AP 600、HE 未获 +55。处置：**数值照原样导出**，不替客户端纠错，异常写入 `upgradeProgression.provenance.attributeDuplicates` 并由 `sync_preview_research.py` 告警。
 - **机制图标归属与拼写差异**：`TankMechanicsOverlay.yaml` 给出 `eGameplayMechanics → *Icon` 权威映射；`tools/export_augment_icons.py` 按 ZIP Range 取 @2x 裁边无损 webp（`icon_external_ammo_module_allow_non_damagimg_hits` 保留客户端 `damagimg` 拼写），并在 `MECHANIC_ICON_ALIASES` 显式登记两处客户端拼写差异：`auxilliaryWeapons` → `auxiliary-weapons`、`externalAmmoModule` → `external-ammunition-supply`（表外未命中 fail-closed）。
 - **硬链接防写穿教训**：对 `cp -al` 克隆的 release 目录原地写文件会写穿共享 inode 污染上一 release；`asset_release.py` 的 `write_json` 已改为临时文件 + `os.replace` 原子替换并配硬链接回归测试。
+- **发布后回读必须绕开 CDN 缓存**：assets origin 对静态文件返回 `Cache-Control: public, max-age=300`，发布后按原 URL 回读可能拿到上一版的 manifest/文件（2026-12-09 `equalizer1` 首轮 `_1` 因此把旧 `tank/23681.json` 的 8110 B 写进新 manifest，而 release 树是 7978 B，stamp fail-closed）。回读/取快照必须带 `?cb=<nonce>` 与 `Cache-Control: no-cache`；仍出现新旧混合时用 `curl --resolve assets.wotbtools.com:443:47.101.141.111` 直连 origin。stamp 前用 `version.json.manifest_sha256` 对照 release 树实际 `manifest.json` SHA-256。
 
 **口径注意**：超测为独立预览通道，不并入正式版 `data/tanks.pb`；早期占位图标 128²/256² 同字节，`crops.json` 按实际画布记录；**BZ-79 第二弹种** XML 名/icon 为 HEAT（`_152mm_HEAT_Po_152ZPL`、`he_premium`）但 `<kind>` 写 `HIGH_EXPLOSIVE`（现提取链按 `<kind>` 得 `type_id=3`），接入穿透判定前须确认，不可静默猜测；`hp` = 车体 + 炮塔，`configs[].hull_hp` = 车体。
 
@@ -515,7 +516,14 @@ asset pack 以 `<pack>/data/equalizer.json` 为该版本权威 sidecar，`script
 指定 `--dataset-id` 时若 sidecar 的 `meta.datasetId` 不一致，打包器直接拒绝（防止跨版本串系数）。
 已有包的本地修复用 `python tools/apply_equalizer_to_pack.py --pack <pack> --equalizer
 data/equalizer/<dataset>.json`（原子替换，避免截断硬链接共享 inode；已 stamp 包需显式
-`--allow-stamped`，正式发布仍应重新打包并生成新 release）。
+`**线上发布（2026-12-09）**：五个数据版本已按上述 sidecar 发布新的不可变 release：
+`11.22.0-20261209-equalizer1`（742 辆 / 18,459 文件 / 647 行）、
+`11.22.0_1-20261209-equalizer1`（18,467 / 647）、`11.22.0_2-20261209-equalizer1`（18,466 / 647）、
+`11.21.0-20261209-equalizer1`（738 辆 / 8,572 / 644）、`11.21.0_1-20261209-equalizer1`（739 辆 / 18,397 / 644）。
+`data/equalizer.json`、`tank/{id}.json` 与 `data/tank_cache.json` 内嵌字段同时上线；host
+`asset_release.py verify --pack --full` 与 `dataset.sh link` 全部 PASS，
+`/v/<dataset>/data/equalizer.json` 回读 sha256 与 `data/equalizer/<dataset>.json` 一致。
+`11.4.0.138-r5` 没有 Equalizer CSV，保持不可用（版本比较显示 incomparable），不借用主线系数。
 
 **版本比较**：`tools/version_diff.py` 读取两侧 `<pack>/data/equalizer.json`（旧包回退
 `tank_cache` 内嵌字段），逐车输出 `summary.equalizer[]`（五系数 old/new）、
