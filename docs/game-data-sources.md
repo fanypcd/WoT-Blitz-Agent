@@ -1034,6 +1034,10 @@ SCG 顶点权重存在 0.961–1.0000001 的量化偏差（另有少量 0.5 接�
 
 特斯拉炮 `Glow`/`Spark` 原生图集含 alpha=1 黑色边缘；`blending.slh` 声明 `src=src_alpha dst=one`。装甲查看器改用主题底色清空不透明画布（消除透明画布下粒子 alpha 盖住 CSS 底色造成的黑框；像素断言边缘恢复底色 `[25,19,4]`）。模式 8 的 `fuseBlendAddEdges` 导出为 `fuseBlendEdges`（缺省 `particle-materials-fp.sl` `[0.45, 0.55]`，特斯拉炮车库 10 平面及战斗/击毁各 18 平面使用 `[0, 1]`），运行时按该区间减小输出 alpha 并将原覆盖率乘入 RGB。
 
+#### 涂装固定 isLong 拉伸精灵
+
+`tools/export_attachment_particles.py` 的 `_sprite_entry` 对 `isSingle && isLong` 层按客户端 `ParticleRenderObject::AppendParticleGroup` 的 isLong 分支烘焙：长轴取发射向量（含实体与发射器实例的世界旋转），长度 `scaleVelocityBase + scaleVelocityFactor × speed`，写 `axes:"z"` + 由长轴与世界 up 构造的 `basis` 四元数，`nativeRotation` 只保留 z 滚转；速度对齐的长度落在 size.y（滚转 0°/180°）或 size.x（90°/270°）。非 0 orientation、全局力、angle3d x/y、factor 与 velocityOverLife 并存、非 90° 倍数滚转下的非单位长度均 fail-closed。相机相关的宽度滚转以 `velocity × worldUp` 固定近似（长轴精确）；固定精灵没有运行时 stretched-billboard 路径，地图/炮口的 rate 粒子仍走 `stretchVelocity`。BZT-70「无人深空」9 个场景共 70 个 isLong 面片由此从相机 billboard（1.5 长边竖直）恢复为沿车体/炮口方向的水平面片；8 个涂装 GLB 已随三个 dataset 的 `20261209-camo-islong1` 发布。
+
 #### 挂件粒子骨骼挂点
 
 Steam 11.22.0 `pe.attachementToJoint` 按 UID 查找直接父实体骨骼。客户端 `0xafc051–0xafc13a` 依次组合父节点、当前骨骼姿态和发射器局部矩阵，`0xafc16c–0xafc188` 在 `pe.inheritScale` 为假时将粒子缩放重置为 `[1,1,1]`。导出器将图层写入对应 glTF 骨骼节点 `extras` 并保留局部挂点位置（修正特斯拉炮 `Tesla_anim` 下 6 个发射器绑定 `node-TeslaGun_Anim2` 的 24 个平面，中心距挂点原点由 28.34–28.80 m 回归静止绑定姿态 0.54–0.68 m）。

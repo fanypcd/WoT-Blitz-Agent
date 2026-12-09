@@ -151,8 +151,90 @@ def _fuse_blend_edges(layer: dict) -> list[float] | None:
     return [float(v) for v in edges]
 
 
+def _matrix_quat(matrix: np.ndarray) -> list[float] | None:
+    """Canonical [x, y, z, w] quaternion for a proper 3x3 rotation."""
+    m = np.asarray(matrix, dtype=np.float64)
+    trace = float(m[0, 0] + m[1, 1] + m[2, 2])
+    if trace > 0:
+        s = np.sqrt(trace + 1.0) * 2.0
+        quat = [(m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s,
+                (m[1, 0] - m[0, 1]) / s, 0.25 * s]
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = np.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
+        quat = [0.25 * s, (m[0, 1] + m[1, 0]) / s,
+                (m[0, 2] + m[2, 0]) / s, (m[2, 1] - m[1, 2]) / s]
+    elif m[1, 1] > m[2, 2]:
+        s = np.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
+        quat = [(m[0, 1] + m[1, 0]) / s, 0.25 * s,
+                (m[1, 2] + m[2, 1]) / s, (m[0, 2] - m[2, 0]) / s]
+    else:
+        s = np.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
+        quat = [(m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s,
+                0.25 * s, (m[1, 0] - m[0, 1]) / s]
+    norm = float(np.linalg.norm(quat))
+    if not np.isfinite(norm) or norm < 1e-8:
+        return None
+    quat = [float(v / norm) for v in quat]
+    if quat[3] < 0 or (quat[3] == 0 and max(quat[:3]) < 0):
+        quat = [-v for v in quat]
+    return quat
+
+
+# Fixed basis for axes="z" in the sprite runtime (columns: local x -> Y,
+# local y -> X, local z -> -Z).  See nativeSpriteBasis in WotbTools.
+_STRETCH_BASE = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+
+
+def _stretch_orientation(direction) -> list[float] | None:
+    """Mesh basis for the client's isLong velocity-stretched quad.
+
+    ParticleRenderObject::AppendParticleGroup (isLong branch) stretches the
+    quad along the particle velocity and derives its width from
+    ``velocity x cameraDirection``.  The direction is constant for the
+    supported layers (no forces), so the quad is baked with its long axis
+    along the velocity and a stable width axis perpendicular to world up.
+    The camera-dependent roll about that axis remains an approximation.
+    """
+    if not (isinstance(direction, (list, tuple, np.ndarray)) and len(direction) == 3
+            and all(isinstance(v, (int, float)) and np.isfinite(v) for v in direction)):
+        return None
+    velocity = np.asarray(direction, dtype=np.float64)
+    magnitude = float(np.linalg.norm(velocity))
+    if not np.isfinite(magnitude) or magnitude < 1e-8:
+        return None
+    ey = velocity / magnitude
+    ex = None
+    for up in ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)):
+        candidate = np.cross(ey, up)
+        if np.linalg.norm(candidate) > 1e-6:
+            ex = candidate / np.linalg.norm(candidate)
+            break
+    if ex is None:
+        return None
+    ez = np.cross(ex, ey)
+    if np.linalg.norm(ez) < 1e-8:
+        return None
+    ez /= np.linalg.norm(ez)
+    target = np.column_stack([ex, ey, ez])
+    return _matrix_quat(target @ _STRETCH_BASE.T)
+
+
+def _emitted_direction(emitter: dict, matrix: np.ndarray):
+    """World-space emission direction used by the client's isLong stretch."""
+    value = emitter.get("emissionVector")
+    if not (isinstance(value, (list, tuple)) and len(value) == 3
+            and all(isinstance(v, (int, float)) and np.isfinite(v) for v in value)):
+        return None
+    direction = np.asarray(matrix, dtype=np.float64)[:3, :3] @ np.asarray(value, dtype=np.float64)
+    magnitude = float(np.linalg.norm(direction))
+    if not np.isfinite(magnitude) or magnitude < 1e-8:
+        return None
+    return direction / magnitude
+
+
 def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
-                  duration: float, offset: float, scale: float = 1.0, *, native_life=False):
+                  duration: float, offset: float, scale: float = 1.0, *, native_life=False,
+                  stretch_direction=None):
     """A fixed (`isSingle`) client sprite as one oriented scene-add quad."""
     if layer.get("layerType") != "particles" or layer.get("isSingle") is not True:
         return None
@@ -180,7 +262,11 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
                 and isinstance(power, (int, float)) and np.isfinite(power) and power > 0):
             return None
         fresnel = [float(bias), float(power)]
-    axes = {0: "camera", 1: "camera", 2: "x", 4: "y", 8: "z"}.get(layer.get("particleOrientation"))
+    is_long = layer.get("isLong") is True
+    if is_long and (layer.get("particleOrientation") != 0 or layer.get("applyGlobalForces") is True):
+        return None
+    axes = "z" if is_long else {0: "camera", 1: "camera", 2: "x", 4: "y", 8: "z"}.get(
+        layer.get("particleOrientation"))
     size = layer.get("size3d")
     life = layer.get("life")
     start = layer.get("startTime", 0.0)
@@ -204,6 +290,48 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
             and np.isfinite(start) and start >= 0 and np.isfinite(end) and end > start
             and blend in ATTACHMENT_BLENDING and alpha is not None and color is not None):
         return None
+    stretch_quat = None
+    stretch_angle = None
+    if is_long:
+        stretch_quat = _stretch_orientation(stretch_direction)
+        if stretch_quat is None:
+            return None
+        velocity = layer.get("velocity")
+        base = layer.get("scaleVelocityBase", 1.0)
+        factor = layer.get("scaleVelocityFactor", 0.0)
+        variation = layer.get("velocityVariation")
+        if not (isinstance(velocity, (int, float)) and np.isfinite(velocity) and velocity > 0
+                and isinstance(base, (int, float)) and np.isfinite(base) and base >= 0
+                and isinstance(factor, (int, float)) and np.isfinite(factor) and factor >= 0
+                and (variation is None or (isinstance(variation, (int, float))
+                                           and np.isfinite(variation) and variation >= 0))):
+            return None
+        # AppendParticleGroup normalizes the velocity into the quad's long axis
+        # and stretches it by scaleVelocityBase + scaleVelocityFactor * speed.
+        length = float(base) + float(factor) * float(velocity)
+        if not np.isfinite(length) or length <= 0:
+            return None
+        angle = layer.get("angle3d")
+        if angle is not None and not (isinstance(angle, list) and len(angle) == 3
+                                      and all(isinstance(v, (int, float)) and np.isfinite(v) for v in angle)):
+            return None
+        # isLong has one scalar roll; there is no three-axis variant.
+        if angle is not None and (angle[0] or angle[1]):
+            return None
+        turn = (angle[2] % 360.0) if angle is not None else 0.0
+        if factor and layer.get("velocityOverLife") is not None:
+            # The speed, and with it the stretched length, changes over life.
+            return None
+        if length != 1.0:
+            # The runtime sizes the unrotated quad; the roll swaps which side
+            # carries the velocity-aligned length.
+            if turn in (0.0, 180.0):
+                size = [size[0], size[1] * length, size[2]]
+            elif turn in (90.0, 270.0):
+                size = [size[0] * length, size[1], size[2]]
+            else:
+                return None
+        stretch_angle = float(np.radians(angle[2])) if angle is not None else 0.0
     if layer.get("enableFlow") is True:
         if (not isinstance(layer.get("flowmapPath"), str)
                 or not isinstance(layer.get("flowSpeed"), (int, float))
@@ -271,7 +399,10 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
         "pivot": [float(pivot[0]), float(pivot[1])],
         "offset": float(offset),
     }
-    if basis is not None:
+    if stretch_quat is not None:
+        entry["basis"] = stretch_quat
+        entry["nativeRotation"] = [0.0, 0.0, stretch_angle]
+    elif basis is not None:
         entry["basis"] = basis
     if alpha_segments is not None:
         entry["alphaSegments"] = alpha_segments
@@ -286,13 +417,14 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
             entry["fresnel"] = fresnel
         if random_frame:
             entry["randomFrameOnStart"] = True
-        angle = layer.get("angle3d")
-        if angle is not None and not (isinstance(angle, list) and len(angle) == 3
-                                      and all(isinstance(v, (int, float)) and np.isfinite(v) for v in angle)):
-            return None
-        # GenerateParticle writes XYZ in radians. AppendSimpleParticles
-        # (0xf65150..0xf652f4) composes its sprite basis using Y, X, Z.
-        entry["nativeRotation"] = np.radians(angle if angle is not None else [0, 0, 0]).tolist()
+        if "nativeRotation" not in entry:
+            angle = layer.get("angle3d")
+            if angle is not None and not (isinstance(angle, list) and len(angle) == 3
+                                          and all(isinstance(v, (int, float)) and np.isfinite(v) for v in angle)):
+                return None
+            # GenerateParticle writes XYZ in radians. AppendSimpleParticles
+            # (0xf65150..0xf652f4) composes its sprite basis using Y, X, Z.
+            entry["nativeRotation"] = np.radians(angle if angle is not None else [0, 0, 0]).tolist()
         alpha_ramp = _sprite_alpha_ramp(authored_alpha) if alpha_segments is None else None
         if alpha_ramp is not None:
             entry["alphaRamp"], entry["alphaSteps"] = alpha_ramp
@@ -1709,12 +1841,16 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     axes = ([bit for bit in (1, 2, 4, 8) if orientation & bit]
                             if isinstance(orientation, int) and 0 < orientation <= 15 else [])
                     orientations = axes or [orientation]
+                    stretch = (_emitted_direction(emitter, m)
+                               if layer.get("isLong") is True else None)
                     fixed = [_sprite_entry({**layer, "particleOrientation": bit}, emitter,
                                            position, quat, texture, frames, duration, offset, scale,
-                                           native_life=True) for bit in orientations]
+                                           native_life=True, stretch_direction=stretch)
+                             for bit in orientations]
                     if any(entry is None for entry in fixed) and (effect_starts is None or relaxed):
                         fixed = [_sprite_entry({**render_layer, "particleOrientation": bit}, render_emitter,
-                                               position, quat, texture, frames, duration, offset, scale)
+                                               position, quat, texture, frames, duration, offset, scale,
+                                               stretch_direction=stretch)
                                  for bit in orientations]
                         if all(entry is not None for entry in fixed):
                             stats["approximate_fixed_sprite_layer"] += 1
