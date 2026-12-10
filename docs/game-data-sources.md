@@ -1337,24 +1337,24 @@ node scripts/serve_asset_pack.mjs 8129 release/asset_pack release/datasets relea
 4. 旧 pair 保留回滚，不做「只保留最新」清理；
 5. 先落地不可变版本对目录，再原子更新 `index.json`。生产 Caddy 独立路由由 [WotbTools #1127](https://github.com/A158Coke/WotbTools/pull/1127) 部署（索引 60 s 重新验证，版本对文件 300 s）。
 
-**即时比较（2026-11-28）**。资产 origin 的 `/versions.json` 列出可选版本和发布身份，
-`/v/<id>/{version,manifest}.json` 提供逐版本清单。服务 `tools/serve_version_compare.py`
-从发布目录读取这三层元数据，核对 `dataset_id`、release、manifest SHA-256 与内容摘要后，
-按选定方向调用同一个语义比较引擎。允许 active/deprecated 正式版和超测版组合。请求前缀为
-`/compare/v1/<from>/<fromRelease>/<to>/<toRelease>/`，下面提供 `summary.json`、`items.json` 和
-逐车、逐图明细。发布身份变化返回 409，浏览器重新读取版本目录。服务按两端有序发布身份缓存
-最近 8 组结果，同一冷请求共享计算，最多同时计算两组。结果只缓存于进程内。
+**客户端本地比较（2026-12-10 起）**。资产 origin 的 `/versions.json` 列出可选版本和发布身份，
+`/v/<id>/{version,manifest}.json` 提供逐版本清单。WotbTools 版本变更页不再请求服务端：它把本仓
+固定提交的 `tools/version_diff.py`（`frontend/src/version-compare/engine/source.json` 记录
+repo/ref 与逐文件 sha256）打包进浏览器 Worker（Pyodide），读取两端清单和按需文件、核对
+`dataset_id`、release、manifest SHA-256 与内容摘要后，按选定方向计算摘要、逐车与物品差异；
+地图明细在打开地图时计算。允许 active/deprecated 正式版和超测版组合；版本身份不一致时页面
+报错并重新读取版本目录。
 
-本地启动示例从 Agent 仓根目录运行。资产脚本将 `/compare/v1/` 转给本机比较服务，默认端口为 8135。
+Agent 仓不再提供 `/compare/v1/` 即时比较服务：`tools/serve_version_compare.py` 已移除，
+`scripts/serve_asset_pack.mjs` 也不再反代该前缀（本地资产服务对 `/compare/v1/` 返回 404，
+WotbTools 门禁 `browser-version-compare-compute.mjs` 明确断言 404/410）。旧客户端仍用上述
+相邻版静态 `/diffs`。
+
+本地启动示例从 Agent 仓根目录运行：
 
 ```sh
-python tools/serve_version_compare.py --datasets-root release/datasets
 node scripts/serve_asset_pack.mjs 8123
 ```
-
-生产把比较服务接到资产 origin Caddy，读取只读的 `/srv/wotb-assets`。WotbTools Android 5.9.0
-起用在线摘要做发布就绪检查，原生代理对 `/compare/v1/` 透传状态并跳过磁盘缓存。
-旧客户端仍用上述相邻版静态 `/diffs`。资产服务的部署文件在 WotbTools 的资产 origin 分支。
 
 比较器读取导出的资产包，`Data/` 源树和几何级差异由其他工具处理。WotbTools 负责页面与预览窗口。
 

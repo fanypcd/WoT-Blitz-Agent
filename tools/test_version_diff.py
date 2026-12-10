@@ -20,16 +20,11 @@ import pathlib
 import struct
 import sys
 import tempfile
-import threading
-import time
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import serve_version_compare as svc  # noqa: E402
 import version_diff as vd  # noqa: E402
-from asset_release import content_digest, manifest_sha256  # noqa: E402
-from serve_version_compare import Comparisons, RequestError  # noqa: E402
 from export_research_loadout import Components, export_module_kind  # noqa: E402
 
 
@@ -385,169 +380,6 @@ def scenery_glb(count: int, extra_names: tuple[str, ...] = ()) -> bytes:
     return header + payload
 
 
-def _write_live_catalog(root: pathlib.Path, specs: list[dict]) -> pathlib.Path:
-    """按 specs 写入一组已 stamp 的数据集及 `versions.json`，返回 datasets 目录。"""
-    datasets = root / "datasets"
-    entries = []
-    for spec in specs:
-        dataset = spec["dataset"]
-        pack = datasets / dataset
-        cache = spec.get("caches") if "caches" in spec else base_cache()
-        if "hp" in spec:
-            cache["1"]["hp"] = spec["hp"]
-        write_pack(
-            pack,
-            dataset=dataset,
-            release=spec.get("release", f"{dataset}-r1"),
-            caches=cache,
-            tanks=spec.get("tanks", {"1": base_tank()}),
-            maps=spec.get("maps", {}),
-            extra_files=spec.get("extra_files"),
-        )
-        manifest = vd.load_json(pack / "manifest.json")
-        version = vd.load_json(pack / "version.json")
-        version.update(
-            status="active",
-            generated=manifest["generated"],
-            manifest_sha256=manifest_sha256(pack),
-            content_digest=content_digest(pack, manifest),
-        )
-        if spec.get("variant") is not None:
-            version["variant"] = spec["variant"]
-        _write_json(pack / "version.json", version)
-        entries.append({"id": dataset, **version})
-    _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
-    return datasets
-
-
-def test_live_comparison_binds_ordered_dataset_manifests() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        datasets = _write_live_catalog(pathlib.Path(tmp), [
-            {"dataset": "a", "hp": 680},
-            {"dataset": "b", "hp": 700, "variant": "test"},
-        ])
-        live = Comparisons(datasets, warm_reverse=False)
-        forward = live.compare("a", "a-r1", "b", "b-r1")
-        reverse = live.compare("b", "b-r1", "a", "a-r1")
-        assert live.compare("a", "a-r1", "b", "b-r1") is forward
-        assert forward["summary.json"]["pair"]["to"]["variant"] == "test"
-        for result, before, after in ((forward, 680, 700), (reverse, 700, 680)):
-            assert result["tanks/1.json"]["changes"][0]["old"] == before
-            assert result["tanks/1.json"]["changes"][0]["new"] == after
-        try:
-            live.compare("a", "a-r0", "b", "b-r1")
-        except RequestError as error:
-            assert error.status == 409
-        else:
-            raise AssertionError("a stale catalog release must not be compared")
-        _write_json(datasets / "a" / "manifest.json", {"version": 1, "files": []})
-        try:
-            Comparisons(datasets).compare("a", "a-r1", "b", "b-r1")
-        except RequestError as error:
-            assert error.status == 409
-        else:
-            raise AssertionError("an altered manifest must not be compared")
-
-
-def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
-    # 冷计算一次要 4-15s；结果缓存必须装下全部有序配对（4 个 dataset 即 12 条），
-    # 被挤出的配对会整段重算，页面表现为"切一次方向等好几秒"。
-    with tempfile.TemporaryDirectory() as tmp:
-        datasets = _write_live_catalog(pathlib.Path(tmp), [
-            {"dataset": d, "hp": 680 + ord(d)} for d in ("a", "b", "c", "d")
-        ])
-        live = Comparisons(datasets, warm_reverse=False)
-        pairs = [(f, t) for f in ("a", "b", "c", "d") for t in ("a", "b", "c", "d") if f != t]
-        assert len(pairs) == 12
-        first = {pair: live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") for pair in pairs}
-        for pair in pairs:
-            assert live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") is first[pair]
-
-
-def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        datasets = _write_live_catalog(pathlib.Path(tmp), [{"dataset": d} for d in ("a", "b", "c")])
-        live = Comparisons(datasets, max_inflight=2, warm_reverse=False)
-        release = threading.Event()
-        real_compare_pair = svc.compare_pair
-
-        def slow_compare_pair(base, target, **kwargs):
-            if not release.wait(timeout=10):
-                raise AssertionError("compute stub was not released")
-            return real_compare_pair(base, target, **kwargs)
-
-        svc.compare_pair = slow_compare_pair
-        try:
-            failures: list[RequestError] = []
-
-            def run(pair: tuple[str, str]) -> None:
-                try:
-                    live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1")
-                except RequestError as error:
-                    failures.append(error)
-
-            busy_pair = ("a", "b")
-            blocked = [("a", "c"), ("b", "c")]
-            workers = [threading.Thread(target=run, args=(pair,)) for pair in blocked]
-            for worker in workers:
-                worker.start()
-            deadline = time.monotonic() + 5
-            while len(live.inflight) < len(blocked) and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert len(live.inflight) == len(blocked), live.inflight.keys()
-            run(busy_pair)
-            assert [error.status for error in failures] == [503], failures
-            release.set()
-            for worker in workers:
-                worker.join(timeout=15)
-                assert not worker.is_alive()
-            assert len(live.results) == len(blocked)
-        finally:
-            svc.compare_pair = real_compare_pair
-            release.set()
-
-
-def test_live_comparison_warms_reverse_pair_for_swap() -> None:
-    # 正向算完的瞬间后台预热反向（同一条真实计算路径）：
-    # 用户切换方向时必须直接命中缓存，而不是再等一次 4-15s 的冷计算。
-    with tempfile.TemporaryDirectory() as tmp:
-        datasets = _write_live_catalog(pathlib.Path(tmp), [
-            {"dataset": "a", "hp": 680},
-            {"dataset": "b", "hp": 700},
-        ])
-        live = Comparisons(datasets)
-        real_compare_pair = svc.compare_pair
-        calls: list[tuple[str, str]] = []
-        call_lock = threading.Lock()
-
-        def counting_compare_pair(base, target, **kwargs):
-            result = real_compare_pair(base, target, **kwargs)
-            with call_lock:
-                calls.append((pathlib.Path(base).name, pathlib.Path(target).name))
-            return result
-
-        svc.compare_pair = counting_compare_pair
-        try:
-            forward = live.compare("a", "a-r1", "b", "b-r1")
-            reverse_key = (("b", "b-r1", manifest_sha256(datasets / "b")),
-                           ("a", "a-r1", manifest_sha256(datasets / "a")))
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and (reverse_key not in live.results or len(calls) < 2):
-                time.sleep(0.01)
-            assert reverse_key in live.results, "reverse pair was not warmed"
-            assert sorted(calls) == [("a", "b"), ("b", "a")], calls
-            warmed = live.results[reverse_key]
-            reverse = live.compare("b", "b-r1", "a", "a-r1")
-            assert reverse is warmed
-            assert len(calls) == 2, calls  # 命中预热缓存，不再计算
-            assert reverse is not forward
-            assert reverse["tanks/1.json"]["changes"][0]["old"] == 700
-            assert reverse["tanks/1.json"]["changes"][0]["new"] == 680
-            assert forward["tanks/1.json"]["changes"][0]["old"] == 680
-        finally:
-            svc.compare_pair = real_compare_pair
-
-
 def test_lazy_maps_defers_deep_detail_to_map_detail():
     # 懒加载：summary 只按 manifest 哈希标注"哪张图变了"（毫秒级），
     # GLB/grass/destructibles 深比对推迟到 map_detail；两条路径的详情逐字段一致。
@@ -591,31 +423,6 @@ def test_lazy_maps_defers_deep_detail_to_map_detail():
             pass
         else:
             raise AssertionError("a map absent from both datasets must fail closed")
-
-
-def test_live_comparison_serves_map_detail_on_demand():
-    # 服务默认懒加载：summary 不含地图详情资源；maps/<id>.json 按需计算并缓存；
-    # 不在配对里的地图 fail-closed 404。
-    with tempfile.TemporaryDirectory() as tmp:
-        maps_fixture = {1: {"key": "karelia", "display": "Karelia", "space": "karelia"}}
-        datasets = _write_live_catalog(pathlib.Path(tmp), [
-            {"dataset": "a", "maps": maps_fixture,
-             "extra_files": {"map/karelia/scenery.glb": scenery_glb(3)}},
-            {"dataset": "b", "maps": maps_fixture,
-             "extra_files": {"map/karelia/scenery.glb": scenery_glb(3, ("bush02.sc2",))}},
-        ])
-        live = Comparisons(datasets)
-        resources = live.compare("a", "a-r1", "b", "b-r1")
-        assert "maps/1.json" not in resources
-        detail = live.map_resource("a", "a-r1", "b", "b-r1", 1)
-        assert detail["scenery"]["added"] == {"bush02.sc2": 1}
-        assert live.map_resource("a", "a-r1", "b", "b-r1", 1) is detail
-        try:
-            live.map_resource("a", "a-r1", "b", "b-r1", 2)
-        except RequestError as error:
-            assert error.status == 404
-        else:
-            raise AssertionError("a map absent from both datasets must 404")
 
 
 def test_build_pair_compares_each_vehicle_loadout() -> None:

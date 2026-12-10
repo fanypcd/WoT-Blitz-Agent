@@ -18,14 +18,13 @@
 // 用法：node scripts/serve_asset_pack.mjs [port] [packDir] [datasetsDir] [diffsDir]
 //   默认：node scripts/serve_asset_pack.mjs 8123 release/asset_pack release/datasets release/diffs
 import { createReadStream, existsSync, statSync } from 'node:fs'
-import { createServer, request } from 'node:http'
+import { createServer } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 
 const port = Number(process.argv[2] || 8123)
 const root = resolve(process.argv[3] || 'release/asset_pack')
 const datasetsRoot = resolve(process.argv[4] || 'release/datasets')
 const diffsRoot = resolve(process.argv[5] || 'release/diffs')
-const comparePort = Number(process.env.WOTB_VERSION_COMPARE_PORT || 8135)
 const catalogPath = resolve(datasetsRoot, '..', 'versions.json')
 
 const TYPES = {
@@ -73,22 +72,6 @@ function resolveUrl(urlPath) {
 }
 
 createServer((req, res) => {
-  if (req.url?.startsWith('/compare/v1/')) {
-    const upstream = request({ host: '127.0.0.1', port: comparePort, path: req.url, method: req.method }, response => {
-      res.writeHead(response.statusCode, { ...response.headers, 'Access-Control-Allow-Origin': '*' })
-      response.on('error', () => res.destroy())
-      response.pipe(res)
-    })
-    upstream.on('error', () => {
-      if (res.destroyed) return
-      if (res.headersSent) { res.destroy(); return }
-      res.writeHead(503, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'Local version comparison service is unavailable' }))
-    })
-    res.on('close', () => upstream.destroy())
-    upstream.end()
-    return
-  }
   const urlPath = decodeURIComponent((req.url || '/').split('?')[0])
   const file = resolveUrl(urlPath)
   let stat

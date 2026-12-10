@@ -147,7 +147,8 @@ dataset（`11.22.0` / `11.22.0_1` / `11.22.0_2`）的涂装域已推进至 `2026
    [game-data-sources.md#回放坦克射击和炮管后坐](game-data-sources.md#回放坦克射击和炮管后坐) ·
    [replay-effects-diff-11.22.0.md](replay-effects-diff-11.22.0.md)）。
 5. **百科、配置器、机制与版本比较**：提供研发/科技树/装备消耗品配置器数据、车辆机制（TankMechanics）、
-   客户端 UI 单图与伤情图标、Wwise 炮声及跨版本语义比对 `/diffs` 通道
+   客户端 UI 单图与伤情图标、Wwise 炮声及跨版本语义比对（WotbTools 客户端 Worker 运行本仓固定提交的
+   `tools/version_diff.py`）与静态 `/diffs` 通道
    （[client-research-tech-tree-loadout.md](client-research-tech-tree-loadout.md) · [game-data-sources.md](game-data-sources.md)）。
 6. **实时数字归口**：各 dataset 的现役 release ID、文件数、体积、覆盖缺口与 SHA-256 清单统一维护于
    [data-inventory.md](data-inventory.md)，本页不维护副本数字。

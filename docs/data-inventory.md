@@ -149,7 +149,7 @@
 
 `tools/version_diff.py` 将相邻主线 dataset（`data/version_lineage.json`：`11.21.0 → 11.21.0_1 → 11.22.0 → 11.22.0_1 → 11.22.0_2`）的语义差异写到 `release/diffs/`（`index.json` + 各 pair `summary.json`/`tanks/`/`maps/`/`items.json`）。它不属于 dataset manifest、不占对象库；本地由 `scripts/serve_asset_pack.mjs` **第 4 个位置参数**（`[port] [packDir] [datasetsDir] [diffsDir]`）伺服，生产 Caddy 从 `/srv/wotb-assets/diffs/` 伺服（整 pair 不可变，页面回读 `/v/<id>/version.json` 校验 release）。2026-11-28 生产上线回读 62 件（140,079 字节）全部匹配。
 
-即时比较 `/compare/v1/`（`tools/serve_version_compare.py`）基于各 dataset 现成的 `versions.json` / `version.json` / `manifest.json` 按需计算并缓存任意有向版本对，与静态 `/diffs` 共用同一比较引擎（比较器 0.2.1 全量与外观域契约见 [game-data-sources.md](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)）。
+即时比较改为 WotbTools 客户端本地计算（2026-12-10）：浏览器 Worker 运行本仓固定提交的 `tools/version_diff.py`，读取各 dataset 现成的 `versions.json` / `version.json` / `manifest.json`、校验版本身份后按需计算任意有向版本对；Agent 仓不再提供 `/compare/v1/` 服务（`tools/serve_version_compare.py` 已移除），静态 `/diffs` 通道保留（比较器 0.2.2 全量与外观域契约见 [game-data-sources.md](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)）。
 
 ## 三、跨领域接线点与护栏
 
@@ -254,7 +254,7 @@
 | `scripts/export_asset_pack.py` | 收拢产物为 `release/asset_pack/`（`index.json` / `manifest.json`）；`--refresh-manifest` 按包内容重算 sha256 |
 | `tools/materialize_destructible_variants.py` | 打包链末端：只给 `destructibles.json` 映射确有差异的地图变体物化独立 `map/<key>/`（须在 composite 之后、`export_2d_basemaps` 之前、`--refresh-manifest` 之前） |
 | `tools/version_diff.py` | 相邻主线 dataset 语义 diff（输入 `data/version_lineage.json` + `release/datasets`，输出 `release/diffs/`；`--strict` fail-closed，单测 `test_version_diff.py`） |
-| `scripts/serve_asset_pack.mjs` | 本机 CORS 伺服 `release/asset_pack`、`/v/<dataset>/...`、`/versions.json`、`/diffs/...`（第 4 个位置参数）并反代 `/compare/v1/`（错误处理见 [本地资产伺服](game-data-sources.md#本地资产伺服)） |
+| `scripts/serve_asset_pack.mjs` | 本机 CORS 伺服 `release/asset_pack`、`/v/<dataset>/...`、`/versions.json`、`/diffs/...`（第 4 个位置参数）；不含 `/compare/v1/` 反代（客户端本地比较，见 [本地资产伺服](game-data-sources.md#本地资产伺服)） |
 | `scripts/build-wasm.ps1` | WASM 回放解析产物构建（引擎侧，与资产提取无关） |
 
 ### 6.5 不在本仓 / 未跟踪
