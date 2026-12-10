@@ -24,6 +24,9 @@ pub struct ShotQuality {
     /// 命中弹未在血量链找到伤害区间（服务器未记账 HP，damage 可能为 0）
     #[serde(skip_serializing_if = "is_false")]
     pub dmg_unattributed: bool,
+    /// 同射手多发共享接触时刻，无法将命中通知逐发归属。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hit_attribution_ambiguous: bool,
     /// 受击方在开火前已死亡（HP 终态证据 / 作者 method38 `TARGET_ALREADY_DEAD`）：
     /// 服务器 method8 仍可能报告残骸命中，但该发按 miss 处理（target_eid/name 置空，
     /// 不进入伤害归属与本地穿深判定）。false 时省略（旧产物缺省 = false）。
@@ -475,13 +478,8 @@ pub(crate) struct ShotScanShared {
     pub short_args: HashMap<u32, usize>,
     /// method20 弹道终点（shotId 配对，含 miss 的空地终点）
     pub endpoints: HashMap<u32, (f32, [f32; 3])>,
-    /// **命中通知归属区间**（shotId → `[本发弹着时刻, 同射手下一发弹着时刻)`；末发上界 +∞）。
-    /// 弹着时刻 = [`shot_impact_time`]（有续段 = 首个接触时刻）。method8 / type=32 都不带
-    /// shotId（P2 探针 0/457、0/2729），服务器自己的终点包是唯一可用的结构锚：一条命中
-    /// 通知不可能早于本发弹着，也不会晚到同射手下一发弹着之后。**纯顺序语义、无时钟容差**，
-    /// 取代此前的 ±0.05s 窗——该窗小于 10Hz 包钟量子（≈81ms），一跳 tick 即判“未转发”
-    /// （2026-10-29 287 伤害 HE 样本：通知晚 +0.0811s）。
-    pub notice_windows: HashMap<u32, (f32, f32)>,
+    /// shotId → 命中通知区间。共享接触时刻的射击只拥有批次范围，不能逐发认领通知。
+    notice_windows: HashMap<u32, NoticeWindow>,
     /// method8 直击通知（全局广播；按时钟排序）
     pub direct_hits8: Vec<DirectHit8>,
     /// type=32 命中通知（AoI 广播含他人；保持包序——hash6 令牌配对与顺序无关）
@@ -786,19 +784,19 @@ fn hash6_hex(hash6: &[u8; 6]) -> String {
     encode_hex(hash6)
 }
 
-/// 同事件 method8 重发去重（同刻、同 hash6）：先按 `(hash6, t, !settled, !damage)` 聚合，
-/// 保证 `<1e-6` 窗口内的同 hash6 条目必定相邻（不被同刻其他目标的 hash6 隔开），
-/// 去重双向优先保留 `settled` 与更大 `damage`，去重后再按 `(t, hash6)` 恢复时间序。
+/// 同射手、同受击者的 method8 重发按同刻、同 hash6 去重，优先保留已结算值。
 fn dedup_direct_hits(evs: &mut Vec<&DirectHit8>) {
     evs.sort_by(|a, b| {
-        a.hash6
-            .cmp(&b.hash6)
+        (a.shooter, a.victim, a.hash6)
+            .cmp(&(b.shooter, b.victim, b.hash6))
             .then_with(|| a.t.total_cmp(&b.t))
             .then_with(|| b.settled.cmp(&a.settled))
             .then_with(|| b.damage.cmp(&a.damage))
     });
     evs.dedup_by(|rem, kept| {
-        if rem.hash6 == kept.hash6 && (rem.t - kept.t).abs() < 1e-6 {
+        if (rem.shooter, rem.victim, rem.hash6) == (kept.shooter, kept.victim, kept.hash6)
+            && (rem.t - kept.t).abs() < 1e-6
+        {
             if (rem.settled, rem.damage) > (kept.settled, kept.damage) {
                 *kept = *rem;
             }
@@ -996,15 +994,32 @@ fn decode_segment(segment: u64) -> (u32, u8, u16) {
     (shell_id, sb[7], hit_triangle)
 }
 
-/// 命中通知归属区间（[`ShotScanShared::notice_windows`] 的构建）：
-/// 每射手按**弹着时刻**排序，区间 = `[本发弹着, 同射手下一发弹着)`，末发上界 +∞。
-/// 同刻并列（语料 0 例）退化为 1ms 窗并留给调用方按质量标记处理——不猜。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoticeWindow {
+    start: f32,
+    end: f32,
+    shared: bool,
+}
+
+impl NoticeWindow {
+    fn contains(self, t: f32) -> bool {
+        t >= self.start && t < self.end
+    }
+
+    /// 当前消费者使用半开区间扫描，歧义批次给空区间。
+    fn exclusive_bounds(self) -> (f32, f32) {
+        (self.start, if self.shared { self.start } else { self.end })
+    }
+}
+
+/// 每射手按接触时刻划分为 `[当前时刻, 下一不同接触时刻)`，末批上界 +∞。
+/// method8/type=32 无 shotId。共享接触时刻的批次无逐发归属依据。
 fn build_notice_windows(
     launches: &[LaunchEntry],
     launch_is_cont: &[bool],
     segments: &ShotSegments,
     endpoints: &HashMap<u32, (f32, [f32; 3])>,
-) -> HashMap<u32, (f32, f32)> {
+) -> HashMap<u32, NoticeWindow> {
     let mut per_shooter: HashMap<u32, Vec<(f32, u32)>> = HashMap::new();
     for (i, l) in launches.iter().enumerate() {
         if launch_is_cont.get(i).copied().unwrap_or(false) {
@@ -1014,16 +1029,23 @@ fn build_notice_windows(
         let impact = shot_impact_time(segments.get(&(l.shooter, l.shot_id)), end_t);
         per_shooter.entry(l.shooter).or_default().push((impact, l.shot_id));
     }
-    let mut out: HashMap<u32, (f32, f32)> = HashMap::new();
+    let mut out = HashMap::new();
     for list in per_shooter.values_mut() {
         list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         list.dedup_by_key(|x| x.1);
-        for i in 0..list.len() {
-            let lo = list[i].0;
-            let hi = list.get(i + 1).map(|x| x.0).unwrap_or(f32::INFINITY);
-            // 同刻并列：区间退化时给 1ms 尾窗（不把后续通知吞进本发）
-            let hi = if hi > lo { hi } else { lo + 1e-3 };
-            out.insert(list[i].1, (lo, hi));
+        let mut batches = list.chunk_by(|a, b| a.0 == b.0).peekable();
+        while let Some(batch) = batches.next() {
+            let window = NoticeWindow {
+                start: batch[0].0,
+                end: batches
+                    .peek()
+                    .map(|next| next[0].0)
+                    .unwrap_or(f32::INFINITY),
+                shared: batch.len() > 1,
+            };
+            for &(_, shot_id) in batch {
+                out.insert(shot_id, window);
+            }
         }
     }
     out
@@ -1063,7 +1085,7 @@ fn aim_point_rels(
     }
 }
 
-/// 命中通知里**不属于任何可归属射击事件**的那些（该发的发射/终点未录入 = AoI 截断）。
+/// 无法唯一关联到某次发射的命中通知，包括缺少射击包或多发接触时刻相同。
 /// 这类事件仍有服务器证据（受击者/伤害/结果/令牌），不能因为"找不到对应 shot"就丢掉：
 /// 由 `shot_replays_json` 以独立 `unattached_hits` 输出，消费方按"未知归属"呈现。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1110,12 +1132,12 @@ pub struct UnattachedHit {
     /// 核心层不持有，原样透传给有 asset 的消费方自行解码
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub victim_prop2: Option<u16>,
-    /// 该事件未落进任何区间的原因：`no_shot_interval`（录像中无该发）
+    /// `no_shot_interval` = 无对应射击区间；`shared_impact_clock` = 区间内多发共用接触时刻。
     pub reason: String,
 }
 
 /// 收集无法归属到任何 shot 的命中通知（直接吃原始包：内部重建一次共享扫描）。
-/// 语义：同射手的所有 `[弹着, 下一发弹着)` 区间都不包含它 = 对应的射击不存在于录像。
+/// 无对应射击区间，或对应批次内有多个同刻接触的射击，均保留为独立事件。
 /// 同事件重发（同刻同 hash6）合并，保留 settled。
 pub fn collect_unattached_hits(packets: &[(u32, f32, &[u8])]) -> Vec<UnattachedHit> {
     collect_unattached_hits_from_shared(&build_shot_scan_shared(packets, 0))
@@ -1124,27 +1146,31 @@ pub fn collect_unattached_hits(packets: &[(u32, f32, &[u8])]) -> Vec<UnattachedH
 /// [`collect_unattached_hits`] 的共享扫描形态（射击 bundle 一次扫描三路复用）。
 /// 只消费非作者过滤的流，任何 author_eid 下输出逐位一致。
 pub(crate) fn collect_unattached_hits_from_shared(shared: &ShotScanShared) -> Vec<UnattachedHit> {
-    let mut per_shooter: HashMap<u32, Vec<(f32, f32)>> = HashMap::new();
+    let mut per_shooter: HashMap<u32, Vec<NoticeWindow>> = HashMap::new();
     for l in &shared.launches {
         if let Some(w) = shared.notice_windows.get(&l.shot_id) {
             per_shooter.entry(l.shooter).or_default().push(*w);
         }
     }
+    let containing_window = |d: &DirectHit8| {
+        per_shooter
+            .get(&d.shooter)?
+            .iter()
+            .find(|w| w.contains(d.t))
+    };
     let mut evs: Vec<&DirectHit8> = shared
         .direct_hits8
         .iter()
-        .filter(|d| {
-            !per_shooter
-                .get(&d.shooter)
-                .map(|ws| ws.iter().any(|(lo, hi)| d.t >= *lo && d.t < *hi))
-                .unwrap_or(false)
-        })
+        .filter(|d| containing_window(d).is_none_or(|w| w.shared))
         .collect();
     dedup_direct_hits(&mut evs);
     evs.into_iter()
         .map(|d| {
             // 段包：同 hash6 的 type=32（同事件令牌；与时间无关）
-            let warn = shared.warnings32.iter().find(|w| w.hash6 == d.hash6);
+            let warn = shared
+                .warnings32
+                .iter()
+                .find(|w| w.eid == d.victim && w.hash6 == d.hash6);
             let (shell_id, armor_group, hit_triangle) = match warn {
                 Some(w) => {
                     let (sh, ag, ht) = decode_segment(w.segment);
@@ -1173,7 +1199,12 @@ pub(crate) fn collect_unattached_hits_from_shared(shared: &ShotScanShared) -> Ve
                         .map(|(_, raw)| wrap_pi(decode_prop2_u16(raw).0 + ang[0]))
                 }),
                 victim_prop2: d.victim_prop2.map(|(_, raw)| raw),
-                reason: "no_shot_interval".into(),
+                reason: if containing_window(d).is_some() {
+                    "shared_impact_clock"
+                } else {
+                    "no_shot_interval"
+                }
+                .into(),
             }
         })
         .collect()
@@ -1654,17 +1685,18 @@ pub(crate) fn extract_shot_replays_from_shared(
         // `end_time` 语义 = **炮弹抵达目标/落点的时刻**：有续段（跳弹/穿透）时取首个续段时刻
         // （与 method8 同刻），否则取终点时刻。命中归属、受击方状态快照、prop2 取样窗都以此为基准。
         let end_time = shot_impact_time(chain, end_time);
-        // 命中通知（method8/type=32）归属区间：`[本发弹着, 同射手下一发弹着)`。
+        // 命中通知（method8/type=32）使用同射手的独占接触区间；共享批次不逐发认领。
         // 无 shotId 的通知族只能靠这条顺序语义绑定（零时钟容差）。窗口必然在位：
         // 本循环只处理非续段发射（shot_segments 过滤），且终点缺失已在上面 bail——而
         // [`build_notice_windows`] 恰为"每条非续段 + 有终点"的发射建窗。查不到 =
         // 共享扫描构建/消费两侧不变量被破坏（代码缺陷），fail-visible 上抛，不静默退化。
-        let Some(&(win_lo, win_hi)) = shared.notice_windows.get(&shot_id) else {
+        let Some(&notice_window) = shared.notice_windows.get(&shot_id) else {
             anyhow::bail!(
                 "{}: 非续段发射缺少命中通知窗口（build_notice_windows 不变量破坏）",
                 ctx()
             );
         };
+        let (win_lo, win_hi) = notice_window.exclusive_bounds();
         let in_notice_window = |t: f32| t >= win_lo && t < win_hi;
         let (via, leg_secs) = shot_legs(l.point, l.vel, chain, ball_b);
         let fire_tick = tick_at_anchored(tick_timeline, session_tick, fire_time);
@@ -1699,6 +1731,7 @@ pub(crate) fn extract_shot_replays_from_shared(
         let primary_victim = match shot_m38.len() {
             0 => None,
             1 => Some(shot_m38[0].victim),
+            _ if notice_window.shared => None,
             _ => Some(
                 select_primary_m38_victim(
                     shot_m38,
@@ -1859,12 +1892,15 @@ pub(crate) fn extract_shot_replays_from_shared(
         // 伤害归属（**服务器结算值优先 + 确定性时钟兜底**）：method8 直击通知的尾部
         // `[u8][u16 伤害][u8 状态]` 中状态字节 ≠0 = 服务器已结算，u16 即该发实际伤害
         // （overkill 已封顶、复活模式 HP 重置吞并的伤害也如实给出——2026-10-15 全语料实证；
-        // 状态字节 =0 的 u16 是标称占位值，不可用）。认领 = (shooter=作者, victim=目标) 中
-        // 未消费、t ≥ end_time 的**最早已结算**通知（无则最早任意，供兜底配时钟）。
+        // 状态字节 =0 的 u16 是标称占位值，不可用）。在本发独占区间内认领同射手、同受击者
+        // 最早未消费通知；同刻优先已结算。共享区间也不能逐发分配 HP 降幅或计数器增量。
         // 无已结算值 → 回退 method1 血量链同钟配对（逐事件采样）→ dc 计数器同钟 → 0+标记。
         // 穿透族谓词 0x1110 = 材料击穿 0x0010 / 内部模块穿 0x0100 / HE 爆炸 0x1000。
         let mut dmg_unattributed = false;
-        if hit && hit_flags & hit_flags_mod::PENETRATION_FAMILY != 0 {
+        if notice_window.shared {
+            dmg_unattributed = hit && hit_flags & hit_flags_mod::PENETRATION_FAMILY != 0;
+            is_kill = hit && hit_flags & hit_flags_mod::DIRECT_KILL != 0;
+        } else if hit && hit_flags & hit_flags_mod::PENETRATION_FAMILY != 0 {
             let victim = target_eid.unwrap_or(0);
             let cands: Vec<usize> = direct_hits8
                 .iter()
@@ -1873,7 +1909,7 @@ pub(crate) fn extract_shot_replays_from_shared(
                     !d8_used.contains(di)
                         && d.shooter == author_player_eid
                         && d.victim == victim
-                        && d.t >= end_time - 1e-6
+                        && in_notice_window(d.t)
                 })
                 .map(|(di, _)| di)
                 .collect();
@@ -2014,7 +2050,7 @@ pub(crate) fn extract_shot_replays_from_shared(
         // （来向方位角校验通过者，见 decoded_target_gun_pitch）——受击者被命中时的
         // 反向瞄准俯仰，viewer 渲染"炮口指向射手"的炮管俯角。无有效解码时回退车体 pitch。
         let bearing = bearing_shooter_to_target(tp, sp);
-        let server_gun_pitch = if hit {
+        let server_gun_pitch = if hit && !notice_window.shared {
             decoded_target_gun_pitch(
                 &warnings32,
                 target_eid.unwrap_or(0),
@@ -2140,18 +2176,41 @@ pub(crate) fn extract_shot_replays_from_shared(
             shooter_render.as_ref(),
         );
 
-        let hits = collect_shot_hits(
-            author_player_eid,
-            win_lo,
-            win_hi,
-            target_eid,
-            damage,
-            game_hit_result,
-            direct_hits8,
-            &warnings32,
-            shot_m38,
-            names,
-        );
+        let hits = if notice_window.shared {
+            // M38 已按包序绑定 shotId，保留受击者和模块证据。多受击者无可证主目标。
+            shot_m38
+                .iter()
+                .filter(|h| {
+                    h.flags & hit_flags_mod::TARGET_ALREADY_DEAD == 0
+                        && !victim_dead_before(&shared.hp_events, h.victim, fire_time)
+                })
+                .map(|h| ShotHit {
+                    target_eid: h.victim,
+                    target_name: names.get(&h.victim).cloned().unwrap_or_default(),
+                    damage: 0,
+                    game_hit_result: 255,
+                    is_primary: target_eid == Some(h.victim),
+                    armor_group: None,
+                    hit_token: None,
+                    server_part_index: None,
+                    crit_modules: Some(h.crit_modules),
+                    destroyed_modules: Some(h.destroyed_modules),
+                })
+                .collect()
+        } else {
+            collect_shot_hits(
+                author_player_eid,
+                win_lo,
+                win_hi,
+                target_eid,
+                damage,
+                game_hit_result,
+                direct_hits8,
+                &warnings32,
+                shot_m38,
+                names,
+            )
+        };
 
         out.push(ShotReplayData {
             index: i + 1,
@@ -2219,6 +2278,7 @@ pub(crate) fn extract_shot_replays_from_shared(
                 },
                 turret_degraded: Vec::new(), // 作者路径 prop2 缺失即 fail-fast，不存在降级
                 dmg_unattributed,
+                hit_attribution_ambiguous: notice_window.shared,
                 target_dead,
                 shell_from_broadcast,
                 shell_from_terrain,
@@ -2359,7 +2419,7 @@ pub struct ShotExtractionBundle {
     /// 他人宽松路径：数据缺失按设计跳过计数，Err 仅在内部不变量破坏时出现
     /// （见 [`extract_other_shot_replays_with_limits`] 宽松模式说明）。
     pub others: anyhow::Result<OtherShotsExtraction>,
-    /// 未归属命中（对应射击不在录像里 = AoI 截断），消费方按"未知归属"呈现。
+    /// 无法唯一关联到某次发射的命中通知，消费方按未知归属呈现。
     pub unattached_hits: Vec<UnattachedHit>,
 }
 
@@ -2670,9 +2730,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
 
     // ⑤ 血量链降幅（逐事件采样，全 source 保留——作者路径 ⑥' 的无过滤版本，cause=0 炮弹直击；含 type=5 满血锚点）
     let dmg_losses = derive_dmg_losses(&shared.hp_events, None, &shared.initial_hp);
-        // ⑤' **身份判定窗口 + 服务器结算值优先**：±0.05s 窗口只用于"哪条 method8 通知属于
-        // 这一发"（同窗优先已结算态，见下）；伤害值优先取该通知的结算字段（trailer≠0 的
-        // u16，overkill 已封顶、复活模式亦如实）；无结算值 → 回退 ⑤'' 的 HP 链同钟配对。
+        // ⑤' 本发独占区间内优先取已结算的 method8。无结算值时回退 HP 链同钟配对。
         let shot_dmg_inputs: Vec<Option<(f32, u32, u32)>> = launches
             .iter()
             .map(|l| {
@@ -2686,7 +2744,8 @@ pub(crate) fn extract_other_shot_replays_from_shared(
                     .notice_windows
                     .get(&l.shot_id)
                     .copied()
-                    .expect("他人路径: 命中通知窗口缺失（①'' 不变量校验后不可达）");
+                    .expect("他人路径: 命中通知窗口缺失（①'' 不变量校验后不可达）")
+                    .exclusive_bounds();
                 let cands: Vec<&DirectHit8> = direct_hits8
                     .iter()
                     .filter(|d| d.shooter == l.shooter && d.t >= win_lo && d.t < win_hi)
@@ -2736,13 +2795,14 @@ pub(crate) fn extract_other_shot_replays_from_shared(
         let chain = segments.get(&(l.shooter, l.shot_id));
         // `end_time` 语义 = 抵达时刻（有续段时取首续段时刻，与 method8 同刻），与作者路径同构
         let end_time = shot_impact_time(chain, end_time);
-        // 命中通知归属区间（与作者路径同构）：`[本发弹着, 同射手下一发弹着)`，零时钟容差。
+        // 命中通知与作者路径使用同一独占区间，零时钟容差。
         // 终点缺失的发已 continue；窗口在位由 ①'' 不变量校验保证（非续段 + 有终点 ⇒ 建窗）。
-        let (win_lo, win_hi) = shared
+        let notice_window = shared
             .notice_windows
             .get(&l.shot_id)
             .copied()
             .expect("他人路径: 命中通知窗口缺失（①'' 不变量校验后不可达）");
+        let (win_lo, win_hi) = notice_window.exclusive_bounds();
         let in_notice_window = |t: f32| t >= win_lo && t < win_hi;
         let (via, leg_secs) = shot_legs(l.point, l.vel, chain, ball_b);
         // 射手状态快照；AoI 裁剪缺失时用炮口坐标兜底（ball_a = method29 服务器权威发射位置），朝向从速度向量推算，不整发跳过
@@ -2923,14 +2983,18 @@ pub(crate) fn extract_other_shot_replays_from_shared(
         let server_part_index = dhit.and_then(|d| d.component_index);
         // 受击者炮管俯仰（原始解码恢复）：来向方位角校验通过的抵达成角 pitch
         let bearing = bearing_shooter_to_target(tp, sp);
-        let server_gun_pitch = decoded_target_gun_pitch(
-            warnings32,
-            target_eid.unwrap_or(0),
-            end_time,
-            bearing,
-            bound_warning,
-        )
-        .map(|(p, _)| p);
+        let server_gun_pitch = if notice_window.shared {
+            None
+        } else {
+            decoded_target_gun_pitch(
+                warnings32,
+                target_eid.unwrap_or(0),
+                end_time,
+                bearing,
+                bound_warning,
+            )
+            .map(|(p, _)| p)
+        };
 
         // 炮塔朝向（prop2 相对角 @ 命中通知时刻；method8 流序快照优先 = WI 逐位同基准，
         // 见 DirectHit8::victim_prop2；AoI 裁剪缺失时降级为车体朝向，不跳过）
@@ -3099,6 +3163,7 @@ pub(crate) fn extract_other_shot_replays_from_shared(
                 },
                 turret_degraded,
                 dmg_unattributed,
+                hit_attribution_ambiguous: notice_window.shared,
                 target_dead,
                 shell_from_broadcast: false, // 0x07 弹种广播 = 作者 Avatar 弹药状态，他人不可得
                 shell_from_terrain,
@@ -3522,9 +3587,8 @@ mod notice_window_tests {
         endpoints.insert(1u32, (10.0f32, [0.0f32; 3]));
         endpoints.insert(2u32, (20.0f32, [0.0f32; 3]));
         let w = build_notice_windows(&launches, &[false, false], &HashMap::new(), &endpoints);
-        assert_eq!(w.get(&1).copied(), Some((10.0, 20.0)));
-        assert_eq!(w.get(&2).map(|x| x.0), Some(20.0));
-        assert!(w.get(&2).unwrap().1.is_infinite());
+        assert_eq!(w[&1].exclusive_bounds(), (10.0, 20.0));
+        assert_eq!(w[&2].exclusive_bounds(), (20.0, f32::INFINITY));
     }
 
     /// 287 伤害样本的形态：命中通知晚一个 tick（+0.0811s）仍按区间绑定，且按 hash6
@@ -3950,6 +4014,16 @@ mod pitch_equipment_tests {
             }
             mk_method(AUTHOR, 0x26, &a)
         }
+        fn mk_m8(hash: [u8; 6], damage: u16) -> Vec<u8> {
+            let mut a = vec![0u8; 21];
+            a[0..4].copy_from_slice(&AUTHOR.to_le_bytes());
+            a[4..8].copy_from_slice(&VICTIM.to_le_bytes());
+            a[8..11].copy_from_slice(&[1, 3, 1]);
+            a[11..17].copy_from_slice(&hash);
+            a[18..20].copy_from_slice(&damage.to_le_bytes());
+            a[20] = 1;
+            mk_method(VICTIM, 0x08, &a)
+        }
 
         fn mk_prop2(eid: u32, raw: u16) -> Vec<u8> {
             let mut p = vec![0u8; 14];
@@ -3965,13 +4039,19 @@ mod pitch_equipment_tests {
         let p_v2 = mk_prop2(VICTIM, 0x8000);
         let p29_1 = mk_m29(11);
         let p29_2 = mk_m29(12);
+        let p29_3 = mk_m29(13);
         let p20_1 = mk_m20(11, 100.0);
         let p20_2 = mk_m20(12, 100.0);
+        let p20_3 = mk_m20(13, 100.0);
         // 两发同 tick 连射；第 2 发的两次装甲交互（ricochet 0x08 + no-pen 0x20）
         // 各自一条 M38，且都在第 1 发的旧 ±0.5s 窗口内。
-        let p38_1 = mk_m38(0x0028, &[]);
+        let p38_1 = mk_m38(0x0010, &[]);
         let p38_2a = mk_m38(0x0028, &[1]);
         let p38_2b = mk_m38(0x0020, &[2]);
+        let p38_3 = mk_m38(0x0010, &[]);
+        let p8_1 = mk_m8([1; 6], 43);
+        let p8_2 = mk_m8([2; 6], 47);
+        let p8_3 = mk_m8([3; 6], 55);
         let packets: Vec<(u32, f32, &[u8])> = vec![
             (10, 9.9, p_a10.as_slice()),
             (10, 9.9, p_v10.as_slice()),
@@ -3984,6 +4064,12 @@ mod pitch_equipment_tests {
             (8, 10.0, p20_2.as_slice()),
             (8, 10.0, p38_2a.as_slice()),
             (8, 10.0, p38_2b.as_slice()),
+            (8, 10.0, p8_1.as_slice()),
+            (8, 10.1, p8_2.as_slice()),
+            (8, 11.0, p29_3.as_slice()),
+            (8, 11.0, p20_3.as_slice()),
+            (8, 11.0, p38_3.as_slice()),
+            (8, 11.1, p8_3.as_slice()),
         ];
 
         let mut limits = GunPitchLimits::new();
@@ -3999,10 +4085,10 @@ mod pitch_equipment_tests {
         );
         let shots = extract_shot_replays_with_limits(&packets, AUTHOR, &limits)
             .expect("同 tick 连发不得因 method38 时间窗歧义整链失败");
-        assert_eq!(shots.len(), 2);
+        assert_eq!(shots.len(), 3);
         assert_eq!(shots[0].shot_id, 11);
         assert_eq!(shots[0].target_eid, Some(VICTIM));
-        assert_eq!(shots[0].hit_flags & 0xffff, 0x0028);
+        assert_eq!(shots[0].hit_flags & 0xffff, 0x0010);
         assert_eq!(shots[1].shot_id, 12);
         assert_eq!(shots[1].target_eid, Some(VICTIM));
         assert_eq!(
@@ -4012,5 +4098,34 @@ mod pitch_equipment_tests {
         );
         assert_eq!(shots[1].modifiers, vec![1, 2]);
         assert_eq!(shots[0].modifiers, Vec::<u32>::new());
+        for shot in &shots[..2] {
+            assert!(shot.quality.as_ref().unwrap().hit_attribution_ambiguous);
+            assert_eq!(shot.hit_token, None);
+            assert_eq!(shot.game_hit_result, 255);
+            assert_eq!(shot.damage, 0);
+            assert_eq!(shot.hits.len(), 1);
+            assert_eq!(shot.hits[0].hit_token, None);
+        }
+        assert!(shots[0].quality.as_ref().unwrap().dmg_unattributed);
+        assert_eq!(shots[2].hit_token.as_deref(), Some("030303030303"));
+        assert_eq!(shots[2].damage, 55);
+        assert!(!shots[2].quality.as_ref().unwrap().hit_attribution_ambiguous);
+
+        let others = extract_other_shot_replays_with_limits(&packets, 200, &limits).unwrap();
+        assert_eq!(others.shots.len(), 3);
+        for shot in &others.shots[..2] {
+            assert!(shot.quality.as_ref().unwrap().hit_attribution_ambiguous);
+            assert_eq!(shot.target_eid, None);
+            assert_eq!(shot.hit_token, None);
+            assert_eq!(shot.game_hit_result, 255);
+            assert_eq!(shot.damage, 0);
+        }
+        assert_eq!(others.shots[2].hit_token.as_deref(), Some("030303030303"));
+        assert_eq!(others.shots[2].damage, 55);
+
+        let unattached = collect_unattached_hits(&packets);
+        assert_eq!(unattached.len(), 2);
+        assert_eq!((unattached[0].damage, unattached[1].damage), (43, 47));
+        assert!(unattached.iter().all(|h| h.reason == "shared_impact_clock"));
     }
 }
