@@ -512,8 +512,14 @@ pub(crate) struct ShotScanShared {
     /// AoI 在场段（D1 段化滤波：段边界 + Type5 物化快照种子；render_cache 构建消费）
     pub aoi_presence: Vec<AoiPresence>,
     // —— 以下为作者路径（Avatar 专属包）数据，他人路径不消费 ——
-    /// method38 命中结果（同钟同受击者合并后，按时钟排序）
-    pub hit_results38: Vec<HitFeedback>,
+    /// method38 命中结果，按 **shotId 流序归属**：服务器把 M38 紧跟在本次发射的
+    /// M29/M20 包之后（同 tick 或下一 tick，包序恒定），因此每条 M38 归给它的
+    /// **最近前驱作者发射包**；同 shot 同受击者的多条（一次开火多次装甲交互）合并。
+    /// 不做同 tick 分组合并、不做时间窗匹配——弹夹/机炮同 tick 连发时时间窗会
+    /// 把后续发射的 M38 吞进本发（20261210_1300 PzII J 实测 3 条同帧 M38 跨 2 发）。
+    pub hit_results38: HashMap<u32, Vec<HitFeedback>>,
+    /// 无法按流序归属到任何作者发射包的 method38（作者路径 fail-fast 证据）
+    pub unassigned_m38: Vec<HitFeedback>,
     /// type=28 弹药槽位选择时间线（按时钟排序）
     pub ammo_selects: Vec<(f32, u32)>,
     /// method 0x07 弹种广播时间线（按时钟排序；a0=0/1 恒成对同值，a0=18 非 弹种数据已排除）
@@ -555,9 +561,37 @@ pub(crate) fn build_shot_scan_shared(
     let initial_hp = collect_initial_hp(packets);
     let aoi_presence = collect_aoi_lifecycle(packets);
 
-    // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈）
-    let mut hit_results: Vec<HitFeedback> = Vec::new();
+    // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈）。
+    // 归属锚 = 服务器流序：M38 无 shotId，但紧跟在本次发射的 M29/M20 包之后（同 tick 或
+    // 下一 tick，包序恒定）。逐包维护"最近前驱作者发射 shotId"，M38 落其上；同 shot 同
+    // victim 的多条（一次开火多次装甲交互）合并。**不做同 tick 分组合并、不做时间窗匹配**
+    // ——弹夹/机炮同 tick 连发时时间窗会把后续发射的 M38 吞进本发。
+    let shot_shooter: HashMap<u32, u32> =
+        launches.iter().map(|l| (l.shot_id, l.shooter)).collect();
+    let mut last_author_shot: Option<u32> = None;
+    let mut m38_groups: HashMap<(u32, u32), HitFeedback> = HashMap::new();
+    let mut unassigned_m38: Vec<HitFeedback> = Vec::new();
     for (ptype, clock, p) in packets {
+        if let Some((_eid, a)) = method_args(*ptype, p, 0x1d) {
+            // 作者的发射/续段（续段同 shotId）都推进归属游标；他人发射不推进。
+            if a.len() >= 8 {
+                let shooter = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+                if shooter == author_player_eid {
+                    last_author_shot = Some(u32::from_le_bytes([a[4], a[5], a[6], a[7]]));
+                }
+            }
+            continue;
+        }
+        if let Some((_eid, a)) = method_args(*ptype, p, 0x14) {
+            // method20 无 shooter：经 method29 发射表反查；是作者射击才推进。
+            if a.len() >= 4 {
+                let shot_id = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+                if shot_shooter.get(&shot_id) == Some(&author_player_eid) {
+                    last_author_shot = Some(shot_id);
+                }
+            }
+            continue;
+        }
         let Some((_eid, a)) = method_args(*ptype, p, 0x26) else {
             continue;
         };
@@ -601,7 +635,7 @@ pub(crate) fn build_shot_scan_shared(
                 off += 4;
             }
         }
-        hit_results.push(HitFeedback {
+        let hf = HitFeedback {
             t: *clock,
             victim: u32::from_le_bytes([a[0], a[1], a[2], a[3]]),
             // 完整位图 = flags16 | headerHi<<16（wotinspector hit_flags 同源）
@@ -609,28 +643,34 @@ pub(crate) fn build_shot_scan_shared(
             crit_modules,
             destroyed_modules,
             modifiers,
-        });
-    }
-    hit_results.sort_by(|x, y| x.t.total_cmp(&y.t));
-    // ③' 同钟同受击者合并：一发命中可产生多条结果消息（多次装甲交互，同钟重复计为一次命中事件）；
-    // 位图取并集；modifiers 去重合并。
-    let mut merged38: Vec<HitFeedback> = Vec::new();
-    for h in hit_results {
-        if let Some(last) = merged38.last_mut() {
-            if (last.t - h.t).abs() <= 0.05 && last.victim == h.victim {
-                last.flags |= h.flags;
-                last.crit_modules |= h.crit_modules;
-                last.destroyed_modules |= h.destroyed_modules;
-                for m in h.modifiers {
-                    if !last.modifiers.contains(&m) {
-                        last.modifiers.push(m);
+        };
+        match last_author_shot {
+            Some(sid) => {
+                let key = (sid, hf.victim);
+                if let Some(last) = m38_groups.get_mut(&key) {
+                    last.flags |= hf.flags;
+                    last.crit_modules |= hf.crit_modules;
+                    last.destroyed_modules |= hf.destroyed_modules;
+                    for m in hf.modifiers {
+                        if !last.modifiers.contains(&m) {
+                            last.modifiers.push(m);
+                        }
                     }
+                } else {
+                    m38_groups.insert(key, hf);
                 }
-                continue;
             }
+            None => unassigned_m38.push(hf),
         }
-        merged38.push(h);
     }
+    let mut hit_results38: HashMap<u32, Vec<HitFeedback>> = HashMap::new();
+    for ((sid, _victim), hf) in m38_groups {
+        hit_results38.entry(sid).or_default().push(hf);
+    }
+    for group in hit_results38.values_mut() {
+        group.sort_by(|a, b| a.victim.cmp(&b.victim).then(a.t.total_cmp(&b.t)));
+    }
+    unassigned_m38.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.victim.cmp(&b.victim)));
 
     // ⑤' 弹药选择时间线（type=28，payload=u32 LE 槽位；录像者本人的选择状态）
     let mut ammo_selects: Vec<(f32, u32)> = Vec::new();
@@ -725,7 +765,8 @@ pub(crate) fn build_shot_scan_shared(
         hp_events,
         initial_hp,
         aoi_presence,
-        hit_results38: merged38,
+        hit_results38,
+        unassigned_m38,
         ammo_selects,
         shell_broadcasts,
         aim_snapshots,
@@ -775,6 +816,38 @@ fn cmp_primary_direct_hit(a: &DirectHit8, b: &DirectHit8) -> std::cmp::Ordering 
         .cmp(&a.settled)
         .then_with(|| b.damage.cmp(&a.damage))
         .then_with(|| a.t.total_cmp(&b.t))
+}
+
+/// method38 一次发射出现多个不同受击者时选主目标：与 `hits[]` 同一权威规则
+/// （已结算 → 伤害大 → 时刻早；再以 victim eid 兜底确定性），证据 = 本发通知区间内
+/// 该作者/victim 的 method8。任一 M38 victim 无 method8 = 无法仲裁 → None（fail-closed）。
+fn select_primary_m38_victim(
+    m38: &[HitFeedback],
+    direct_hits8: &[DirectHit8],
+    shooter: u32,
+    win_lo: f32,
+    win_hi: f32,
+) -> Option<u32> {
+    let mut best: Option<(&DirectHit8, u32)> = None;
+    for h in m38 {
+        let Some(d) = direct_hits8
+            .iter()
+            .filter(|d| {
+                d.shooter == shooter && d.victim == h.victim && d.t >= win_lo && d.t < win_hi
+            })
+            .min_by(|a, b| cmp_primary_direct_hit(a, b))
+        else {
+            continue;
+        };
+        let ord = best
+            .as_ref()
+            .map(|(b, bv)| cmp_primary_direct_hit(d, b).then_with(|| h.victim.cmp(bv)))
+            .unwrap_or(std::cmp::Ordering::Less);
+        if ord == std::cmp::Ordering::Less {
+            best = Some((d, h.victim));
+        }
+    }
+    best.map(|(_, v)| v)
 }
 
 /// 按实体昵称 + 实际配件串（含 122 改进型垂直稳定器）计算有效俯仰极限。
@@ -851,7 +924,7 @@ fn collect_shot_hits(
     primary_result: u8,
     direct_hits8: &[DirectHit8],
     warnings32: &[ArenaWarning32],
-    hit_results38: &[HitFeedback],
+    m38_hits: &[HitFeedback],
     names: &HashMap<u32, String>,
 ) -> Vec<ShotHit> {
     let mut evs: Vec<&DirectHit8> = direct_hits8
@@ -890,10 +963,7 @@ fn collect_shot_hits(
                 primary_taken = true;
             }
             let warn = warnings32.iter().find(|w| w.hash6 == d.hash6);
-            let m38 = hit_results38
-                .iter()
-                .filter(|h| h.victim == d.victim && (h.t - win_lo).abs() <= 0.6)
-                .min_by(|a, b| (a.t - win_lo).abs().total_cmp(&(b.t - win_lo).abs()));
+            let m38 = m38_hits.iter().find(|h| h.victim == d.victim);
             ShotHit {
                 target_eid: d.victim,
                 target_name: names.get(&d.victim).cloned().unwrap_or_default(),
@@ -1471,9 +1541,16 @@ pub(crate) fn extract_shot_replays_from_shared(
     // ② method20 弹道终点（shotId 配对；含 miss 的空地终点）
     let endpoints = &shared.endpoints;
 
-    // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈；共享收集 + 同钟同受击者合并，
-    // 布局见 ShotScanShared.hit_results38 文档；只读借用，不整表克隆）
-    let hit_results = &shared.hit_results38;
+    // ③ method38 命中结果（Avatar 方法 = 仅作者自己的射击反馈）：共享扫描已按流序
+    // 归属到 shotId（布局见 ShotScanShared.hit_results38 文档）。
+    if let Some(first) = shared.unassigned_m38.first() {
+        anyhow::bail!(
+            "存在无法归属到任何作者发射的 method38（{} 条，自 t={:.2}s victim={} 起）——发射/M38 流序配对不完整",
+            shared.unassigned_m38.len(),
+            first.t,
+            first.victim
+        );
+    }
 
     // ③'' type=32 来袭炮弹警告/命中通知（eid = 受击者，AoI 广播含他人命中）；segment u64 低字节 = 命中结果枚举（与 method8 b9 同域）。
     // 共享表保持包序，此处按时钟排序供时间窗扫描（filter 保序）
@@ -1544,7 +1621,6 @@ pub(crate) fn extract_shot_replays_from_shared(
     // 逐位相等）；method38/method29续段/method20 都带**射击作用域时钟**（= 开火时刻，
     // 实测有飞行时间时与命中时刻差 0.28s），不能当伤害配对键。
     let mut d8_used: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut hr_cursor = 0usize; // method38 消费游标（按时间顺序，逐发消费）
 
     // ⑦ 逐发处理（fail-fast：任何数据缺失/歧义直接报错）
     let mut out: Vec<ShotReplayData> = Vec::with_capacity(launches.len());
@@ -1600,7 +1676,11 @@ pub(crate) fn extract_shot_replays_from_shared(
             .map(|k| ammo_selects[k].1)
             .unwrap_or(0);
 
-        // ⑧ 目标实体：method38 victimVehicleId（服务器权威，确定性）
+        // ⑧ 目标实体：method38 victimVehicleId（服务器权威，确定性）。
+        // M38 已由共享扫描按包流序归属到本 shotId；同 shot 同 victim 的多条已在
+        // 共享层合并。多个不同 victim（HE 溅射/穿透后击中后车）时主目标 = 与
+        // `hits[]` 同一权威规则（已结算 → 伤害大 → 时刻早）在 method8 上仲裁；
+        // 无 method8 证据则 fail-closed，不猜。
         let mut target_eid: Option<u32> = None;
         let mut damage = 0u32;
         let mut target_name = String::new();
@@ -1611,36 +1691,42 @@ pub(crate) fn extract_shot_replays_from_shared(
         let mut crit_modules: u32 = 0;
         let mut destroyed_modules: u32 = 0;
         let mut modifiers: Vec<u32> = Vec::new();
-
-        let mut matched: Option<usize> = None;
-        let mut cands = 0usize;
-        for (j, hr) in hit_results.iter().enumerate().skip(hr_cursor) {
-            if hr.t > end_time + 0.5 {
-                break;
-            } // 已排序，越过窗口即止
-            if (hr.t - end_time).abs() < 0.5 && hr.t >= end_time - 0.05 {
-                cands += 1;
-                if matched.is_none() {
-                    matched = Some(j);
-                }
-            }
-        }
-        if cands > 1 {
-            anyhow::bail!(
-                "{}: method38 配对歧义——命中窗口内出现 {} 条命中结果",
-                ctx(),
-                cands
-            );
-        }
-        if let Some(j) = matched {
-            let hr = &hit_results[j];
+        let shot_m38: &[HitFeedback] = shared
+            .hit_results38
+            .get(&shot_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let primary_victim = match shot_m38.len() {
+            0 => None,
+            1 => Some(shot_m38[0].victim),
+            _ => Some(
+                select_primary_m38_victim(
+                    shot_m38,
+                    direct_hits8,
+                    author_player_eid,
+                    win_lo,
+                    win_hi,
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: method38 出现 {} 个不同受击者且无 method8 证据可仲裁主目标",
+                        ctx(),
+                        shot_m38.len()
+                    )
+                })?,
+            ),
+        };
+        if let Some(victim) = primary_victim {
+            let hr = shot_m38
+                .iter()
+                .find(|h| h.victim == victim)
+                .expect("primary_victim 来自 shot_m38");
             target_eid = Some(hr.victim);
             hit_flags = hr.flags;
             crit_modules = hr.crit_modules;
             destroyed_modules = hr.destroyed_modules;
             modifiers = hr.modifiers.clone();
             hit = true;
-            hr_cursor = j + 1;
         }
 
         if let Some(teid) = target_eid {
@@ -2063,7 +2149,7 @@ pub(crate) fn extract_shot_replays_from_shared(
             game_hit_result,
             direct_hits8,
             &warnings32,
-            hit_results,
+            shot_m38,
             names,
         );
 
@@ -2165,10 +2251,18 @@ pub(crate) fn extract_shot_replays_from_shared(
         });
     }
 
-    // ⑯ method38 = 作者自己的命中反馈——每条都必须配对到一次发射
-    if hr_cursor < hit_results.len() {
-        anyhow::bail!("存在未被任何发射配对的 method38 命中结果（{} 条未消费，自 t={:.2}s 起）——发射/命中配对不完整",
-            hit_results.len() - hr_cursor, hit_results[hr_cursor].t);
+    // ⑯ method38 = 作者自己的命中反馈——每条都必须随作者的发射链出现。
+    // 共享扫描已按流序归属；此处验证每个归属 shotId 都是本路径实际处理的非续段发射
+    // （续段-only / 缺发射包的归属 = 流序配对不完整，fail-visible）。
+    let processed_shots: std::collections::HashSet<u32> =
+        launches.iter().map(|l| l.shot_id).collect();
+    for &sid in shared.hit_results38.keys() {
+        if !processed_shots.contains(&sid) {
+            anyhow::bail!(
+                "method38 归属到 shotId={}，但该发不是作者的非续段发射——流序配对不完整",
+                sid
+            );
+        }
     }
 
     // ⑯' 弹种指纹回填（发射包自带）：对段包/0x07/地形三级仍空壳的发次（典型 = 命中底盘/履带
@@ -3483,6 +3577,57 @@ mod notice_window_tests {
         assert_eq!(hits[1].damage, 500);
     }
 
+    /// method38 多受击者主目标仲裁：与 hits[] 同一规则（已结算 → 伤害大 → 时刻早，
+    /// victim eid 兜底确定性）；无 method8 证据 fail-closed。
+    #[test]
+    fn m38_multi_victim_primary_uses_method8_rule() {
+        let m38 = |victim: u32, flags: u32| HitFeedback {
+            t: 30.05,
+            victim,
+            flags,
+            crit_modules: 0,
+            destroyed_modules: 0,
+            modifiers: Vec::new(),
+        };
+        let hb = [1u8; 6];
+        let m38s = vec![m38(VICTIM_A, 0x0020), m38(VICTIM_B, 0x0010)];
+        let d8_a_high = vec![
+            m8(30.05, VICTIM_A, hb, true, 500),
+            m8(30.05, VICTIM_B, hb, true, 120),
+        ];
+        assert_eq!(
+            select_primary_m38_victim(&m38s, &d8_a_high, SHOOTER, 30.0, 40.0),
+            Some(VICTIM_A),
+            "伤害大者为主目标"
+        );
+        let d8_b_high = vec![
+            m8(30.05, VICTIM_A, hb, true, 120),
+            m8(30.05, VICTIM_B, hb, true, 500),
+        ];
+        assert_eq!(
+            select_primary_m38_victim(&m38s, &d8_b_high, SHOOTER, 30.0, 40.0),
+            Some(VICTIM_B)
+        );
+        // 未结算不敌已结算；同分同刻 → victim eid 小者
+        let d8_tie = vec![
+            m8(30.05, VICTIM_A, hb, true, 100),
+            m8(30.05, VICTIM_B, hb, true, 100),
+        ];
+        assert_eq!(
+            select_primary_m38_victim(&m38s, &d8_tie, SHOOTER, 30.0, 40.0),
+            Some(VICTIM_A)
+        );
+        // 一个 victim 无 method8 → 只能仲裁有证据者；全无 → None
+        assert_eq!(
+            select_primary_m38_victim(&m38s, &d8_b_high[1..], SHOOTER, 30.0, 40.0),
+            Some(VICTIM_B)
+        );
+        assert_eq!(
+            select_primary_m38_victim(&m38s, &[], SHOOTER, 30.0, 40.0),
+            None
+        );
+    }
+
     /// 晚于主事件的同射手通知**不得**收成本发的第二目标（它属于未录入的另一发 = AoI）。
     #[test]
     fn late_foreign_notification_is_not_a_second_victim() {
@@ -3687,11 +3832,14 @@ mod notice_window_tests {
             (8, 10.2, p_m38.as_slice()),
         ];
 
-        // 验证 tok=63/255 不溢出，仅 tok=33 → bit 2 (0x04) 置位
+        // 验证 tok=63/255 不溢出，仅 tok=33 → bit 2 (0x04) 置位。
+        // 本样本没有作者发射链，M38 按新流序规则落 unassigned（作者路径会 fail-visible；
+        // 他人路径仍不得继承其模块位图）。
         let shared = build_shot_scan_shared(&packets, author_eid);
-        assert_eq!(shared.hit_results38.len(), 1);
-        assert_eq!(shared.hit_results38[0].crit_modules, 1u32 << (33 - 31));
-        assert_eq!(shared.hit_results38[0].destroyed_modules, 0);
+        assert_eq!(shared.hit_results38.len(), 0);
+        assert_eq!(shared.unassigned_m38.len(), 1);
+        assert_eq!(shared.unassigned_m38[0].crit_modules, 1u32 << (33 - 31));
+        assert_eq!(shared.unassigned_m38[0].destroyed_modules, 0);
 
         // 验证他人射击的 ShotHit 绝不继承作者的 method38 模块位图
         let others = extract_other_shot_replays_with_limits(
@@ -3752,5 +3900,117 @@ mod pitch_equipment_tests {
         let no_eq_up = pitch_from_prop2(Some((0.0, 0u16)), None, 0.0, Some(no_eq.as_ref()), &mut frozen, "s")
             .expect("无 122 可解");
         assert!((no_eq_up - base_up).abs() < 1e-9, "无 122 必须逐值不变");
+    }
+
+    /// 回归（20261210_1300 PzII J）：弹夹/机炮同 tick 连发时，method38 不得用
+    /// ±0.5s 时间窗配对——后一发（甚至后两发）的 M38 会落进前一发窗口，旧实现
+    /// 直接以“配对歧义”中止整条作者射击链。归属 = 服务器流序：M38 跟在本发的
+    /// M29/M20 包之后；同发同 victim 的多条（多次装甲交互）合并。
+    #[test]
+    fn method38_burst_stream_order_assigns_each_shot() {
+        const AUTHOR: u32 = 100;
+        const VICTIM: u32 = 300;
+        fn mk_method(eid: u32, method: u32, args: &[u8]) -> Vec<u8> {
+            let mut p = Vec::with_capacity(12 + args.len());
+            p.extend_from_slice(&eid.to_le_bytes());
+            p.extend_from_slice(&method.to_le_bytes());
+            p.extend_from_slice(&(args.len() as u32).to_le_bytes());
+            p.extend_from_slice(args);
+            p
+        }
+        fn mk_st10(eid: u32, pos: [f32; 3]) -> Vec<u8> {
+            let mut p = vec![0u8; 49];
+            p[0..4].copy_from_slice(&eid.to_le_bytes());
+            for (i, v) in pos.iter().enumerate() {
+                p[12 + i * 4..16 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            p
+        }
+        fn mk_m29(shot_id: u32) -> Vec<u8> {
+            let mut a = vec![0u8; 37];
+            a[0..4].copy_from_slice(&AUTHOR.to_le_bytes());
+            a[4..8].copy_from_slice(&shot_id.to_le_bytes());
+            a[21..25].copy_from_slice(&100.0f32.to_le_bytes()); // |v| = 100 m/s
+            mk_method(AUTHOR, 0x1d, &a)
+        }
+        fn mk_m20(shot_id: u32, x: f32) -> Vec<u8> {
+            let mut a = vec![0u8; 16];
+            a[0..4].copy_from_slice(&shot_id.to_le_bytes());
+            a[4..8].copy_from_slice(&x.to_le_bytes());
+            mk_method(AUTHOR, 0x14, &a)
+        }
+        fn mk_m38(flags: u32, modifiers: &[u32]) -> Vec<u8> {
+            let mut a = vec![0u8; 9];
+            a[0..4].copy_from_slice(&VICTIM.to_le_bytes());
+            a[4..8].copy_from_slice(&flags.to_le_bytes());
+            a[8] = 0; // resultCount
+            a.push(modifiers.len() as u8);
+            for m in modifiers {
+                a.extend_from_slice(&m.to_le_bytes());
+            }
+            mk_method(AUTHOR, 0x26, &a)
+        }
+
+        fn mk_prop2(eid: u32, raw: u16) -> Vec<u8> {
+            let mut p = vec![0u8; 14];
+            p[0..4].copy_from_slice(&eid.to_le_bytes());
+            p[4..8].copy_from_slice(&2u32.to_le_bytes());
+            p[8..12].copy_from_slice(&2u32.to_le_bytes());
+            p[12..14].copy_from_slice(&raw.to_le_bytes());
+            p
+        }
+        let p_a10 = mk_st10(AUTHOR, [0.0, 0.0, 0.0]);
+        let p_v10 = mk_st10(VICTIM, [100.0, 0.0, 0.0]);
+        let p_a2 = mk_prop2(AUTHOR, 0x8000);
+        let p_v2 = mk_prop2(VICTIM, 0x8000);
+        let p29_1 = mk_m29(11);
+        let p29_2 = mk_m29(12);
+        let p20_1 = mk_m20(11, 100.0);
+        let p20_2 = mk_m20(12, 100.0);
+        // 两发同 tick 连射；第 2 发的两次装甲交互（ricochet 0x08 + no-pen 0x20）
+        // 各自一条 M38，且都在第 1 发的旧 ±0.5s 窗口内。
+        let p38_1 = mk_m38(0x0028, &[]);
+        let p38_2a = mk_m38(0x0028, &[1]);
+        let p38_2b = mk_m38(0x0020, &[2]);
+        let packets: Vec<(u32, f32, &[u8])> = vec![
+            (10, 9.9, p_a10.as_slice()),
+            (10, 9.9, p_v10.as_slice()),
+            (7, 9.9, p_a2.as_slice()),
+            (7, 9.9, p_v2.as_slice()),
+            (8, 10.0, p29_1.as_slice()),
+            (8, 10.0, p20_1.as_slice()),
+            (8, 10.0, p38_1.as_slice()),
+            (8, 10.0, p29_2.as_slice()),
+            (8, 10.0, p20_2.as_slice()),
+            (8, 10.0, p38_2a.as_slice()),
+            (8, 10.0, p38_2b.as_slice()),
+        ];
+
+        let mut limits = GunPitchLimits::new();
+        limits.insert(
+            String::new(),
+            GunPitchRange {
+                dep: 10.0,
+                ele: 20.0,
+                front: None,
+                back: None,
+                transition: None,
+            },
+        );
+        let shots = extract_shot_replays_with_limits(&packets, AUTHOR, &limits)
+            .expect("同 tick 连发不得因 method38 时间窗歧义整链失败");
+        assert_eq!(shots.len(), 2);
+        assert_eq!(shots[0].shot_id, 11);
+        assert_eq!(shots[0].target_eid, Some(VICTIM));
+        assert_eq!(shots[0].hit_flags & 0xffff, 0x0028);
+        assert_eq!(shots[1].shot_id, 12);
+        assert_eq!(shots[1].target_eid, Some(VICTIM));
+        assert_eq!(
+            shots[1].hit_flags & 0xffff,
+            0x0028,
+            "同发同 victim 的两条 M38 位图必须取并集"
+        );
+        assert_eq!(shots[1].modifiers, vec![1, 2]);
+        assert_eq!(shots[0].modifiers, Vec::<u32>::new());
     }
 }
