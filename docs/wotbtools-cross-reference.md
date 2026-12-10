@@ -47,6 +47,10 @@ segment 相同——优先用已验证的 `method8.hash6 ↔ type32.hash6` 同�
 证据不足时保持 fail-fast。同 `(shooter, shotId)` 的后续 method29 续飞起点与各段几何时长
 已作为多段弹道折线公开在 `ShotReplayData.via` / `leg_secs`（跳弹/穿透出射折线 `ball_a → via… → ball_b`，直射弹省略；Shot 计数仍按开火唯一）。
 
+同一射手多发共享接触包钟时，`quality.hit_attribution_ambiguous=true` 表示服务器命中通知无法逐发归属。
+每发仍保留 `shot_id` 和弹道，作者另有 method38 证据时照常保留；结果 `255` 和空目标均不能用作脱靶证据。
+共享通知单独出现在 `unattached_hits[]`，`reason=shared_impact_clock`。详见 [射击逆向总集 §4.1](回放与射击逆向总集.md)。
+
 ### S1. 争霸空闲行判据 —— **本仓自有判据；对方只规定结果、未闭合 wire** ✅已改码
 
 对方权威研究契约 `supremacy-base-state.md` 把「已归属基地被对方占领后中断」列为必须覆盖
