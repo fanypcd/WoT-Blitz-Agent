@@ -1213,7 +1213,7 @@ pub(crate) fn collect_unattached_hits_from_shared(shared: &ShotScanShared) -> Ve
 /// 作者路径 type=32 选择：method38 先确定 victim；一发可在同一 victim 上产生**多次装甲交互**
 /// （method8/type=32 各多条，hash6 互不相同）。区间内按**主交互**取段：优先
 /// 已结算且伤害最大的 method8 的 hash6，其次任一 hash6 命中的 type=32；无 hash 可用时
-/// 仅当区间内 segment 全同才采信，否则 fail-closed（不猜选）。
+/// 仅当允许无 method8 的回退、且区间内 segment 全同才采信。
 fn select_author_warning32<'a>(
     warnings32: &'a [ArenaWarning32],
     direct_hits8: &[DirectHit8],
@@ -1221,6 +1221,7 @@ fn select_author_warning32<'a>(
     victim_eid: u32,
     win_lo: f32,
     win_hi: f32,
+    allow_unpaired: bool,
 ) -> Result<Option<&'a ArenaWarning32>, usize> {
     let window: Vec<&ArenaWarning32> = warnings32
         .iter()
@@ -1249,7 +1250,7 @@ fn select_author_warning32<'a>(
     // 有 method8（本发真值）但窗口内没有任何同 token 的 type=32 = 段包未转发
     // （cmpIndex=0 履带命中不发本族包；服务器只转发部分命中）→ 由 method8 兜底，
     // **不能**把窗口里别的（更晚事件/别的射手命中同一受击者）segment 当成歧义。
-    if !hashes.is_empty() {
+    if !hashes.is_empty() || !allow_unpaired {
         return Ok(None);
     }
 
@@ -1788,8 +1789,9 @@ pub(crate) fn extract_shot_replays_from_shared(
         let mut armor_group: u8 = 0;
         let mut hit_triangle: u16 = 0;
         let mut game_hit_result: u8 = 255;
-        let mut hit_token: Option<String> = None;
+        let terrain_hit = terrain_impacts.get(&shot_id);
         let mut bound_warning: Option<&ArenaWarning32> = None;
+        let mut bound_direct_hit: Option<&DirectHit8> = None;
         if let Some(teid) = target_eid {
             // 一次 Shot 可以在同一 victim/同钟产生多个装甲交互；只按 victim+time 会把
             // 合法的不同 type=32 segment 误判为歧义。作者路径与他人路径统一优先使用
@@ -1801,12 +1803,20 @@ pub(crate) fn extract_shot_replays_from_shared(
                 teid,
                 win_lo,
                 win_hi,
+                // 地形终点自带 shotId。method38 仍可报告爆炸影响的车辆，
+                // 同一受击者时间窗内未配对的 type=32 不构成该发直击的证据。
+                terrain_hit.is_none(),
             ) {
                 Ok(Some(first)) => {
                     segment = first.segment;
                     game_hit_result = first.result;
-                    hit_token = Some(hash6_hex(&first.hash6));
                     bound_warning = Some(first);
+                    bound_direct_hit = direct_hits8.iter().find(|d| {
+                        d.shooter == author_player_eid
+                            && d.victim == teid
+                            && in_notice_window(d.t)
+                            && d.hash6 == first.hash6
+                    });
                     // segment 布局解码：[result][shell_global_id u24 LE（=(局部 id<<8)|国家基数）][00][X][Y][Z=armor_group]
                     // 全局弹种 id = B1B2B3 u24 LE（=(局部 id<<8)|国家基数），与 WI shell_id 同值
                     (shell_id, armor_group, hit_triangle) = decode_segment(segment);
@@ -1815,18 +1825,16 @@ pub(crate) fn extract_shot_replays_from_shared(
                     // type=32 未转发：区间内的 method8 可能有多条（一发多次装甲交互）。取
                     // **主交互**（已结算优先 → 伤害大者 → 时刻早者）作为本发的 result/token；
                     // 与 `shotResultClass` 的“伤害仲裁优先”同义，不因多交互而整发失败。
-                    let mut r8: Vec<&DirectHit8> = direct_hits8
+                    bound_direct_hit = direct_hits8
                         .iter()
                         .filter(|d| {
                             d.shooter == author_player_eid
                                 && d.victim == teid
                                 && in_notice_window(d.t)
                         })
-                        .collect();
-                    r8.sort_by(|a, b| cmp_primary_direct_hit(a, b));
-                    if let Some(first) = r8.first() {
+                        .min_by(|a, b| cmp_primary_direct_hit(a, b));
+                    if let Some(first) = bound_direct_hit {
                         game_hit_result = first.result;
-                        hit_token = Some(hash6_hex(&first.hash6));
                     }
                 }
                 Err(n) => {
@@ -1838,27 +1846,27 @@ pub(crate) fn extract_shot_replays_from_shared(
                 }
             }
         }
+        // 部件盒解码必须使用同一 method8 交互的 hash6 与 cmpIndex。
+        let server_part_index = bound_direct_hit.and_then(|d| d.component_index);
+        let hit_token = bound_direct_hit
+            .filter(|_| server_part_index.is_some())
+            .map(|d| hash6_hex(&d.hash6));
 
-        // ⑧'' 弹种三级兜底：type=32 segment 权威 → method 0x07 广播 @ 发射时刻（命中通知未转发，
-        // 含脱靶弹；30/30 一致）→ 0x1b 地形命中广播（0x07 空窗时；args 自带 shell_global_id）。
+        // ⑧'' 弹种来源：type=32 segment → 同 shotId 的 0x1b 地形终点 → 开火前 0x07 弹药状态。
         // 兜底发生时置对应质量标记供 UI 徽章提示
         let mut shell_from_broadcast = false;
         let mut shell_from_terrain = false;
-        let terrain_hit = terrain_impacts.get(&shot_id);
         if shell_id == 0 {
-            if let Some(&(_, sh)) = shell_broadcasts
+            if let Some((gid, _)) = terrain_hit.filter(|(gid, _)| *gid != 0) {
+                shell_id = *gid;
+                shell_from_terrain = true;
+            } else if let Some(&(_, sh)) = shell_broadcasts
                 .partition_point(|(t_sel, _)| *t_sel <= fire_time)
                 .checked_sub(1)
                 .and_then(|k| shell_broadcasts.get(k))
             {
                 shell_id = sh;
                 shell_from_broadcast = true;
-            }
-            if shell_id == 0 {
-                if let Some((gid, _)) = terrain_hit {
-                    shell_id = *gid;
-                    shell_from_terrain = true;
-                }
             }
         }
         let terrain_impact = terrain_hit.map(|(_, d)| d.clone());
@@ -2030,22 +2038,6 @@ pub(crate) fn extract_shot_replays_from_shared(
             ShooterGunFallback::Method36Series(aim_pitch_series),
         );
 
-        // ⑨'' 服务器下发的受击部件索引（method8 args[10]，cmpIndex 0..3）：
-        // 与本地 raycast 的部件选择对照 = 命中位置偏差的校准基准。
-        let server_part_index = if hit {
-            let teid = target_eid.unwrap_or(0);
-            direct_hits8
-                .iter()
-                .find(|d| {
-                    d.shooter == author_player_eid
-                        && d.victim == teid
-                        && in_notice_window(d.t)
-                })
-                .and_then(|d| d.component_index)
-        } else {
-            None
-        };
-
         // ⑨''' 受击者炮管俯仰：method8/type=32 的抵达成角 pitch
         // （来向方位角校验通过者，见 decoded_target_gun_pitch）——受击者被命中时的
         // 反向瞄准俯仰，viewer 渲染"炮口指向射手"的炮管俯角。无有效解码时回退车体 pitch。
@@ -2068,19 +2060,7 @@ pub(crate) fn extract_shot_replays_from_shared(
                                    // ⑩' method8 流序 prop2 快照：method8 包处理时刻受击者的最后已知
                                    // prop2——时钟序"≤t 最后采样"在同 tick 包序错位时会取到 method8
                                    // 之后的更新（炮塔转动中差 1~8 个 coarse 步），流序快照与 WI battle.json 逐位相等。
-        let d8_prop2 = if hit {
-            let teid = target_eid.unwrap_or(0);
-            direct_hits8
-                .iter()
-                .find(|d| {
-                    d.shooter == author_player_eid
-                        && d.victim == teid
-                        && in_notice_window(d.t)
-                })
-                .and_then(|d| d.victim_prop2)
-        } else {
-            None
-        };
+        let d8_prop2 = bound_direct_hit.and_then(|d| d.victim_prop2);
         let turret_yaw = if hit {
             let teid = target_eid.unwrap();
             turret_rel_at(d8_prop2, prop2.get(&teid), state_time)
@@ -3255,7 +3235,7 @@ mod author_warning32_pairing_tests {
             direct(110.35225, 7, 42, a, 0),
         ];
 
-        let picked = select_author_warning32(&warnings, &hits, 7, 42, 110.30225, 110.40225)
+        let picked = select_author_warning32(&warnings, &hits, 7, 42, 110.30225, 110.40225, true)
             .expect("唯一 method8 hash6 应消除 type32 窗口歧义")
             .expect("应选出命中段");
         assert_eq!(picked.hash6, a);
@@ -3269,7 +3249,7 @@ mod author_warning32_pairing_tests {
         let b = [6, 5, 4, 3, 2, 1];
         let warnings = vec![warning(20.0, 42, a, 0x10), warning(20.0, 42, b, 0x20)];
         assert!(matches!(
-            select_author_warning32(&warnings, &[], 7, 42, 19.95, 20.05),
+            select_author_warning32(&warnings, &[], 7, 42, 19.95, 20.05, true),
             Err(2)
         ));
     }
@@ -3282,7 +3262,7 @@ mod author_warning32_pairing_tests {
         let b = [6, 5, 4, 3, 2, 1];
         let warnings = vec![warning(20.0, 42, a, 0x10), warning(20.0, 42, b, 0x20)];
         let hits = vec![direct(20.0, 7, 42, a, 0), direct(20.0, 7, 42, b, 1)];
-        let picked = select_author_warning32(&warnings, &hits, 7, 42, 19.95, 20.05)
+        let picked = select_author_warning32(&warnings, &hits, 7, 42, 19.95, 20.05, true)
             .expect("多交互不应整发失败")
             .expect("应选出主交互段");
         assert_eq!(picked.hash6, a);
@@ -3297,10 +3277,37 @@ mod author_warning32_pairing_tests {
         ];
         let hits = vec![direct(30.0, 7, 42, hash, 0)];
 
-        let picked = select_author_warning32(&warnings, &hits, 7, 42, 29.95, 30.05)
+        let picked = select_author_warning32(&warnings, &hits, 7, 42, 29.95, 30.05, true)
             .expect("相同 token + 相同 segment 的重复通知应去重语义")
             .expect("应选出命中段");
         assert_eq!(picked.segment, 0x1234);
+    }
+
+    #[test]
+    fn terrain_endpoint_requires_method8_to_bind_type32() {
+        let hash = [1, 2, 3, 4, 5, 6];
+        let warnings = [warning(20.0, 42, hash, (58426 << 8) | 3)];
+        let other_shooter_hit = direct(20.0, 9, 42, hash, 3);
+        assert!(select_author_warning32(
+            &warnings,
+            &[other_shooter_hit],
+            7,
+            42,
+            19.95,
+            20.05,
+            false
+        )
+        .unwrap()
+        .is_none());
+
+        let hits = [direct(20.0, 7, 42, hash, 3)];
+        assert_eq!(
+            select_author_warning32(&warnings, &hits, 7, 42, 19.95, 20.05, false)
+                .unwrap()
+                .unwrap()
+                .hash6,
+            hash,
+        );
     }
 }
 
@@ -3599,14 +3606,26 @@ mod notice_window_tests {
         let d8 = vec![m8(182.108, VICTIM_A, hash, true, 287)];
         let warnings = vec![w32(182.108, VICTIM_A, hash, 0x0554_5a00_009c_1a03)];
         let got = select_author_warning32(
-            &warnings, &d8, SHOOTER, VICTIM_A, /* lo */ 182.026, /* hi */ 195.910,
+            &warnings, &d8, SHOOTER, VICTIM_A, /* lo */ 182.026, /* hi */ 195.910, true,
         )
         .unwrap()
         .expect("通知在区间内 → 必须绑定");
-        assert_eq!(decode_segment(got.segment).1, 5, "armor_group = hull plate 5");
+        assert_eq!(
+            decode_segment(got.segment).1,
+            5,
+            "armor_group = hull plate 5"
+        );
         // 旧窗口（±0.05）会落空——这是本次修复的回归锚
-        let legacy = select_author_warning32(&warnings, &d8, SHOOTER, VICTIM_A, 182.026 - 0.05, 182.026 + 0.05)
-            .unwrap();
+        let legacy = select_author_warning32(
+            &warnings,
+            &d8,
+            SHOOTER,
+            VICTIM_A,
+            182.026 - 0.05,
+            182.026 + 0.05,
+            true,
+        )
+        .unwrap();
         assert!(legacy.is_none());
     }
 
