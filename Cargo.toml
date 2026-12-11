@@ -24,7 +24,7 @@ license = "MIT"
 wotb-replay-core.workspace = true
 wotbreplay-parser.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 anyhow.workspace = true
 flate2.workspace = true
 # DVPL footer 的存储载荷 CRC32 校验。crc32fast 本就在 crate 图里（flate2 经

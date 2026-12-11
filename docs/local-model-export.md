@@ -39,7 +39,15 @@ data/cache/local_models/<tank_id>/{model,collision}.glb  ← 本机导出落点�
 
 ## 2. tank_id → 游戏模型名
 
-导出器直接从 `data/tanks.pb`（field1 = `tank_id`、field11 = `nation`、**field32 = 游戏模型名**；field2 为 slug 不可用于定位）派生映射，并按 `3d/Tanks/Parameters/<nation>/<模型名>.yaml` 的 `resourcesPath.{blitzModelPath,collisionMesh}` 解析权威资产路径（缺失才回退目录约定）；完整桥表与两套国名映射规则见 [game-data-sources.md](game-data-sources.md) §2.4 与 §三。
+导出器直接从 `data/tanks.pb`（field1 = `tank_id`、field11 = `nation`、**field32 = 游戏模型名**；field2 为 slug 不可用于定位）派生映射，并按 `3d/Tanks/Parameters/<nation>/<模型名>.yaml` 的 `resourcesPath.{blitzModelPath,collisionMesh}` 解析权威资产路径。路径缺失、冲突或模型文件读取失败时报告车型和源文件。完整桥表见 [game-data-sources.md](game-data-sources.md) §2.4 与 §三。
+
+`dump-tank-data` 从视觉 GLB 的默认场景递归收集部件名，兼容多根和包装节点。视觉与装甲查看统一按 `models.pb` 提供的客户端部件号匹配，完整配置契约见 [game-data-sources.md](game-data-sources.md#23-modelspb-的内容--游戏-xml--几何)。
+
+旧包配置可用 `wotb-agent dump-tank-data --from-pack <pack> --out <new-tank-dir>` 刷新。
+该命令按包内 `data/models.pb` 的模块 ID 联表，只刷新部件号、排序索引和模型部件计数。
+验证完整包后才写入新目录。缺少车型、配置或有效视觉部件时汇总错误。需发布时把变更文件原子替换到未 stamp 的候选包，再重算并校验 manifest。
+
+碰撞侧仅使用客户端场景中存在的装甲渲染批次。11.22.0_1 的 742 辆车中，115 辆共 149 个配置部件号没有同号碰撞网格。逐项复查客户端 SC2 后确认这些编号没有可导出的对应批次，包含固定战斗室及只提供视觉网格的炮管。部件缺省时不能借用其他变体的装甲板。
 
 ## 3. 实现铁律（违反任一条都会静默出错）
 
@@ -57,7 +65,7 @@ data/cache/local_models/<tank_id>/{model,collision}.glb  ← 本机导出落点�
 12. **UV 集要把 `vertexFormat` 里出现过的全部导出（bit3/4/5 = UV0/UV1/UV2，各 8 字节）。** 实测 139 辆有 UV1、18 辆有 UV2（客户端用 UV1 采样镂空/贴花层），偏移确定性为 `low`/`low+8`/`low+16`，导成 `TEXCOORD_0/1/2`（733 辆原始字节全等、存在性零相反）。
 13. **`doubleSided` 与 `alphaMode` 无关，判据是客户端 `customCullMode == 0`**（DAVA cull mode NONE = 不剔除 ⇒ 双面）。全量 **1598/1598 零反例**（810 双面、786 缺省 + 2 个 `=2` 单面）。⚠️ 该字段可能仅存在于皮肤变体 `configArchive_N`（如 `F34_ARL_V39_BP_flag_R_mtr`/`It115_Rinoceronte_mtr`），`_flatten()` 必须一并带出；严禁与 MASK 绑死（旧绑定致 29 个材质出错）。
 14. **静态变换：非姿态节点的累计局部 TRS 烘进顶点，姿态节点与场景根不烘**（2026-10-10）。姿态节点 = `hull`/`turret_NN`/`gun_NN`/`gun_NN_mask`/`chassis_*`（运行期被矩阵覆盖，烘了会错位，如 Pershing `gun_01` 作者残值 `+0.478z` 会让炮管穿炮盾顶）；场景根是视觉/碰撞/`models.pb` 共用原点（如 M-5-Y 根 `+0.8207y`），不能烘。判据用**局部 TRS 累乘**（父在前子在后）而非 `tc.world*`（含姿态祖先残值；正例 28689 `gun_01_mask_cap` 偏移 `[0,1.855,2.278]` 不烘即贴地）。`IDENTITY_EPS = 1e-5`（低于噪声 1e-6 与最小有效作者值 2 mm 之间）及累计抵消对（`matrix_is_identity`）走字节不变快路径；法线走逆转置 + 归一化，纯平移不碰 NORMAL 段。
-15. **StateSwitcher 容器：默认 scene 只挂激活态；`hide_elements` 非激活态保留在备用 scene**（2026-10-10；2026-10-17 修订）。`ssc.state{N}` 按 `activeState` 挂载激活子实体，越界（`-1`）默认关闭整个容器；非状态子实体（FX 等）保留，激活名对不上则 fail-open 全保留。`*_hide_elements*` 的非激活形态写入备用 glTF scene **`wotb_inactive_states`**（scene index 1，节点带 `extras.wotb.hideElementsState`/`defaultVisible=false`，容器带 `extras.wotb.stateSwitch`），默认 scene（index 0）不引用，防止双护盾（22385）或双炮塔（10625）同屏。碰撞 `.sc2` 不带 StateSwitcher，不做状态过滤（6 辆在案，见 §5.1）。
+15. **StateSwitcher 容器：默认 scene 只挂激活态；`hide_elements` 非激活态保留在备用 scene**（2026-10-10；2026-10-17 修订）。`ssc.state{N}` 按 `activeState` 挂载激活子实体，越界（`-1`）默认关闭整个容器；非状态子实体（FX 等）保留，激活索引格式错误、激活名缺失或重名时，停止导出该车型并报告源节点。`*_hide_elements*` 的非激活形态写入备用 glTF scene **`wotb_inactive_states`**（scene index 1，节点带 `extras.wotb.hideElementsState`/`defaultVisible=false`，容器带 `extras.wotb.stateSwitch`），默认 scene（index 0）不引用，防止双护盾（22385）或双炮塔（10625）同屏。碰撞 `.sc2` 不带 StateSwitcher，不做状态过滤（6 辆在案，见 §5.1）。
 
 ## 4. 贴图：移交语义口径，不提供"复刻 BlitzKit 指派"
 

@@ -467,7 +467,7 @@ CONFIG_FIELDS: dict[str, str] = {
 
 CONFIG_IGNORED = {
     "id", "shell_global_ids", "gun_index", "turret_index", "turret_local", "gun_local",
-    "model_gun_count", "model_turret_count", "gun_mask", "gun_origin", "turret_name", "label",
+    "gun_node", "turret_node", "model_has_turret", "model_mapping_error", "model_gun_count", "model_turret_count", "gun_mask", "gun_origin", "turret_name", "label",
 }
 
 CONFIG_ARMOR_FIELDS = {

@@ -10,7 +10,7 @@
      field32(游戏模型名)。field2 是 BlitzKit 的 slug（`m4a3e2`），**不能用于文件定位**——
      2026-09 前后 BlitzKit 把模型名从 field2 挪到了 field32。
   2. 权威路径：`3d/Tanks/Parameters/<nation>/<模型名>.yaml` 的 `resourcesPath.blitzModelPath`
-     / `collisionMesh`；两者缺失时按目录约定回退（`Tanks/<Nation>/` 与 `CollisionMeshes/`）。
+     / `collisionMesh`；路径缺失或冲突时报错。
   3. 几何：`.sc2`（DAVA SceneFileV2 + KeyedArchive 实体树）+ 同名 `.scg`（SCPG PolygonGroup）。
      可视化顶点流 56B = 14 floats（pos/nrm/uv/tangent/binormal）；碰撞 32B = 8 floats，
      **末尾第 8 个 float 是装甲板号**。
@@ -102,7 +102,7 @@ sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 from common_io import write_status  # noqa: E402
 from dlc_packs import client_path  # noqa: E402
 from glb_buffer_views import append_view  # noqa: E402
-from wotb_sc2 import decode_dvpl, decode_bytes, read_sc2  # noqa: E402
+from wotb_sc2 import Sc2ParseError, decode_dvpl, decode_bytes, read_sc2  # noqa: E402
 from wotb_scg import read_scg  # noqa: E402
 
 try:
@@ -122,12 +122,6 @@ GAME_DIR_CANDIDATES = [
     "/mnt/c/Program Files (x86)/Steam/steamapps/common/World of Tanks Blitz/Data",
     "/mnt/d/SteamLibrary/steamapps/common/World of Tanks Blitz/Data",
 ]
-
-# tanks.pb 的 nation 值 → 客户端 `3d/Tanks/<dir>` 目录名
-NATION_DIR = {"germany": "German", "ussr": "USSR", "usa": "USA", "uk": "GB",
-              "china": "China", "japan": "Japan", "france": "France",
-              "european": "European", "other": "Other"}
-
 
 def default_game_data() -> pathlib.Path:
     for c in GAME_DIR_CANDIDATES:
@@ -1118,7 +1112,7 @@ def state_keep_children(sw: dict | None,
     "开关态取 StateSwitcherComponent.activeState 初始值"同一口径）。`ssc.state{N}`
     给出该状态对应的子实体名，只有那一个参与渲染；**越界（-1）= 容器整体关闭**。
     容器上的非状态子实体（FX 等）保留——只丢确定是"非激活态形态"的那些。
-    激活名不在子实体里（形态未见过）→ fail-open 全保留（宁可多、不可少）。
+    激活态字段无效或子实体缺失、重复时报告错误。
 
     `hide_elements` 容器同样适用（2026-10-17）：默认 scene 只挂激活态；非激活子实体
     （如 10625 的传奇涂装部分组件 `_nc_skin`）由 build() 构建到备用 scene
@@ -1126,15 +1120,15 @@ def state_keep_children(sw: dict | None,
     """
     if not isinstance(sw, dict):
         return True, None
-    active = sw.get("ssc.activeState", 0)
-    if not isinstance(active, int):
-        active = 0
-    if active < 0:
+    active = sw.get("ssc.activeState")
+    if type(active) is not int or active < -1:
+        raise ValueError(f"invalid StateSwitcher activeState {active!r}")
+    if active == -1:
         return False, None
     names = {v for k, v in sw.items() if k.startswith("ssc.state") and isinstance(v, str) and v}
     active_name = sw.get(f"ssc.state{active}")
-    if not isinstance(active_name, str) or active_name not in child_names:
-        return True, None
+    if not isinstance(active_name, str) or child_names.count(active_name) != 1:
+        raise ValueError(f"StateSwitcher state {active} maps to {active_name!r}; children: {child_names}")
     return True, {n for n in child_names if n not in names} | {active_name}
 
 
@@ -1344,9 +1338,12 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         # 而是构建到备用 scene `wotb_inactive_states`（默认不渲染，见模块 docstring）。
         sw = comps.get("StateSwitcherComponent")
         is_hide = isinstance(sw, dict) and "hide_elements" in name
-        active = sw.get("ssc.activeState", 0) if isinstance(sw, dict) else 0
-        if not isinstance(active, int):
-            active = 0
+        child_names = [k.get("name") for k in nested(e)]
+        try:
+            keep_container, keep_names = state_keep_children(sw, child_names)
+        except ValueError as error:
+            raise ValueError(f"{stem}/{name}: {error}") from error
+        active = sw["ssc.activeState"] if isinstance(sw, dict) else 0
         state_index: dict[str, int] = {}
         active_name = None
         if is_hide:
@@ -1356,12 +1353,10 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                         state_index[v] = int(k[len("ssc.state"):])
                     except ValueError:
                         pass
-            if active >= 0:
+            if active is not None and active >= 0:
                 active_name = sw.get(f"ssc.state{active}")
         # 只有多状态 hide_elements 才产生备用 scene/extras；单状态容器保持旧字节不变
         is_hide_multi = is_hide and len(state_index) > 1
-        child_names = [k.get("name") for k in nested(e)]
-        keep_container, keep_names = state_keep_children(sw, child_names)
         switch_times = (attachment_switches or {}).get(id(sw))
         dynamic_branches = {}
         if switch_times:
@@ -1656,35 +1651,44 @@ def export_collision(sc2_path: pathlib.Path, scg_path: pathlib.Path, glb: Glb) -
 # ---------------------------------------------------------------------------
 def read_params_yaml(game_data: pathlib.Path, nation: str, stem: str) -> dict:
     p = client_path(game_data, f"3d/Tanks/Parameters/{nation}/{stem}.yaml.dvpl")
-    if not p.exists():
-        return {}
-    txt = decode_dvpl(p.read_bytes()).decode("utf-8", "replace")
+    txt = decode_dvpl(p.read_bytes()).decode("utf-8")
     out = {}
+    section_indent = None
     for line in txt.splitlines():
-        ls = line.strip()
-        if ls.startswith("blitzModelPath:"):
-            out["blitzModelPath"] = ls.split(":", 1)[1].strip().strip('"')
-        elif ls.startswith("collisionMesh:"):
-            out["collisionMesh"] = ls.split(":", 1)[1].strip().strip('"')
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if stripped == "resourcesPath:":
+            section_indent = indent
+            continue
+        if section_indent is None or indent <= section_indent:
+            section_indent = None
+            continue
+        key, _, value = stripped.partition(":")
+        if key in ("blitzModelPath", "collisionMesh"):
+            rel = pathlib.PurePosixPath(value.strip().strip('"'))
+            if key in out or rel.is_absolute() or ".." in rel.parts or rel.suffix != ".sc2":
+                raise ValueError(f"{p}: duplicate or invalid {key}: {value.strip()}")
+            out[key] = str(rel)
+    missing = {"blitzModelPath", "collisionMesh"} - out.keys()
+    if missing:
+        raise ValueError(f"{p}: missing resourcesPath fields {sorted(missing)}")
     return out
 
 
 def resolve_tank(game_data: pathlib.Path, nation: str, stem: str) -> dict:
-    """权威路径：yaml 的 blitzModelPath / collisionMesh；缺失时按目录约定回退。
+    """权威路径：yaml 的 resourcesPath.blitzModelPath / collisionMesh。
 
     所有路径经 `client_path()` 解析——DLC 覆盖层（`packs/`）同名路径优先于 `Data/`。
     `.sc2` 与 `.scg` **各自独立解析**：客户端可能只覆盖其中之一。
     """
-    nd = NATION_DIR.get(nation, nation)
     info = read_params_yaml(game_data, nation, stem)
-    res = {"nation": nation, "stem": stem, "nation_dir": nd, "yaml": bool(info)}
-    bm = info.get("blitzModelPath")
-    sc2_rel = (f"3d/{bm}.dvpl") if bm else f"3d/Tanks/{nd}/{stem}.sc2.dvpl"
+    res = {"nation": nation, "stem": stem, "yaml": True}
+    sc2_rel = f"3d/{info['blitzModelPath']}.dvpl"
     res["model_sc2"] = client_path(game_data, sc2_rel)
     res["model_scg"] = client_path(game_data, sc2_rel.replace(".sc2.dvpl", ".scg.dvpl"))
-    cm = info.get("collisionMesh")
-    csc2_rel = (f"3d/Tanks/{cm}.dvpl") if cm else \
-        f"3d/Tanks/CollisionMeshes/{nation}-{stem}.sc2.dvpl"
+    csc2_rel = f"3d/Tanks/{info['collisionMesh']}.dvpl"
     res["coll_sc2"] = client_path(game_data, csc2_rel)
     res["coll_scg"] = client_path(game_data, csc2_rel.replace(".sc2.dvpl", ".scg.dvpl"))
     # 贴图搜索根（按优先级）：模型目录（可能是 packs）→ 同相对路径的 Data 目录。
@@ -1740,11 +1744,15 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
                 out_root: pathlib.Path, mode: str = "semantic", max_tex: int = 0,
                 track_damage_only: bool = False, embed_track_damage: bool = False) -> dict:
     """导出单辆的模型、装甲与可选断带变体。"""
-    res = resolve_tank(game_data, nation, stem)
+    st = {"tank_id": tank_id, "nation": nation, "stem": stem}
+    try:
+        res = resolve_tank(game_data, nation, stem)
+    except (OSError, ValueError, Sc2ParseError) as error:
+        st["error"] = f"model paths: {error}"
+        return st
     out = out_root / str(tank_id)
     out.mkdir(parents=True, exist_ok=True)
-    st = {"tank_id": tank_id, "nation": nation, "stem": stem,
-          "model_sc2": str(res["model_sc2"]), "yaml": res["yaml"]}
+    st.update({"model_sc2": str(res["model_sc2"]), "yaml": res["yaml"]})
     if not res["model_sc2"].exists():
         st["error"] = "visual .sc2 missing"
         return st
@@ -1788,9 +1796,9 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
             (out / "collision.glb").write_bytes(cd)
             st["coll_plates"], st["coll_tris"], st["coll_bytes"] = cs["plates"], cs["tris"], len(cd)
         except Exception as e:  # noqa: BLE001
-            st["coll_error"] = f"{type(e).__name__}: {e}"
+            st["error"] = f"collision: {type(e).__name__}: {e}"
     else:
-        st["coll_error"] = "collision files missing"
+        st["error"] = f"collision files missing: {res['coll_sc2']}, {res['coll_scg']}"
     return st
 
 

@@ -133,6 +133,9 @@ enum Commands {
         /// Output directory for {tank_id}.json files
         #[arg(long, default_value = "data/tank_data")]
         out: PathBuf,
+        /// Stage model-part metadata from an existing asset pack using its own model definitions
+        #[arg(long, requires = "out")]
+        from_pack: Option<PathBuf>,
     },
     /// Export the global shell-id → shell-type table as JSON（射击复现弹种反解表；
     /// tanks.pb 全量展开，与回放 shell_id 同域——静态资产面前端常量生成入口）
@@ -498,8 +501,12 @@ fn main() -> Result<()> {
         Commands::DumpMapIndex => {
             println!("{}", wotb_agent::wargaming::map_assets::dump_map_index());
         }
-        Commands::DumpTankData { out } => {
-            let total = wotb_agent::wargaming::tank_configs::export_tank_data(&out)?;
+        Commands::DumpTankData { out, from_pack } => {
+            use wotb_agent::wargaming::tank_configs::{export_tank_data, refresh_pack_model_parts};
+            let total = match from_pack {
+                Some(pack) => refresh_pack_model_parts(&pack, &out)?,
+                None => export_tank_data(&out)?,
+            };
             println!("导出 {total} 份 per-tank JSON → {}", out.display());
         }
         Commands::DumpShellKinds { out } => {

@@ -118,7 +118,7 @@ XI 的逐弹槽旁路按 `tanks[id].slots[]` 保存穿深和伤害加成。缓�
 | 主装甲 `primary` | `<primaryArmor>armor_1 armor_3 armor_12`（位置序 front/sides/rear） |
 | 俯仰极限 `pitch` | gun 的 `<pitchLimits>-20 10</pitchLimits>` + `<extraPitchLimits><back>-20 3 27</back>` |
 | 射界 `yaw` | turret 的 `<yawLimits>-180 180` |
-| 炮塔/主炮→模型节点号 | 碰撞 `.sc2` 的节点名（`hull` / `turret_01` / `gun_01`） |
+| 炮塔/主炮→模型节点号 | 装甲定义使用 XML `hitTester.collisionModel` 的部件号。无碰撞路径声明时取 `models.undamaged`。导出包另验证默认视觉场景节点。 |
 | 碰撞盒 / 原点 | 碰撞模型几何（需 DAVA 解析） |
 | 炮塔初始姿态 `initial_turret_rotation` | 车辆 XML `<turretInitialRotation><yaw>/<pitch>/<roll>`（度）——与 models.pb field3 逐值一致（.sc2 的 TransformComponent 全是单位阵，不是来源） |
 | 履带厚度 / 原点 | chassis 段；已按**逐底盘 map** 保留（C1 修复，见 [decoupling-status.md](decoupling-status.md) §2） |
@@ -139,6 +139,15 @@ XI 的逐弹槽旁路按 `tanks[id].slots[]` 保存穿深和伤害加成。缓�
 stock `turret_01` plate 11 = 130 mm 主装甲 vs top `turret_02` plate 11 = 30 mm 间隙甲）
 必须按当前 config 取表，不能把顶级摘要套到 stock——消费方按 `turret_index`/当前主炮
 选表；字段缺失按 0/空 **fail-closed，不回退 `armor_model`**。
+
+**视觉与碰撞部件标识**：`tank/{id}.json` 的 `configs[]` 以模块 ID 联表 `models.pb`，
+输出原生整数节点号 `turret_node` / `gun_node`，对应两份 GLB 的 `turret_NN` / `gun_NN`。
+缺失节点号、重复模块对或视觉 GLB 不匹配时，导出报告车型和配置。旧包必须以同版本 `models.pb` 刷新。
+`model_has_turret=false` 来自客户端 XML 的 `<hull><fakeTurrets>`，允许固定战斗室的视觉场景没有炮塔节点。
+回放需要唯一模块对或唯一客户端配置。几何缺省和载入错误由消费端显示或记录。碰撞网格缺失时只保留可确认的装甲板。
+旧索引仍按视觉 GLB 默认场景的数字节点号排序生成，遍历全部根及其子节点，排除备用状态场景。
+VK 30.01 H 的客户端映射为 2 / 11，视觉排序索引为 1 / 9。
+超测 XM69 Hacker（30497）的 `undamaged` 路径声明 `Gun_01`，而 `collisionModel` 和视觉、碰撞两份 SC2 都使用 `Gun_02`。诊断保留这项源冲突，候选包使用已验证的 2。正式 11.22 数据的 1561 套节点映射复核一致。
 
 **厚度序列化精度**（2026-10-20）：`tank/{id}.json` 的 plate/track 厚度按 **0.01mm**
 清洗（`round_armor_mm`），既去掉 f32 尾差又保留 `6.35` 这类真实板值；**不要退回
@@ -161,12 +170,7 @@ BlitzKit models.pb 也只有 **4 字节空消息**（`0a 00 12 00`，min/max 两
 ### 2.4 GLB 几何 ← 客户端模型文件
 
 **权威路径不在目录约定里，而在逐车的参数 YAML**：`Data/3d/Tanks/Parameters/<小写国名>/<模型名>.yaml.dvpl`
-的 `resourcesPath.blitzModelPath`（碰撞走 `resourcesPath.collisionMesh`）。目录约定只是**回退**：
-
-| 资产 | 权威来源 | 回退（按约定） |
-|---|---|---|
-| 视觉模型 | `resourcesPath.blitzModelPath` 指向的目录 | `Data/3d/Tanks/<大写国名>/<模型名>.sc2.dvpl` + `.scg.dvpl` |
-| 碰撞模型 | `resourcesPath.collisionMesh` | `Data/3d/Tanks/CollisionMeshes/<小写国名>-<模型名>.sc2.dvpl` + `.scg.dvpl` |
+的 `resourcesPath.blitzModelPath`（碰撞走 `resourcesPath.collisionMesh`）。两项必填，目录大小写和文件名按资源声明解析。导出前确认两份 SC2 和对应 SCG。
 
 **部件的 `collision_boxes` 不是这套碰撞网格的包围盒**：`tank/{id}.json` 的
 `collision_boxes` **四盒全部直读** `Parameters/<小写国名>/<模型名>.yaml.dvpl` 的
@@ -179,14 +183,7 @@ BlitzKit models.pb 也只有 **4 字节空消息**（`0a 00 12 00`，min/max 两
 网格 AABB 替换，盒缺失时 fail-closed（本机审计换框后首发板匹配 488→457、部件匹配 577→502；
 见 [回放与射击逆向总集](回放与射击逆向总集.md) 第四篇 §6.3「固有差异界限」——部件盒 vs 网格 AABB）。
 
-**两套国名互不相同，按目录去猜必错**：
-
-- `XML/item_defs/vehicles/` 与 `CollisionMeshes/` 用 **tanks.pb 的小写国名**（`germany`/`uk`/`ussr`…）
-- `3d/Tanks/` 下的车辆目录是**另一套大写名**，且不是简单大写化——映射表在
-  `tools/export_tank_glb.py` 的 `NATION_DIR`：
-  `{germany→German, ussr→USSR, usa→USA, uk→GB, china→China, japan→Japan, france→France, european→European, other→Other}`
-- 即便国名对了，`3d/Tanks/<国>/<模型名>.sc2.dvpl` 也**不普遍成立**（如 PzIV 的模型在
-  `German/G79_Pz_IV_AusfGH/...`），所以必须走上述权威路径，别用约定拼。
+XML 和 Parameters 树使用 `tanks.pb` 的小写国名。模型文件的子路径直接读 YAML，例如 PzIV 位于 `German/G79_Pz_IV_AusfGH/...`。
 
 导出实现 = `tools/export_tank_glb.py`（复用地图管线的 DAVA 原语：`wotb_sc2.py` 解
 KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbBuilder`）。

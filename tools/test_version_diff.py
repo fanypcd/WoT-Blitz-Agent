@@ -186,6 +186,14 @@ def test_shell_global_ids_only_is_ignored() -> None:
     assert not result["configs"][0]["changes"]
 
 
+def test_model_part_metadata_only_is_ignored() -> None:
+    old = base_tank()["configs"][0]
+    new = dict(old, turret_node=2, gun_node=11, turret_index=1, gun_index=9)
+    result = vd.diff_configs([old], [new])
+    assert not result["changed"]
+    assert not result["configs"][0]["changes"]
+
+
 def test_armor_plate_changes() -> None:
     old_model = base_tank()["armor_model"]
     new_model = json.loads(json.dumps(old_model))
