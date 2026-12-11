@@ -926,13 +926,23 @@ def user_key_text(list_el: ET.Element | None, tag: str) -> str | None:
 
 
 def _node_from_model_path(r: DefResolver, kind: str) -> int:
-    """`models.undamaged` 路径里的 `Turret_02.model` / `Gun_04.model` → 2 / 4。"""
+    """models.pb 装甲段使用 hitTester 对应的节点。没有 hitTester 路径时使用视觉声明。"""
     models = r.elem("models")
-    p = last_text(models, "undamaged") if models is not None else None
-    if not p:
+    visual_path = last_text(models, "undamaged") if models is not None else None
+    hit_tester = r.elem("hitTester")
+    collision_path = last_text(hit_tester, "collisionModel") if hit_tester is not None else None
+    pattern = re.compile(rf"(?:^|/){kind}_(\d+)\.model$", re.IGNORECASE)
+    if not collision_path and not visual_path:
         return 0
-    m = re.search(rf"{kind}_(\d+)\.model", p, re.IGNORECASE)
-    return int(m.group(1)) if m else 0
+    path = collision_path or visual_path
+    assert path is not None
+    match = pattern.search(path)
+    if not match:
+        raise ValueError(f"{kind} node path is invalid: {path}")
+    visual_match = pattern.search(visual_path) if visual_path else None
+    if collision_path and visual_match and visual_match.group(1) != match.group(1):
+        print(f"model node conflict: {visual_path} vs {collision_path}; validate both SC2 scenes", file=sys.stderr)
+    return int(match.group(1))
 
 
 # ---------------------------------------------------------------------------

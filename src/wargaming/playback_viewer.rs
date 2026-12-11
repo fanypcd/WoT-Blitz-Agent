@@ -176,7 +176,7 @@ fn annotate_vehicle_config_slice(
     comps: &HashMap<String, crate::replay::playback::CompDescriptor>,
 ) {
     // 解析结果 = (build_configs 数组下标, turret_index, gun_index)；None = 证据不足
-    type ResolvedConfig = (u32, u32, u32);
+    type ResolvedConfig = (u32, Option<u32>, Option<u32>);
     type CompCache = HashMap<(u32, Option<(u16, u16)>), Option<ResolvedConfig>>;
     // 实际搭载解析统一走 tank_configs::resolve_config_index（comp blob 精确对号，
     // 与射击复现共享同一实现；旧弹种/血量启发式证据已退役）；返回 (build_configs
@@ -216,10 +216,10 @@ fn annotate_vehicle_config_slice(
         };
         if let Some((ci, ti, gi)) = resolved {
             v.config_idx = Some(ci);
-            v.turret_index = Some(ti);
-            v.gun_index = Some(gi);
+            v.turret_index = ti;
+            v.gun_index = gi;
             v.burst_size = burst_at(ci as usize);
-        } else if configs.len() == 1 {
+        } else if configs.len() == 1 && comp.is_none() {
             v.burst_size = burst_at(0);
         }
     }

@@ -102,14 +102,10 @@ fn synth_armor_model_with(
             spaced: spaced.iter().map(|s| s.to_string()).collect(),
         }
     };
-    let top_module = crate::wargaming::blitzkit::tank_full(tank_id)
-        .and_then(|t| t.top_turret())
-        .map(|t2| t2.module_id);
-    let top_turret = mi
-        .turrets
-        .iter()
-        .find(|t| Some(t.module_id) == top_module)
-        .or_else(|| mi.turrets.last());
+    let tank = crate::wargaming::blitzkit::tank_full(tank_id);
+    let top_turret_id = tank.as_ref().and_then(|tank| tank.top_turret()).map(|t| t.module_id);
+    let top_gun_id = tank.as_ref().and_then(|tank| tank.top_gun()).map(|g| g.module_id);
+    let top_turret = mi.turrets.iter().find(|t| Some(t.module_id) == top_turret_id);
     Some(ArmorModel {
         hull: section(
             &mi.hull_plates,
@@ -123,7 +119,7 @@ fn synth_armor_model_with(
                 game_am.and_then(|am| am.turret.as_ref()).map(|s| &s.primary),
             )
         }),
-        gun: top_turret.and_then(|t| t.guns.last()).map(|g| {
+        gun: top_turret.and_then(|t| t.guns.iter().find(|g| Some(g.gun_module_id) == top_gun_id)).map(|g| {
             section(
                 &g.gun_plates,
                 &g.gun_spaced,
@@ -175,6 +171,13 @@ pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
     )?;
     let ids = resolver.ids();
     set_global_resolver(resolver);
+    let mut problems = Vec::new();
+    for &id in &ids {
+        if let Err(error) = validate_tank_model_parts(id, &build_configs(id)) {
+            problems.push(format!("tank {id}: {error:#}"));
+        }
+    }
+    anyhow::ensure!(problems.is_empty(), "model mapping errors:\n{}", problems.join("\n"));
     std::fs::create_dir_all(out)?;
     let total = ids.len();
     for (i, id) in ids.iter().copied().enumerate() {
@@ -188,6 +191,142 @@ pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
         }
     }
     Ok(total)
+}
+
+/// Stage model-part metadata for an existing version using the pack's own PB and GLB.
+/// The output adds authoritative model-part fields while preserving legacy selectors for deployed clients.
+pub fn refresh_pack_model_parts(
+    pack: &std::path::Path,
+    out: &std::path::Path,
+) -> anyhow::Result<usize> {
+    use crate::wargaming::blitzkit::parse_models_pb;
+    use anyhow::Context;
+    use serde_json::value::{to_raw_value, RawValue};
+
+    // Preserve raw JSON numbers in every field outside the model-part projection.
+    type RawObject = std::collections::BTreeMap<String, Box<RawValue>>;
+    fn read_integer(object: &RawObject, key: &str) -> Option<u64> {
+        serde_json::from_str(object.get(key)?.get()).ok()
+    }
+
+    anyhow::ensure!(
+        !out.exists(),
+        "output must be a fresh directory: {}",
+        out.display()
+    );
+    let models: HashMap<_, _> = parse_models_pb(&std::fs::read(pack.join("data/models.pb"))?)?
+        .into_iter()
+        .map(|model| (model.tank_id, model))
+        .collect();
+    let mut staged = Vec::new();
+    let mut problems = Vec::new();
+    let turret_flags = research_turret_flags(&pack.join("research/modules"))?;
+    for entry in std::fs::read_dir(pack.join("tank"))? {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let mut detail: RawObject = serde_json::from_slice(&std::fs::read(&path)?)
+            .with_context(|| format!("invalid tank detail: {}", path.display()))?;
+        anyhow::ensure!(
+            read_integer(&detail, "tank_id") == Some(u64::from(id)),
+            "tank ID mismatch in {}",
+            path.display()
+        );
+        let raw_configs = detail
+            .get("configs")
+            .with_context(|| format!("missing configs in {}", path.display()))?;
+        let mut configs: Vec<RawObject> = serde_json::from_str(raw_configs.get())
+            .with_context(|| format!("invalid configs in {}", path.display()))?;
+        let glb = pack.join("glb").join(id.to_string()).join("model.glb");
+        let (turrets, guns) = match visual_model_parts(&glb) {
+            Ok(parts) => parts,
+            Err(error) => {
+                problems.push(format!("tank {id}: {error:#}"));
+                continue;
+            }
+        };
+        let mut pairs = std::collections::HashSet::new();
+        for config in &mut configs {
+            let locals = (read_integer(config, "turret_local"), read_integer(config, "gun_local"));
+            let result = (|| -> anyhow::Result<_> {
+                anyhow::ensure!(pairs.insert(locals), "duplicate module IDs");
+                let (turret, gun) = pack_config_model_nodes(models.get(&id), locals.0, locals.1);
+                let has_turret = turret_flags.get(&id).copied();
+                checked_model_indices(&turrets, &guns, turret, gun, has_turret)?;
+                Ok((turret, gun, has_turret))
+            })();
+            let (turret, gun, has_turret) = match result {
+                Ok(mapping) => mapping,
+                Err(error) => {
+                    problems.push(format!("tank {id} configuration {locals:?}: {error:#}"));
+                    continue;
+                }
+            };
+            config.insert("turret_node".into(), to_raw_value(&turret)?);
+            config.insert("gun_node".into(), to_raw_value(&gun)?);
+            config.insert("model_has_turret".into(), to_raw_value(&has_turret)?);
+        }
+        detail.insert("configs".into(), to_raw_value(&configs)?);
+        staged.push((
+            path.file_name().unwrap().to_owned(),
+            serde_json::to_vec(&detail)?,
+        ));
+    }
+    anyhow::ensure!(problems.is_empty(), "model mapping errors:\n{}", problems.join("\n"));
+    anyhow::ensure!(!staged.is_empty(), "no tank files in {}", pack.display());
+    std::fs::create_dir_all(
+        out.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new(".")),
+    )?;
+    std::fs::create_dir(out)?;
+    for (file, bytes) in &staged {
+        std::fs::write(out.join(file), bytes)?;
+    }
+    Ok(staged.len())
+}
+
+fn pack_config_model_nodes(
+    model: Option<&crate::wargaming::blitzkit::TankModelInfo>,
+    turret_local: Option<u64>,
+    gun_local: Option<u64>,
+) -> (Option<u32>, Option<u32>) {
+    let Some(turret_local) = turret_local else {
+        return (None, None);
+    };
+    let Some(model) = model else {
+        return (None, None);
+    };
+    let mut turrets = model
+        .turrets
+        .iter()
+        .filter(|t| u64::from(t.module_id >> 8) == turret_local);
+    let Some(turret) = turrets.next() else {
+        return (None, None);
+    };
+    if turrets.next().is_some() {
+        return (None, None);
+    }
+    let gun = gun_local.and_then(|local| {
+        let mut guns = turret
+            .guns
+            .iter()
+            .filter(|g| u64::from(g.gun_module_id >> 8) == local);
+        let gun = guns.next()?;
+        if guns.next().is_some() {
+            return None;
+        }
+        known_model_node(gun.model_node)
+    });
+    (known_model_node(turret.model_node), gun)
 }
 
 pub(crate) fn set_global_resolver(resolver: TankResolver) {
@@ -406,67 +545,122 @@ pub(crate) fn tank_data_value(tank_id: u32) -> Value {
     value
 }
 
-fn model_config_nodes(tank_id: u32) -> (Vec<String>, Vec<String>) {
-    let mut guns = Vec::new();
-    let mut turrets = Vec::new();
-    let path = model_cache_path(tank_id, "model.glb");
-    if let Some(names) = read_glb_top_nodes(&path) {
-        for nm in names {
-            if let Some(g) = nm.strip_prefix("gun_") {
-                if g.chars().all(|c| c.is_ascii_digit()) {
-                    guns.push(nm);
-                }
-            } else if let Some(t) = nm.strip_prefix("turret_") {
-                if t.chars().all(|c| c.is_ascii_digit()) {
-                    turrets.push(nm);
+fn visual_model_parts(path: &std::path::Path) -> anyhow::Result<(Vec<u32>, Vec<u32>)> {
+    let names = read_glb_scene_nodes(path)?;
+    let numbers = |prefix| {
+        let mut ids: Vec<u32> = names
+            .iter()
+            .filter_map(|name| name.strip_prefix(prefix)?.parse().ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    Ok((numbers("turret_"), numbers("gun_")))
+}
+
+fn research_turret_flags(dir: &std::path::Path) -> anyhow::Result<HashMap<u32, bool>> {
+    use anyhow::Context;
+    let mut flags = HashMap::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") || !path.is_file() { continue; }
+        let payload: Value = serde_json::from_slice(&std::fs::read(&path)?)
+            .with_context(|| format!("invalid research asset {}", path.display()))?;
+        if let Some(tanks) = payload["tanks"].as_object() {
+            for tank in tanks.values() {
+                if let (Some(id), Some(flag)) = (tank["tankId"].as_u64(), tank["hasTurret"].as_bool()) {
+                    anyhow::ensure!(flags.insert(id as u32, flag).is_none_or(|previous| previous == flag),
+                        "conflicting hasTurret definitions for tank {id}");
                 }
             }
         }
-        guns.reverse();
-        turrets.reverse();
     }
-    (guns, turrets)
+    Ok(flags)
+}
+
+fn local_has_turret(tank_id: u32) -> Option<bool> {
+    static FLAGS: std::sync::OnceLock<anyhow::Result<HashMap<u32, bool>>> = std::sync::OnceLock::new();
+    FLAGS.get_or_init(|| research_turret_flags(&crate::data::data_path("research/modules")))
+        .as_ref().ok()?.get(&tank_id).copied()
+}
+
+fn checked_model_indices(
+    turrets: &[u32], guns: &[u32], turret: Option<u32>, gun: Option<u32>, has_turret: Option<bool>,
+) -> anyhow::Result<(Option<usize>, usize)> {
+    use anyhow::Context;
+    let turret = turret.context("unresolved turret node in models.pb")?;
+    let gun = gun.context("unresolved gun node in models.pb")?;
+    let gun_index = guns.binary_search(&gun).ok()
+        .with_context(|| format!("visual gun_{gun:02} missing; available {guns:?}"))?;
+    let turret_index = match turrets.binary_search(&turret) {
+        Ok(index) => Some(index),
+        Err(_) if turrets.is_empty() && has_turret == Some(false) => None,
+        Err(_) => anyhow::bail!("visual turret_{turret:02} missing; available {turrets:?}, hasTurret={has_turret:?}"),
+    };
+    Ok((turret_index, gun_index))
+}
+
+fn validate_tank_model_parts(id: u32, configs: &[Value]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let (turrets, guns) = visual_model_parts(&model_cache_path(id, "model.glb"))?;
+    anyhow::ensure!(!configs.is_empty(), "no client configurations");
+    let mut pairs = std::collections::HashSet::new();
+    for config in configs {
+        let locals = (config["turret_local"].as_u64(), config["gun_local"].as_u64());
+        anyhow::ensure!(pairs.insert(locals), "duplicate configuration {locals:?}");
+        checked_model_indices(&turrets, &guns, config["turret_node"].as_u64().map(|n| n as u32),
+            config["gun_node"].as_u64().map(|n| n as u32), config["model_has_turret"].as_bool())
+            .with_context(|| format!("configuration {locals:?}"))?;
+    }
+    Ok(())
+}
+
+fn known_model_node(node: u32) -> Option<u32> {
+    (node > 0 && node != u32::MAX).then_some(node)
 }
 
 /// 仅读 GLB 20 字节头 + JSON chunk（校验 `glTF` 与 `JSON` magic，避免整文件读入数 MB 几何体）。
-fn read_glb_top_nodes(path: &std::path::Path) -> Option<Vec<String>> {
+fn read_glb_scene_nodes(path: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    use anyhow::Context;
     use std::io::Read;
-    const MAX_GLB_JSON_LEN: usize = 16 * 1024 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut header = [0u8; 20];
-    file.read_exact(&mut header).ok()?;
-    if &header[0..4] != b"glTF" || &header[16..20] != b"JSON" {
-        return None;
+    let read = || -> anyhow::Result<Vec<String>> {
+        const MAX_GLB_JSON_LEN: usize = 16 * 1024 * 1024;
+        let mut file = std::fs::File::open(path)?;
+        let mut header = [0u8; 20];
+        file.read_exact(&mut header)?;
+        anyhow::ensure!(&header[0..4] == b"glTF" && &header[16..20] == b"JSON", "invalid GLB header");
+        let json_len = u32::from_le_bytes(header[12..16].try_into()?) as usize;
+        anyhow::ensure!(json_len > 0 && json_len <= MAX_GLB_JSON_LEN, "invalid GLB JSON length {json_len}");
+        let mut json_buf = vec![0u8; json_len];
+        file.read_exact(&mut json_buf)?;
+        let glb: Value = serde_json::from_slice(&json_buf)?;
+        glb_scene_node_names(&glb).context("invalid default GLB scene")
+    };
+    read().with_context(|| format!("cannot read GLB model parts from {}", path.display()))
+}
+
+fn glb_scene_node_names(glb: &Value) -> Option<Vec<String>> {
+    let nodes = glb.get("nodes")?.as_array()?;
+    let scene_index = glb.get("scene").map_or(Some(0), Value::as_u64)? as usize;
+    let roots = glb.get("scenes")?.get(scene_index)?.get("nodes")?.as_array()?;
+    let mut stack: Vec<_> = roots.iter().rev().collect();
+    let mut visited = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    while let Some(index) = stack.pop() {
+        let index = index.as_u64()? as usize;
+        if !visited.insert(index) {
+            continue;
+        }
+        let node = nodes.get(index)?;
+        if let Some(name) = node.get("name").and_then(Value::as_str) {
+            names.push(name.to_owned());
+        }
+        if let Some(children) = node.get("children") {
+            stack.extend(children.as_array()?.iter().rev());
+        }
     }
-    let json_len = u32::from_le_bytes(header[12..16].try_into().ok()?) as usize;
-    if json_len == 0 || json_len > MAX_GLB_JSON_LEN {
-        return None;
-    }
-    let mut json_buf = vec![0u8; json_len];
-    file.read_exact(&mut json_buf).ok()?;
-    let js: serde_json::Value = serde_json::from_slice(&json_buf).ok()?;
-    let nodes = js.get("nodes")?.as_array()?;
-    let scene = js
-        .get("scenes")?
-        .as_array()?
-        .first()?
-        .get("nodes")?
-        .as_array()?;
-    let root_idx = scene.first()?;
-    let root = nodes.get(root_idx.as_u64()? as usize)?;
-    let children = root.get("children").and_then(|c| c.as_array())?;
-    Some(
-        children
-            .iter()
-            .filter_map(|c| {
-                nodes
-                    .get(c.as_u64()? as usize)?
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|s| s.to_string())
-            })
-            .collect(),
-    )
+    Some(names)
 }
 
 /// build_configs 进程级缓存（tank_id → 配置表）。配置是 tanks.pb + models.pb + GLB
@@ -498,30 +692,9 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
         return Vec::new();
     };
 
-    let (model_guns, model_turrets) = model_config_nodes(tank_id);
-
-    let mut gun_nums: Vec<u32> = model_guns
-        .iter()
-        .filter_map(|g| g.strip_prefix("gun_")?.parse().ok())
-        .collect();
-    gun_nums.sort();
-    gun_nums.dedup();
-    let gun_dense: std::collections::HashMap<u32, u32> = gun_nums
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (*n, i as u32))
-        .collect();
-    let mut turret_nums: Vec<u32> = model_turrets
-        .iter()
-        .filter_map(|g| g.strip_prefix("turret_")?.parse().ok())
-        .collect();
-    turret_nums.sort();
-    turret_nums.dedup();
-    let turret_dense: std::collections::HashMap<u32, u32> = turret_nums
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (*n, i as u32))
-        .collect();
+    let visual = visual_model_parts(&model_cache_path(tank_id, "model.glb"));
+    let (model_turrets, model_guns) = visual.as_ref().map_or((&[][..], &[][..]), |(t, g)| (t.as_slice(), g.as_slice()));
+    let has_turret = local_has_turret(tank_id);
 
     let tmod_info = crate::wargaming::blitzkit::model_info(tank_id);
     // 炮塔模型信息按 module_id 建索引，避免循环内对 tmod_info.turrets 反复线性查找
@@ -533,27 +706,6 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
         .map(|mi| mi.turrets.iter().map(|t| (t.module_id, t)).collect())
         .unwrap_or_default();
 
-    let mut gun_idx_by_module: std::collections::HashMap<u32, u32> =
-        std::collections::HashMap::new();
-    let mut distinct_gun_modules = Vec::new();
-    for tur in &tank.turrets {
-        for gun in &tur.guns {
-            if let std::collections::hash_map::Entry::Vacant(e) =
-                gun_idx_by_module.entry(gun.module_id)
-            {
-                let idx = distinct_gun_modules.len() as u32;
-                e.insert(idx);
-                distinct_gun_modules.push(gun.module_id);
-            }
-        }
-    }
-
-    let turret_model_node = |ti: usize, tmod: u32| -> Option<u32> {
-        tmod_by_module
-            .get(&tmod)
-            .map(|t| t.model_node)
-            .or_else(|| Some((ti as u32) + 1))
-    };
     // (model_node, gun_thickness, gun_mask, gun_spaced, gun_plates)
     type GunModelInfo = (u32, Option<f32>, Option<f32>, Vec<u32>, std::collections::BTreeMap<u32, f32>);
     let gun_model_info = |tmod: u32, gmod: u32| -> Option<GunModelInfo> {
@@ -565,27 +717,22 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
 
     let mut configs = Vec::new();
     let mut count = 0u32;
-    for (ti, tur) in tank.turrets.iter().enumerate() {
+    for tur in &tank.turrets {
         let turret_def = tmod_by_module.get(&tur.module_id);
         let turret_name = tur.name.clone();
         let turret_weight = Some(tur.weight);
         let turret_traverse = Some(tur.traverse_speed);
         let view_range = Some(tur.view_range);
-        let turret_index = turret_model_node(ti, tur.module_id)
-            .and_then(|n| turret_dense.get(&n).copied())
-            .unwrap_or(ti as u32);
+        let turret_node = turret_def.and_then(|t| known_model_node(t.model_node));
+        let turret_index = turret_node.and_then(|n| model_turrets.binary_search(&n).ok());
         for gun in &tur.guns {
             let (gun_node, gun_thickness, gun_mask, gun_spaced, gun_plates) = gun_model_info(
                 tur.module_id,
                 gun.module_id,
             )
             .unwrap_or((u32::MAX, None, None, Vec::new(), std::collections::BTreeMap::new()));
-            let gun_index = if gun_node != u32::MAX {
-                gun_dense.get(&gun_node).copied()
-            } else {
-                None
-            }
-            .unwrap_or_else(|| *gun_idx_by_module.get(&gun.module_id).unwrap_or(&0));
+            let gun_node = known_model_node(gun_node);
+            let gun_index = gun_node.and_then(|n| model_guns.binary_search(&n).ok());
             let turret_spaced = turret_def
                 .map(|t| t.turret_spaced.clone())
                 .unwrap_or_default();
@@ -603,7 +750,7 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
                 .and_then(|t| t.guns.iter().find(|g| g.gun_module_id == gun.module_id))
                 .and_then(|g| g.pitch_limits.clone());
             let name = if gun.name.is_empty() {
-                format!("gun_{}", gun_index)
+                format!("gun module {}", gun.module_id >> 8)
             } else {
                 gun.name.clone()
             };
@@ -671,7 +818,7 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
                     .map(|r| (standard_damage * 60.0 / r).round())
             };
 
-            configs.push(json!({
+            let mut config = json!({
                 "id": count,
                 "label": name,
                 "caliber": caliber,
@@ -722,23 +869,24 @@ fn build_configs_uncached(tank_id: u32) -> Vec<Value> {
                 "engines": tank.engines.clone(),
                 "tracks": tank.tracks.clone(),
                 "weight": tank.weight,
-            }));
+            });
+            // models.pb 的节点号由视觉网格和碰撞网格共用。0 表示未解析到节点。
+            config["turret_node"] = json!(turret_node);
+            config["gun_node"] = json!(gun_node);
+            config["model_has_turret"] = json!(has_turret);
+            if let Err(error) = checked_model_indices(model_turrets, model_guns, turret_node, gun_node, has_turret) {
+                let reason = visual.as_ref().err().map_or_else(|| error.to_string(), |e| format!("{e:#}"));
+                config["model_mapping_error"] = json!(format!("tank {tank_id} turret_local={} gun_local={}: {reason}", tur.module_id >> 8, gun.module_id >> 8));
+            }
+            configs.push(config);
             count += 1;
         }
-    }
-    if configs.is_empty() {
-        configs.push(json!({
-            "id": 0, "label": "Default", "caliber": null, "shells": [],
-            "turret_index": 0, "gun_index": 0, "turret_name": "",
-        }));
     }
     configs
 }
 
 /// 发射弹种解析（配置内下标 + 完整弹数据）：shell_id → (配置下标, 配置内弹下标, 弹数据)。
-/// 优先实际搭载配置（cfg_hint = shooter_config_idx；多炮坦克各炮弹表不同，hint 域
-/// 必须钉死）；hint 未命中（数据不全/未解析）再全配置扫描（从后往前 = 顶级偏好）。
-/// 弹数据取自匹配配置的 shells 数组（与 shell_global_ids 同源同序）。
+/// 实际搭载配置必须确定。只有单配置车型可在缺少回放模块标识时直接选中该唯一配置。
 pub fn resolve_shell_by_global_id(
     tank_id: u32,
     shell_id: u32,
@@ -756,45 +904,38 @@ pub fn resolve_shell_by_global_id(
             .position(|g| g.as_u64() == Some(shell_id as u64))?;
         Some((si, shells.get(si)?.clone()))
     };
-    if let Some(ci) = cfg_hint {
-        if let Some(c) = configs.get(ci) {
-            if let Some((si, sh)) = pos_in(c) {
-                return Some((ci, si, sh));
-            }
-        }
-    }
-    configs
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(ci, c)| pos_in(c).map(|(si, sh)| (ci, si, sh)))
+    let ci = match cfg_hint {
+        Some(ci) => ci,
+        None if configs.len() == 1 => 0,
+        None => return None,
+    };
+    let (si, shell) = pos_in(configs.get(ci)?)?;
+    Some((ci, si, shell))
 }
 
 /// 实际搭载配置解析（comp blob 精确对号，射击复现与实时回放共享）：
 /// 证据 = comp blob 局部 id（updateArena ARENA_INFO subtype=1，确定性：炮塔/主炮
-/// module_id>>8 直接对号），多匹配取最后一档（顶级档）。
-/// comp 缺失 / 对号失败 / configs 唯一 → None（消费端自选顶级配置为显示默认）。
+/// module_id>>8 直接对号），冲突或缺失均保留未解析。
+/// 旧排序索引可为空，真实配置仍由局部模块 ID 对号。
 /// 旧的"发射弹种 ⊆ 弹表 / 初始血量 ±2 容差"两级启发式证据已于 2026-10 退役：
 /// P1 探针实证 ARENA_INFO 单条 update 携带全场玩家 comp blob（9/9 场，逐 blob 提取
 /// 后 turret_local/gun_local 覆盖 N/N），推断级证据不再有存在必要（fail-closed，禁猜）。
 /// 返回 = (build_configs 数组下标, turret_index, gun_index)。
-pub fn resolve_config_index(tank_id: u32, comp: Option<(u16, u16)>) -> Option<(usize, u32, u32)> {
+pub fn resolve_config_index(tank_id: u32, comp: Option<(u16, u16)>) -> Option<(usize, Option<u32>, Option<u32>)> {
     let (cl, gl) = comp?;
     let configs = build_configs(tank_id);
-    if configs.len() <= 1 {
-        return None;
-    }
     let exact: Vec<usize> = (0..configs.len())
         .filter(|&i| {
             configs[i]["turret_local"].as_u64() == Some(cl as u64)
                 && configs[i]["gun_local"].as_u64() == Some(gl as u64)
         })
         .collect();
-    let i = *exact.last()?;
+    let [i] = exact.as_slice() else { return None };
+    let i = *i;
     Some((
         i,
-        configs[i]["turret_index"].as_u64().unwrap_or(0) as u32,
-        configs[i]["gun_index"].as_u64().unwrap_or(0) as u32,
+        configs[i]["turret_index"].as_u64().map(|n| n as u32),
+        configs[i]["gun_index"].as_u64().map(|n| n as u32),
     ))
 }
 
@@ -808,6 +949,53 @@ mod synth_tests {
         assert_eq!(round_armor_mm(6.3499999), 6.35);
         assert_eq!(round_armor_mm(62.400001525878906), 62.4);
         assert_eq!(round_armor_mm(22.799999237060547), 22.8);
+    }
+
+    #[test]
+    fn walks_all_default_scene_roots_and_skips_inactive_scene() {
+        let glb = json!({
+            "scene": 1,
+            "scenes": [{"nodes": [4]}, {"nodes": [0, 2, 3]}],
+            "nodes": [
+                {"name": "chassis_wheel_R_01", "children": [1]},
+                {"name": "0000"},
+                {"name": "turret_02"},
+                {"children": [5]},
+                {"name": "gun_01"},
+                {"name": "gun_11"},
+            ],
+        });
+        assert_eq!(
+            glb_scene_node_names(&glb).unwrap(),
+            ["chassis_wheel_R_01", "0000", "turret_02", "gun_11"]
+        );
+    }
+
+    #[test]
+    fn vk_3001_h_exports_the_client_part_numbers() {
+        let configs = build_configs(2577);
+        let config = configs
+            .iter()
+            .find(|c| c["turret_local"] == 17 && c["gun_local"] == 1007)
+            .expect("VK 30.01 H client configuration");
+        assert_eq!(config["turret_node"], 2);
+        assert_eq!(config["gun_node"], 11);
+    }
+
+    #[test]
+    fn model_indices_require_exact_nodes_or_a_declared_fixed_compartment() {
+        assert_eq!(
+            checked_model_indices(&[1, 2], &[1, 3, 11], Some(2), Some(11), Some(true)).unwrap(),
+            (Some(1), 2)
+        );
+        assert_eq!(
+            checked_model_indices(&[], &[11], Some(1), Some(11), Some(false)).unwrap(),
+            (None, 0)
+        );
+        assert!(checked_model_indices(&[], &[11], Some(1), Some(11), None).is_err());
+        let error = checked_model_indices(&[1], &[2], Some(1), Some(1), Some(true))
+            .unwrap_err();
+        assert!(error.to_string().contains("visual gun_01 missing"));
     }
 
     /// IS-7 合成锚点：逐板厚度/履带来自 models.pb（BlitzKit 唯一来源），
@@ -889,7 +1077,7 @@ mod synth_tests {
         assert_eq!(ap["ricochet"], 70.0);
     }
 
-    /// 10625 两套炮塔的逐板装甲必须按 config.turret_index 分开：
+    /// 10625 两套炮塔的逐板装甲必须按 config.turret_node 分开：
     /// stock turret_01 = 130 mm 主装甲（plate 11 非 spaced）；top turret_02 = 30 mm
     /// 间隙甲（spaced=[11]）。顶层 armor_model 是顶级炮塔摘要（30），不能拿来判 stock。
     #[test]
@@ -898,11 +1086,11 @@ mod synth_tests {
         let configs = v["configs"].as_array().expect("configs");
         let stock = configs
             .iter()
-            .find(|c| c["turret_index"] == 0)
+            .find(|c| c["turret_node"] == 1)
             .expect("stock config");
         let top = configs
             .iter()
-            .find(|c| c["turret_index"] == 1)
+            .find(|c| c["turret_node"] == 2)
             .expect("top config");
         assert_eq!(stock["turret_plates"]["11"], 130.0);
         assert_eq!(stock["turret_spaced"], serde_json::json!([]));

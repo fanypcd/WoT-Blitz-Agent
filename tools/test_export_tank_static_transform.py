@@ -157,14 +157,21 @@ def test_state_hide_elements_default_scene_active_only():
     assert keep and names == {"turret_01_nc"}
 
 
-def test_state_active_name_missing_fails_open():
-    # 形态未见过（激活名不在子实体里）→ 全保留，宁可多不可少
-    keep, names = state_keep_children(sw(0, **{"0": "nope", "1": "other"}), ["a", "b"])
-    assert keep and names is None
-    # 无组件 / activeState 非 int
+def test_invalid_active_state_reports_source_problem():
     assert state_keep_children(None, ["a"]) == (True, None)
-    keep, names = state_keep_children({"ssc.activeState": "0", "ssc.state0": "a"}, ["a"])
-    assert keep and names == {"a"}
+    for switch, children in [
+        (sw(0, **{"0": "nope", "1": "other"}), ["a", "b"]),
+        (sw(0, **{"0": "a"}), ["a", "a"]),
+        (sw(2, **{"0": "a"}), ["a"]),
+        ({"ssc.activeState": "0", "ssc.state0": "a"}, ["a"]),
+        ({"ssc.state0": "a"}, ["a"]),
+    ]:
+        try:
+            state_keep_children(switch, children)
+        except ValueError as error:
+            assert "StateSwitcher" in str(error)
+        else:
+            raise AssertionError("invalid StateSwitcher selected model geometry")
 
 
 # ---------------------------------------------------------------------------
