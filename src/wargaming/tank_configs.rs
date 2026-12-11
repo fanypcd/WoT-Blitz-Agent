@@ -194,7 +194,7 @@ pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
 }
 
 /// Stage model-part metadata for an existing version using the pack's own PB and GLB.
-/// The output is a fresh tank directory and can be promoted through normal asset publication.
+/// The output adds authoritative model-part fields while preserving legacy selectors for deployed clients.
 pub fn refresh_pack_model_parts(
     pack: &std::path::Path,
     out: &std::path::Path,
@@ -260,10 +260,10 @@ pub fn refresh_pack_model_parts(
                 anyhow::ensure!(pairs.insert(locals), "duplicate module IDs");
                 let (turret, gun) = pack_config_model_nodes(models.get(&id), locals.0, locals.1);
                 let has_turret = turret_flags.get(&id).copied();
-                let (ti, gi) = checked_model_indices(&turrets, &guns, turret, gun, has_turret)?;
-                Ok((turret, gun, has_turret, ti, gi))
+                checked_model_indices(&turrets, &guns, turret, gun, has_turret)?;
+                Ok((turret, gun, has_turret))
             })();
-            let (turret, gun, has_turret, ti, gi) = match result {
+            let (turret, gun, has_turret) = match result {
                 Ok(mapping) => mapping,
                 Err(error) => {
                     problems.push(format!("tank {id} configuration {locals:?}: {error:#}"));
@@ -273,10 +273,6 @@ pub fn refresh_pack_model_parts(
             config.insert("turret_node".into(), to_raw_value(&turret)?);
             config.insert("gun_node".into(), to_raw_value(&gun)?);
             config.insert("model_has_turret".into(), to_raw_value(&has_turret)?);
-            config.insert("model_turret_count".into(), to_raw_value(&turrets.len())?);
-            config.insert("model_gun_count".into(), to_raw_value(&guns.len())?);
-            config.insert("turret_index".into(), to_raw_value(&ti)?);
-            config.insert("gun_index".into(), to_raw_value(&gi)?);
         }
         detail.insert("configs".into(), to_raw_value(&configs)?);
         staged.push((

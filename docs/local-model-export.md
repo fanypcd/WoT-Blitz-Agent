@@ -44,7 +44,7 @@ data/cache/local_models/<tank_id>/{model,collision}.glb  ← 本机导出落点�
 `dump-tank-data` 从视觉 GLB 的默认场景递归收集部件名，兼容多根和包装节点。视觉与装甲查看统一按 `models.pb` 提供的客户端部件号匹配，完整配置契约见 [game-data-sources.md](game-data-sources.md#23-modelspb-的内容--游戏-xml--几何)。
 
 旧包配置可用 `wotb-agent dump-tank-data --from-pack <pack> --out <new-tank-dir>` 刷新。
-该命令按包内 `data/models.pb` 的模块 ID 联表，只刷新部件号、排序索引和模型部件计数。
+该命令按包内 `data/models.pb` 的模块 ID 联表，补充 `turret_node`、`gun_node` 和 `model_has_turret`。已部署的客户端仍读取旧排序字段，因此存量包补件保留其值。全量导出继续生成新排序索引。
 验证完整包后才写入新目录。缺少车型、配置或有效视觉部件时汇总错误。需发布时把变更文件原子替换到未 stamp 的候选包，再重算并校验 manifest。
 
 碰撞侧仅使用客户端场景中存在的装甲渲染批次。11.22.0_1 的 742 辆车中，115 辆共 149 个配置部件号没有同号碰撞网格。逐项复查客户端 SC2 后确认这些编号没有可导出的对应批次，包含固定战斗室及只提供视觉网格的炮管。部件缺省时不能借用其他变体的装甲板。
