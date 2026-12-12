@@ -114,6 +114,8 @@
 | `glb/{tank_id}/{model,collision}.glb` | 1,484 | #8（742 辆 × 2；11.21 为 1,476） |
 | `glb/{tank_id}/track_damage.glb` | 742 | 同版 SC2 左右断带节点（候选门禁逐车校验；11.21.0 缺 17793 原版 SC2） |
 | `glb/{tank_id}/phase.json` | 740 | 涂装脉冲相位（11.22 覆盖 740/742，`19217`/`20497` 保持 404 fail-closed；`11.21.0_1` 全覆盖 739/739；见 [涂装相位](game-data-sources.md#涂装相位phasejson)） |
+
+本机 `11.22.0_1` 验收候选已核验 742/742 份相位。三辆沿用旧车模的车辆由匹配的旧客户端输入逐字节重导生成，独立于上表的线上发布统计。
 | `tank/{tank_id}.json` | 742 | #6（由 `tank_data/` 改名；11.21 为 738） |
 | `tank_images/{id}.webp` + `crops.json` | 743 | #9（默认 `@2x` + 展示裁剪框；11.21 为 739） |
 | `game_data/{id}.json` | 742 | #4 / #5（11.21 为 738） |
