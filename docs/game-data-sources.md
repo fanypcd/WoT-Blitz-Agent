@@ -1184,6 +1184,12 @@ Steam 11.22.0 `0xb0ebc0` 读父发射器变换，`0xb10320` 按 `stripeVertexSpa
 
 `glb/<tank_id>/phase.json`（`tools/export_tank_camo_phase.py`）：`{schema:1, batches:{<部件节点名>:[a,b,c,d]}}`——把导出批次顶点 Y 还原到客户端波函数读取的变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True` 重导并与包内 `model.glb` **逐字节比对**，一致才写；批次节点在 GLB 内均名 `0000`，故按父部件节点名索引（同部件共享烘焙矩阵、逐车唯一）。线上 `11.22.0` 覆盖 740/742（`19217`/`20497` 保持无文件，前端 fail-closed 禁用脉冲），`11.21.0_1` 全覆盖 739/739（其中 19537 复用 11.22.0 验证过的同字节模型行）。
 
+本机 `11.22.0_1` 验收候选核验 742/742 份相位。对跨版本复用的车模，`export_tank_camo_phase.py`
+可重复传入 `--fallback-game-data <冻结客户端 Data>`。主输入无法复现目标 GLB 时，备用输入仍需逐字节
+复现同一 `model.glb`。多份匹配输入的相位行不同即拒绝写入。`_phase_summary.json.fallbackIds`
+记录命中的备用输入序号，按参数顺序从 1 开始。三辆本机样本 `19217`、`20497` 使用 `11.21.0_1`
+输入，`19537` 使用 `11.22.0` 输入也可复现。相位和报告按同目录原子替换，适用于硬链接候选包。
+
 #### 涂装原生动画流与定时可见性
 
 `tools/export_attachment_flow.py`、`tools/export_attachment_particles.py` 与 `tools/attachment_preview_actions.py` 补齐涂装/挂件状态预览的客户端原生流图与状态切换语义：Steam 11.22.0.1379 动作跳表（`0xb7b604`）将类型 8 与 9 同派发至 `0xb7bcbe`→`0xdc8cb0`（`StateSwitcherComponent`）；原生动画流（`0xb0e309`）按 albedo 帧计数推进独立 flowmap/遮罩矩形表并烘焙为 `ambientMeshParticles[].nativeAtlas`（9 通道逐帧键、`step=1/60`、`flowOffset`）；定时 `StateSwitcher` 切换输出 `wotbAttachmentVisibility` 轨道，固定精灵支持循环窗口、多轴拆分、长曲线与 flow/noise/mask，诊断 `model.json` 的 `sourceEntity` 改记序号以消除跨进程字节漂移。完整导出与发布统计见 [tank-camouflage-client-re.md#涂装预设的状态动画](tank-camouflage-client-re.md#涂装预设的状态动画) 与 [数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)。
