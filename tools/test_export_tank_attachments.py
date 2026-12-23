@@ -19,6 +19,7 @@ from attachment_preview_actions import (Action, apply_attachment_preview, attach
                                         preview_events, preview_states, unmapped_action_targets)
 from attachment_particle_sockets import particle_socket_poses
 from export_attachment_particles import (EffectStart, _alpha_segments, _emitted_direction, _finite_spawn_windows,
+                                         _inherited_socket_rate, _owns_joint,
                                          _fuse_blend_edges, _nested_point_sprites,
                                          _preview_particle_starts, _mesh_particle_entry, _moving_mesh_entries,
                                          _relaxed_layer, _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry,
@@ -64,12 +65,47 @@ class AttachmentSlotsTests(unittest.TestCase):
                     "values": np.array([[0., 0., 0., 1.], [0., 0., 1., 0.]])}
         clip = (1., [{"uid": "barrel", "channels": [rotation]}])
         with patch("attachment_particle_sockets.read_attachment_clip", return_value=clip):
-            sample = particle_socket_poses({"#hierarchy": [owner]}, Path("part.sc2.dvpl"),
-                                          {id(owner): [{"at": 2., "repeats": 1}]}, None)[id(effect)]
+            live = {}
+            def resolve():
+                return particle_socket_poses({"#hierarchy": [owner]}, Path("part.sc2.dvpl"),
+                                             {id(owner): [{"at": 2., "repeats": 1}]}, None,
+                                             joint_nodes={id(owner): {"barrel": 0}}, live=live)[id(effect)]
+            sample = resolve()
+            self.assertEqual(live[id(effect)][0], 0)
+            np.testing.assert_allclose(live[id(effect)][1][:3, 3], [1, 0, 0])
+            table = owner["components"]["0"]["map"]
+            table["1"] = dict(table["0"])
+            self.assertIsNone(resolve())
+            self.assertNotIn(id(effect), live)
         np.testing.assert_allclose(sample(1.)[:3, 3], [1, 0, 0])
         np.testing.assert_allclose(sample(2.5)[:3, 3], [0, 1, 0], atol=1e-8)
         np.testing.assert_allclose(sample(2.5)[:3, :3] @ [1, 0, 0], [0, 1, 0], atol=1e-8)
         np.testing.assert_allclose(sample(3.)[:3, :3] @ [1, 0, 0], [-1, 0, 0], atol=1e-8)
+
+    def test_inherited_rate_requires_exact_joint_and_stationary_full_window(self):
+        layer = dict(layerType="particles", inheritPosition=True, inheritChangesRotation=True,
+                     inheritChangesScale=False, particleOrientation=1, startTime=0, endTime=100)
+        entry = dict(duration=100, speed=0, count=2)
+        local = np.diag([100., 100., 100., 1.])
+        local[:3, 3] = [10., 20., 30.]
+        def bind(config, data=entry, matrix=local):
+            return _inherited_socket_rate(data, config, {"pe.inheritScale": False}, (0, matrix),
+                                          None, np.array([.5, 0., 0.]), 1.)
+        target, row = bind(layer)
+        self.assertEqual(target, 0)
+        self.assertEqual(row["position"], [60., 20., 30.])
+        self.assertEqual(row["basis"], [0., 0., 0., 1.])
+        self.assertTrue(row["ignoreWorldScale"])
+        self.assertNotIn("position", entry)
+        for key in ("inheritPosition", "inheritChangesRotation", "inheritChangesScale"):
+            self.assertIsNone(bind({**layer, key: not layer[key]}))
+        self.assertIsNone(bind({**layer, "endTime": 1}))
+        self.assertIsNone(bind(layer, {**entry, "speed": 1}))
+        self.assertIsNone(bind(layer, {**entry, "repeatCount": 1}))
+        self.assertIsNone(bind(layer, matrix=np.diag([2., 1., 1., 1.])))
+        nodes = [{"children": [1]}, {"children": [2]}, {}, {}]
+        self.assertTrue(_owns_joint(nodes, 0, 2))
+        self.assertFalse(_owns_joint(nodes, 0, 3))
 
     def test_single_nested_parent_uses_first_update_instead_of_rate(self):
         emitter = {"type": 0, "emissionVector": [0, 1, 0]}
@@ -673,8 +709,14 @@ class AttachmentSlotsTests(unittest.TestCase):
             (root / "parts").mkdir()
             (root / "part.scg.dvpl").touch()
             result = export_attachment_part(root, root, "~res:/part.sc2")
+            payload = (root / result["file"]).read_bytes()
+            length, = struct.unpack_from("<I", payload, 12)
+            document = json.loads(payload[20:20 + length])
         self.assertNotIn("states", result)
         self.assertTrue(result["partial"])
+        info = document["scenes"][0]["extras"]["wotbPreviewSupport"]
+        self.assertEqual(info, {"schema": 1, "source": "~res:/part.sc2", "partial": True,
+                                "actionPartial": True, "unboundChannels": 0, "particles": {}})
 
     def test_scenario_motion_activates_particles_and_returns_to_idle_at_sequence_finish(self):
         def function(function_name, **defaults):
