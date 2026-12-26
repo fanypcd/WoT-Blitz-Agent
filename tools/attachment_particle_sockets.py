@@ -6,8 +6,25 @@ import math
 
 import numpy as np
 
-from export_attachment_motion import read_attachment_clip
+from attachment_motion_cues import motion_time
+from export_attachment_motion import playback_clock, read_attachment_clip
 from export_tank_glb import compose_static, dava_joint_matrix, entity_components, is_pose_node, matrix_trs, nested, quat_mat
+
+
+def _settled_after(schedule, duration, rate):
+    """A finite cue ends in a held pose, or releases the binding on stop."""
+    if not schedule:
+        return 0.
+    last = schedule[-1]
+    if last["repeats"] < 0 or "restartFrame" in last:
+        return None
+    return last["at"] + (duration * last["repeats"] - last.get("frameOffset", 0.)) / rate
+
+
+class SocketPoses(dict):
+    def __init__(self):
+        super().__init__()
+        self.settled = {}
 
 
 def _sample_channel(channel, time):
@@ -32,7 +49,7 @@ def _sample_channel(channel, time):
     return (math.sin((1 - fraction) * angle) * a + math.sin(fraction * angle) * b) / math.sin(angle)
 
 
-def _joint_pose(skeleton, uid, clip, schedule):
+def _joint_pose(skeleton, uid, clip, schedule, rate=1., rewind=False):
     joints = [joint for _, joint in sorted(skeleton["joints"].items(), key=lambda pair: int(pair[0]))]
     matches = [i for i, joint in enumerate(joints) if joint.get("joint.uid") == uid]
     if len(matches) != 1:
@@ -50,18 +67,13 @@ def _joint_pose(skeleton, uid, clip, schedule):
         index = parent
     duration, tracks = clip
     channels = {track["uid"]: track["channels"] for track in tracks}
-    if not duration > 0:
-        raise ValueError(f"Invalid particle socket clip duration {uid}")
+    playback_clock(duration, rate, rewind)
     chain.reverse()
 
     @cache
     def pose(time):
         cue = next((cue for cue in reversed(schedule) if time is not None and time >= cue["at"]), None)
-        clock = None
-        if cue is not None and cue["repeats"]:
-            elapsed = time - cue["at"]
-            repeats = cue["repeats"]
-            clock = duration if repeats > 0 and elapsed >= duration * repeats else elapsed % duration
+        clock = motion_time(cue, time, duration, rate, rewind) if cue else None
         result = np.eye(4)
         for name, bind in chain:
             joint_channels = channels.get(name) if clock is not None else None
@@ -85,7 +97,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
     """Map effects under explicitly bound sockets to object-space pose samplers."""
     if motion_starts is None:
         return {}
-    bindings = {}
+    bindings = SocketPoses()
     clips = {}
 
     def collect(socket, base, relative=None):
@@ -93,6 +105,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
             components = entity_components(child)
             local = compose_static(relative, components.get("TransformComponent"))
             if "ParticleEffectComponent" in components:
+                bindings.settled[id(child)] = None if base is None else base.settled_after
                 bindings[id(child)] = (None if base is None else
                                        lambda at, base=base, local=local: base(at) if local is None else base(at) @ local)
             collect(child, base, local)
@@ -117,13 +130,14 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
                 try:
                     motion = comps["MotionComponent"]
                     schedule = motion_starts.get(id(entity), [{"at": 0., "repeats": -1}])
-                    if motion.get("motion.playbackRate", 1) != 1:
-                        raise ValueError("Unsupported particle socket playback rate")
                     path = (source.parent / (motion["motion.filepath"] + ".dvpl")).resolve()
                     if path not in clips:
                         clips[path] = read_attachment_clip(path)
-                    pose = _joint_pose(comps["SkeletonComponent"], row["jointUid"], clips[path], schedule)
+                    pose = _joint_pose(comps["SkeletonComponent"], row["jointUid"], clips[path], schedule,
+                                       motion.get("motion.playbackRate", 1.),
+                                       motion.get("simpleMotion.rewindOnFinish", False))
                     sampler = lambda at, pose=pose, base=base: pose(at) if base is None else base @ pose(at)
+                    sampler.settled_after = _settled_after(schedule, clips[path][0], motion.get("motion.playbackRate", 1.))
                 except (KeyError, OSError, TypeError, ValueError):
                     pass
                 collect(socket, sampler)

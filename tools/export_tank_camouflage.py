@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -209,70 +210,6 @@ def visit(scene: dict, parent_transform=None):
         yield from visit(node, transform)
 
 
-def scenario_states(scene: dict, preset: str, installed: set[str]) -> dict:
-    """Follow the client's Added event and supported state-switch branches."""
-    scripts = {}
-    components = scene.get("#sceneComponents") or {}
-    for component in components.values():
-        if isinstance(component, dict):
-            scripts.update(component.get("ssc.scripts") or {})
-    states = {}
-    for node, components, _ in visit(scene):
-        switch = components.get("StateSwitcherComponent")
-        scenario = components.get("ScenarioComponent")
-        if not switch or not scenario:
-            continue
-        name = node["name"]
-        script = scripts[scenario["scenario.scriptId"]]["nodes"]
-
-        def connection(entry: dict, pin_in: str, pin_out: str | None = None) -> dict:
-            links = [link for link in entry["connections"].values()
-                     if link["pinIn"] == pin_in and (pin_out is None or link["pinOut"] == pin_out)]
-            if len(links) != 1:
-                raise ValueError(f"Ambiguous {pin_in} connection in {name}")
-            return script[links[0]["target"]]
-
-        def function(entry: dict) -> str | None:
-            signature = entry["node"]
-            return signature.get("scenarioFunctionNode.functionName")
-
-        def default(entry: dict, pin: str):
-            return entry["node"]["defaults"][pin]["any.value"]
-
-        added = [entry for entry in script.values() if entry["type"] == "ScenarioEventNode"
-                 and entry["node"].get("ScenarioEventNode.eventName") == "Added"]
-        if len(added) != 1:
-            raise ValueError(f"Unsupported state script: {name}")
-        action = connection(added[0], "event", "exec")
-        if any(function(entry) not in (None, "FindChildByName", "Compare", "ActivateState",
-                                       "GetAppliedSkinMaterialConfigName", "GetPlayerTankComponent")
-               for entry in script.values()):
-            raise ValueError(f"Unsupported state script functions: {name}")
-        visited = set()
-        while action["type"] == "ScenarioBranchNode":
-            if id(action) in visited:
-                raise ValueError(f"Cyclic state script: {name}")
-            visited.add(id(action))
-            condition = connection(action, "condition", "result")
-            if function(condition) == "FindChildByName":
-                active = default(condition, "name") in installed
-            elif (function(condition) == "Compare" and
-                  function(connection(condition, "1", "result")) == "GetAppliedSkinMaterialConfigName"):
-                active = preset == default(condition, "2")
-            else:
-                raise ValueError(f"Unsupported state condition: {name}")
-            action = connection(action, "true" if active else "false", "exec")
-        target = connection(action, "entity")
-        is_target = (function(target) == "FindChildByName" and default(target, "name") == name
-                     or target["node"].get("scenarioSceneInfoNode.infoKind") == "GetCurrentEntity")
-        if function(action) != "ActivateState" or not is_target:
-            raise ValueError(f"Unsupported state target: {name}")
-        value = default(action, "state")
-        switch["ssc.activeState"] = value
-        states[name] = value
-    return states
-
-
 def declared_path(path: str) -> str:
     if not path.startswith("~res:/"):
         raise ValueError(f"Expected a client resource URI: {path}")
@@ -368,6 +305,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                   parts: dict) -> dict:
     from copy import deepcopy
 
+    from attachment_preview_scenario import PresetScope
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
                                             attachment_actions, preview_events, preview_states,
                                             unmapped_action_targets)
@@ -381,17 +319,17 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     entities = dict(flatten_entities(look.get("customEntities", {})))
     anchors = dict(pose_anchors(scene))
     slots: dict[str, list] = {}
+    holders = {}
     for node, _components, transform in visit(scene):
         for name, slot, base_transform in slot_records(node, transform):
             slots.setdefault(name, []).append((slot, base_transform, anchors[id(node)]))
+            holders[id(slot)] = id(node)
 
     # Resolve the authored mounts once. Every preview state re-runs the tank
     # scene and each mounted part's own ActionComponent groups, so a legendary
     # skin's propeller/antenna/particles follow the same state as an attachment.
     plan, shared, shared_partial = [], [], False
     for name, spec in entities.items():
-        if spec.get("hangarOnly"):
-            continue
         item = spec.get("item")
         if not isinstance(item, str):
             raise ValueError(f"Unsupported attachment declaration at slot {name}")
@@ -404,6 +342,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             continue
         if item not in parts:
             shared.append({"slot": name, "item": item, "skipped": "unregistered customization item"})
+            shared_partial = True
             continue
         path = root / (declared_path(parts[item]["Path"]) + ".dvpl")
         companion = path.with_name(path.name.replace(".sc2.dvpl", ".scg.dvpl"))
@@ -412,38 +351,58 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             shared_partial = True
             continue
         plan.append({"slot": name, "item": item, "path": path, "companion": companion.is_file(),
+                     "garage": spec.get("hangarOnly") is True,
                      "targets": targets, "scene": scene_at(path)})
 
-    states = preview_states(scene, *(entry["scene"] for entry in plan))
+    def appearance(garage, copies=None):
+        # Installation is a property of the configured mount, independent of
+        # whether the selected state currently submits geometry or particles.
+        mounts = {}
+        for entry in plan:
+            if entry["garage"] and not garage:
+                continue
+            for slot, _, _ in entry["targets"]:
+                holder = holders[id(slot)]
+                if copies is not None:
+                    holder = id(copies[holder])
+                mounts.setdefault(holder, set()).add(entry["item"])
+        return PresetScope(preset, mounts)
+
+    states = preview_states(scene, *(entry["scene"] for entry in plan if not entry["garage"]),
+                            preset=appearance(False))
+    has_garage = any(entry["garage"] for entry in plan)
+    if has_garage and not states:
+        # Keep scene zero usable by old viewers that never select a state.
+        states = ("battle", "garage")
     variants = states or (None,)
     exported_events = {""}.union(*(PREVIEW_EVENTS[state] for state in states))
     glb = Glb(share_payloads=True)
     textures = {path: TexStore(path.parent, 0) for path in {model, *(entry['path'] for entry in plan)}}
 
-    def build(state: str | None, installed_seed: set[str] | None = None):
+    def build(state: str | None):
         first_animation = len(glb.animations)
         attachment_roots: list[int] = []
         required_textures: list[str] = []
         attachments = list(shared)
-        partial = shared_partial
-        installed: set[str] = set()
+        action_partial = shared_partial
+        unbound_channels = 0
+        particle_counts = Counter()
         extras: dict = {}
-        state_error = None
         used_animations: set[str] = set()
 
-        def evaluate(scene_obj, state_name, source):
+        def evaluate(scene_obj, state_name, source, scope=None):
             """Replay one state's action groups on one scene (tank body or a part)."""
-            actions, pending = attachment_actions(scene_obj, report_unsupported=True)
+            actions, pending = attachment_actions(scene_obj, report_unsupported=True, preset=scope)
             events = preview_events(state_name, actions) if state_name is not None else ()
             fallback = unmapped_action_targets(actions)
             extra = bool(pending.intersection(("", *events)) or pending.difference(exported_events) or fallback)
             starts, motion_starts = None, None
-            hide_times, loop_times, switch_timelines = [], [], {}
+            hide_times, loop_times, switch_timelines, fades = [], [], {}, {}
             if actions or state_name is not None:
                 starts, action_partial = apply_attachment_preview(
                     scene_obj, actions, events, motion_starts=(motion_starts := {}),
                     root_hide_times=hide_times, particle_loop_times=loop_times,
-                    switch_timelines=switch_timelines, source=source)
+                    switch_timelines=switch_timelines, source=source, material_fades=fades)
                 extra |= action_partial
                 for node, components, _ in visit(scene_obj):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
@@ -456,36 +415,40 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     motion_starts.pop(target, None)
                     if target in starts:
                         starts[target] = 0.0
-            return starts, motion_starts, hide_times, loop_times, switch_timelines, extra
+            return starts, motion_starts, hide_times, loop_times, switch_timelines, fades, extra
 
         def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False,
                             effect_starts=None, model_stats=None, motion_starts=None):
-            nonlocal partial
             model_stats = model_stats or {}
             joints = {record["sourceEntity"]: record["joints"]
                       for record in model_stats.get("attachmentSkins", ())}
-            meshes, stripes = [], []
+            meshes, stripes, rates, paths = [], [], [], []
             particles, sprites, diagnostics = export_attachment_particles(
                 source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose,
                 effect_starts=effect_starts, joint_nodes=joints, mesh_entries=meshes,
-                motion_starts=motion_starts,
+                motion_starts=motion_starts, nested_rate_entries=rates, path_stripe_entries=paths,
                 branch_nodes=model_stats.get("attachmentParticleBranches"), stripe_entries=stripes,
                 static_preview=state is None and effect_starts is not None)
             by_anchor = {}
             for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites),
-                                 ("ambientMeshParticles", meshes), ("attachmentStripes", stripes)):
+                                 ("ambientMeshParticles", meshes), ("attachmentStripes", stripes),
+                                 ("wotbNestedRates", rates), ("wotbPathStripes", paths)):
                 for entry in entries:
                     name = entry.pop("poseAnchor", anchor)
-                    by_anchor.setdefault(name, {}).setdefault(key, []).append(entry)
+                    layer = by_anchor.setdefault(name, {})
+                    if key in ("wotbNestedRates", "wotbPathStripes"):
+                        layer.setdefault(key, {"schema": 1, "layers": []})["layers"].append(entry)
+                    else:
+                        layer.setdefault(key, []).append(entry)
             for name, effects in by_anchor.items():
                 node = glb.node("Native cosmetic effects")
                 glb.nodes[node]["extras"] = {**effects, "wotb": {"poseAnchor": name}}
                 attachment_roots.append(node)
-            partial |= any(count for key, count in diagnostics.items() if not key.startswith("rendered"))
+            particle_counts.update(diagnostics)
             return diagnostics
 
         def add_motion(source, stats, motion_starts):
-            nonlocal partial
+            nonlocal action_partial, unbound_channels
             records = []
             for record in stats.get("attachmentSkins", ()):
                 schedule = (motion_starts.get(record["sourceEntity"])
@@ -517,7 +480,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                 used_animations.add(name)
             if unbound := motion_data.get("attachment_animation_unbound"):
                 stats["attachment_animation_unbound"] = unbound
-            partial |= bool(stats.get("animationError") or unbound)
+                unbound_channels += unbound
+            if empty := motion_data.get("attachment_unbound_skins"):
+                stats["attachment_unbound_skins"] = empty
+            action_partial |= bool(stats.get("animationError") or empty)
             if motion:
                 if "wotbAttachmentMotion" in motion:
                     extras.setdefault("wotbAttachmentMotion", {}).update(motion["wotbAttachmentMotion"])
@@ -528,10 +494,12 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         # Mounted part scenes first: their exported items feed the material
         # preset state script below, exactly like the single-state export did.
         for entry in plan:
+            if entry["garage"] and state != "garage":
+                continue
             part_scene = deepcopy(entry["scene"])
-            starts, motion_starts, hide_times, loop_times, switch_timelines, part_partial = evaluate(
+            starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial = evaluate(
                 part_scene, state, entry["path"])
-            partial |= part_partial or bool(loop_times)
+            action_partial |= part_partial or bool(loop_times)
             exported = 0
             for slot, base_transform, anchor in entry["targets"]:
                 first_part_root = len(attachment_roots)
@@ -546,9 +514,9 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                         entry["path"].name, scene=part_scene, authored_pose=True,
                         initial_transform=transform, image_format="png", require_lod_component=False,
                         texture_motion=True, attachment_skin=True, skip_missing_base=True,
-                        attachment_switches=switch_timelines)
-                partial |= bool(stats.get("unresolved_attachment_switch")
-                                or (switch_timelines and not entry["companion"]))
+                        attachment_switches=switch_timelines, attachment_fades=fades)
+                action_partial |= bool(stats.get("unresolved_attachment_switch")
+                                       or (switch_timelines and not entry["companion"]))
                 effects = collect_effects(entry["path"], part_scene, transform, anchor,
                                           effect_starts=starts, model_stats=stats, motion_starts=motion_starts)
                 if not roots and not any(count for key, count in effects.items() if key.startswith("rendered")):
@@ -562,7 +530,6 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     group = glb.node(entry["item"], children=attachment_roots[first_part_root:])
                     glb.nodes[group]["extras"] = {"wotbAttachmentVisibility": [[0, True], [min(hide_times), False]]}
                     attachment_roots[first_part_root:] = [group]
-                installed.add(entry["item"])
                 exported += 1
                 # Part scenes follow the attachment contract: a material whose
                 # albedo is absent ships no batch, and only then are its
@@ -581,28 +548,22 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                                     "source": entry["path"].relative_to(root).as_posix(),
                                     "skipped": "no drawable geometry or supported particle layers"})
 
-        if installed_seed is not None:
-            # Keep the material-preset branch identical across state variants;
-            # installation is a property of the build, not of one preview state.
-            installed = set(installed_seed)
-        variant_scene = deepcopy(scene)
-        material_states = {}
-        try:
-            material_states = scenario_states(variant_scene, preset, installed)
-        except ValueError as exc:
-            # The static body/attachments are still valid; record the unsupported
-            # state script instead of withholding the whole preset.
-            state_error = str(exc)
-        starts, motion_starts, hide_times, loop_times, switch_timelines, main_partial = evaluate(
-            variant_scene, state, model)
-        partial |= main_partial
+        copies = {}
+        variant_scene = deepcopy(scene, copies)
+        starts, motion_starts, hide_times, loop_times, switch_timelines, fades, main_partial = evaluate(
+            variant_scene, state, model, appearance(state == "garage", copies))
+        material_states = {node["name"]: components["StateSwitcherComponent"].get("ssc.activeState")
+                           for node, components, _ in visit(variant_scene)
+                           if "ScenarioComponent" in components and "StateSwitcherComponent" in components}
+        state_error = "Incomplete body actions" if main_partial else None
+        action_partial |= main_partial
         first_body_node = len(glb.nodes)
         roots, stats, _ = export_visual(model, glb, textures[model], "semantic",
                                         model.name.removesuffix(".sc2.dvpl"), scene=variant_scene,
                                         preset=preset, authored_pose=True, image_format="png",
                                         texture_motion=True, attachment_skin=True,
-                                        attachment_switches=switch_timelines)
-        partial |= bool(stats.get("unresolved_attachment_switch"))
+                                        attachment_switches=switch_timelines, attachment_fades=fades)
+        action_partial |= bool(stats.get("unresolved_attachment_switch"))
         if not roots:
             raise ValueError(f"No drawable geometry in {model.name}")
         required_textures.extend(stats.get("required_tex_fail", []))
@@ -623,29 +584,33 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             extras["wotbAttachmentParticleLoop"] = loop_times[0]
         standalone = glb.node("DAVA Z-up to glTF Y-up", children=roots + attachment_roots)
         glb.nodes[standalone]["rotation"] = [-2 ** -0.5, 0, 0, 2 ** -0.5]
-        scene_extras = dict(extras)
+        partial = bool(action_partial or unbound_channels or any(
+            count for key, count in particle_counts.items() if not key.startswith("rendered")))
+        scene_extras = {**extras, "wotbPreviewSupport": {
+            "schema": 1, "source": model.relative_to(root).as_posix(),
+            "partial": partial, "actionPartial": action_partial, "unboundChannels": unbound_channels,
+            "particles": dict(sorted(particle_counts.items())),
+        }}
         if partial:
             scene_extras["wotbCosmeticsPartial"] = True
         exported_scene = (glb.preview_scene([standalone], scene_extras, first_animation) if states
                           else {"nodes": [standalone], **({"extras": scene_extras} if scene_extras else {})})
         return exported_scene, {"preset": preset, "states": material_states, "stateError": state_error,
                          "attachments": attachments, "body": stats, "model": "model.glb",
-                         "pose": "authored", "partial": partial}, installed
+                         "pose": "authored", "partial": partial}
 
     preview = {}
     scenes = []
     metas = []
-    installed_seed: set[str] | None = None
     for state in variants:
-        exported_scene, meta, installed = build(state, installed_seed)
-        if installed_seed is None:
-            installed_seed = installed
+        exported_scene, meta = build(state)
         metas.append(meta)
         if states:
             preview[state] = {"scene": len(scenes), "partial": meta["partial"]}
         scenes.append(exported_scene)
     (out / "model.glb").write_bytes(glb.finish([], "wotb camouflage inspection", preview_scenes=scenes))
     result = {**metas[0], "partial": any(meta["partial"] for meta in metas)}
+    result["source"] = model.relative_to(root).as_posix()
     if preview:
         result["previewStates"] = preview
     return stable_source_entities(result)

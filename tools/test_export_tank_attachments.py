@@ -46,6 +46,51 @@ def _native_basis(angle_z: float) -> np.ndarray:
 
 
 class AttachmentSlotsTests(unittest.TestCase):
+    def test_variable_bursts_bind_poses_to_steps_not_to_a_guessed_birth_count(self):
+        from export_attachment_particles import _socket_rate_windows
+
+        entry = {"count": 120., "countVariation": 60., "offset": .1, "duration": 1.,
+                 "repeatCount": 2, "life": .5, "lifeVariation": 1., "position": [1., 0., 0.],
+                 "spawnWindow": [0., 1 / 24]}
+
+        def sample(at):
+            pose = np.eye(4)
+            pose[0, 3] = 1 + at
+            return pose
+
+        def bake(**changes):
+            return _socket_rate_windows({**entry, **changes}, sample, np.eye(4), 1.)
+
+        rows = bake()
+        self.assertEqual(len(rows), 2)
+        for cycle, row in enumerate(rows):
+            self.assertTrue(row["mapSingleCycle"])
+            self.assertNotIn("spawnWindow", row)
+            self.assertEqual(row["birthWindow"], entry["spawnWindow"])
+            self.assertEqual(row["repeatCount"], 1)
+            self.assertAlmostEqual(row["duration"], 1.5 + 1 / 24)
+            np.testing.assert_allclose([pose[0] for pose in row["socketStepPoses"]],
+                                       np.array([1 / 60, 2 / 60, 1 / 24]) + .1 + cycle)
+        fixed = bake(countVariation=0.)[0]
+        self.assertEqual(len(fixed["socketBirthPoses"]), 5)
+        self.assertNotIn("socketStepPoses", fixed)
+        local = {"axes": [[[0, 1]], [[0, 2]], [[0, -1]]], "world": False}
+        self.assertEqual(bake(simpleForce=local)[0]["simpleForce"], local)
+
+        def rotate_after_window(at):
+            pose = sample(at)
+            if .25 < at < .4:
+                pose[:2, :2] = [[0., 1.], [-1., 0.]]
+            return pose
+
+        self.assertEqual(_socket_rate_windows({**entry, "simpleForce": local}, rotate_after_window,
+                                              np.eye(4), 1.), [])
+        self.assertEqual(len(_socket_rate_windows({**entry, "simpleForce": {**local, "world": True}},
+                                                  rotate_after_window, np.eye(4), 1.)), 2)
+        for invalid in ({"prewarm": 1.}, {"count": 1e6},
+                        {"repeatCount": None}, {"spawnWindow": [0., 200.]}):
+            self.assertEqual(bake(**invalid), [])
+
     def test_projectile_birth_uses_authored_socket_binding_and_animated_joint(self):
         effect = {"name": "flash", "components": {"0": {"comp.typename": "ParticleEffectComponent"},
                   "1": {"comp.typename": "TransformComponent", "tc.localTranslation": [1, 0, 0]}}}
@@ -891,6 +936,29 @@ class AttachmentSlotsTests(unittest.TestCase):
         self.assertEqual(mesh[0][1:3], [2., 2.])
         self.assertGreater(mesh[-1][3], 0.)
         self.assertEqual(mesh[-1][4], 0.)
+
+    def test_single_mesh_reuses_exact_loop_windows_and_active_material_channels(self):
+        from export_attachment_particles import _stationary_mesh_entry, _styled_mesh_entries
+
+        layer = {"layerType": "mesh", "particleOrientation": 8, "cullMode": 0, "blending": 1,
+                 "isSingle": True, "isLooped": True, "deltaTime": 2., "loopEndTime": 6.,
+                 "startTime": 0., "endTime": .1, "life": 1., "colorRandom": 0xffffffff,
+                 "inheritPosition": True, "inheritChangesRotation": True}
+        args = ({"type": 0}, np.eye(4), np.zeros(3), 1., 8., 0.)
+        plain = _stationary_mesh_entry(layer, *args)
+        self.assertTrue(plain["doubleSided"])
+        self.assertEqual(plain["blend"], "alpha")
+        self.assertEqual(plain["singleLoop"], {"gap": 2., "finish": 6.})
+        scroll = {**layer, "enableUvScroll": True, "uvScrollSpeed": [1., -2.], "noiseScaleVariation": .2}
+        moving, = _styled_mesh_entries(scroll, *args)
+        self.assertEqual(moving["singleLoop"], plain["singleLoop"])
+        self.assertEqual(moving["end"], .1)
+        self.assertEqual(moving["motion"]["keys"][-1][9:11], [1., -2.])
+        self.assertIsNone(_styled_mesh_entries({**scroll, "enableNoise": True}, *args))
+        for change in ({"deltaTime": .5}, {"loopVariation": .1}, {"deltaVariation": 1.},
+                       {"loopEndTime": .05}, {"cullMode": 1}):
+            self.assertIsNone(_stationary_mesh_entry({**layer, **change}, *args))
+            self.assertIsNone(_styled_mesh_entries({**scroll, **change}, *args))
 
     def test_looped_fixed_sprite_uses_the_loop_window_and_camera_default(self):
         layer = {"layerType": "particles", "isSingle": True, "particleOrientation": 0,

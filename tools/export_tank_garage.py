@@ -28,6 +28,9 @@ from export_map_glb import (
     iter_entities_recursive, load_payload, read_sc2, read_scg, world_transform,
 )
 from export_map_lighting import sun_direction_from_quaternion
+from export_map_ambient_sprites import export_scene_ambient_sprites
+from export_map_mesh_particles import MapMeshParticleExporter
+from export_map_motion import collect_map_motion, collect_inline_animations, write_map_motion, write_inline_animations
 from forward_material import forward_material
 from export_tank_camouflage import decoded, write_json
 from export_tank_camouflage_media import write_inventory
@@ -52,8 +55,15 @@ def viewer_vector(x, y, z):
     return [x, z, -y]
 
 
-def viewer_transform(transform: dict) -> dict:
+def viewer_transform(transform: dict, *, native_mesh=False) -> dict:
     x, y, z, w = transform["rotation"]
+    if native_mesh:
+        # The motion writer and inverse binds use DAVA coordinates. Apply
+        # the basis once above the joints, leaving local vertices unchanged.
+        half = math.sqrt(.5)
+        return {"translation": viewer_vector(*transform["translation"]),
+                "rotation": [half * v for v in (x - w, y + z, z - y, w + x)],
+                "scale": transform["scale"]}
     sx, sy, sz = transform["scale"]
     return {
         "translation": viewer_vector(*transform["translation"]),
@@ -441,6 +451,53 @@ def add_landscape(glb: GlbBuilder, game: Path, directory: Path, entity: dict, ro
     glb.add_node(mesh, viewer_transform(world_transform(entity)), entity["name"])
 
 
+def garage_batches(ro, active):
+    for index, batch in sorted((ro.get("ro.batches") or {}).items()):
+        if (ro.get(f"rb{int(index)}.lodIndex", -1) in (-1, 0)
+                and ro.get(f"rb{int(index)}.switchIndex", -1) in (-1, active)):
+            yield batch["rb.datasource"], batch.get("rb.nmatname")
+
+
+def garage_motions(directory, scene, entities, active, groups):
+    instances = []
+    for path, entity in entities:
+        ro = (component_by_type(entity, "RenderComponent") or {}).get("rc.renderObj")
+        if ro and ro.get("##name") == "SkinnedMesh":
+            instances.extend((None, None, data, mat, path, "SkinnedMesh")
+                             for data, mat in garage_batches(ro, active[id(entity)]))
+    motions, skipped = collect_map_motion(directory, entities, instances, groups, component_by_type, {})
+    inline, errors = collect_inline_animations(entities, component_by_type, scene.get("#dataNodes", []), {})
+    skipped.update(errors)
+    for path in motions.keys() & inline.keys():
+        del motions[path], inline[path]
+        skipped[path] = "competing motion and animation controllers"
+    # There is no replay clock or destructible host in a vehicle preview.
+    for table, index in ((motions, 3), (inline, 1)):
+        for path, row in list(table.items()):
+            if row[index].get("startEvent") or "destructibleId" in row[index]:
+                del table[path]
+                skipped[path] = "requires a battle host"
+    return motions, inline, skipped
+
+
+def garage_effects(glb, game, geometry, scene, entities):
+    meshes = MapMeshParticleExporter(game, geometry, glb)
+    entries = export_scene_ambient_sprites(
+        game, scene, entities, component_by_type, world_transform, glb,
+        variant_label=lambda _entity: None, mesh_particles=meshes)
+    layers = {}
+    for row in [*entries, *meshes.entries]:
+        if row.get("startEvent") or "destructibleId" in row:
+            continue
+        key = ("ambientMeshParticles" if "mesh" in row else
+               "ambientParticles" if row.pop("particles", False) else "ambientSprites")
+        layers.setdefault(key, []).append(row)
+    if layers:
+        half = math.sqrt(.5)
+        glb.nodes.append({"name": "garage-effects", "rotation": [-half, 0., 0., half], "extras": layers})
+    return {key: len(rows) for key, rows in layers.items()}
+
+
 def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
     directory = scene_path.parent
     garage_id = directory.name
@@ -454,9 +511,14 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
     material_ids = {}
     missing: set[str] = set()
     skipped: Counter = Counter()
-    component_counts = Counter(comp["comp.typename"] for _, e in iter_entities_recursive(scene)
+    all_entities = list(iter_entities_recursive(scene))
+    component_counts = Counter(comp["comp.typename"] for _, e in all_entities
                                for comp in components_of(e) if "comp.typename" in comp)
-    for entity, active in visible_entities(scene):
+    selections = {id(entity): index for entity, index in visible_entities(scene)}
+    entities = [(path, entity) for path, entity in all_entities if id(entity) in selections]
+    motions, inline, rejected = garage_motions(directory, scene, entities, selections, groups)
+    node_ids = {}
+    for path, entity in entities:
         render = component_by_type(entity, "RenderComponent") or {}
         ro = render.get("rc.renderObj")
         if not ro or not ro.get("ro.flags", 1) & 1 or ro.get("ro.notShadowOnly") is False:
@@ -468,25 +530,26 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
         if kind not in STATIC_OBJECTS:
             skipped[kind] += 1
             continue
-        for index, batch in sorted((ro.get("ro.batches") or {}).items()):
-            if (ro.get(f"rb{int(index)}.lodIndex", -1) not in (-1, 0)
-                or ro.get(f"rb{int(index)}.switchIndex", -1) not in (-1, active)):
-                continue
-            data_id, material_id = batch["rb.datasource"], batch.get("rb.nmatname")
+        animated = path in motions or path in inline
+        for data_id, material_id in garage_batches(ro, selections[id(entity)]):
             mat = materials.resolve(material_id)
             if Path(mat.get("fxName") or "").name == "ShadowVolume.material":
                 skipped["ShadowVolume"] += 1
                 continue
-            key = data_id, material_id
+            key = data_id, material_id, animated
             if key not in meshes:
                 group = groups.get(data_id)
                 if group is None:
                     raise ValueError(f"{garage_id}: SCG has no polygon group {data_id} for {entity.get('name')}")
-                positions = [viewer_vector(*p) for p in decode_polygon_positions(group)]
+                positions = decode_polygon_positions(group)
+                if not animated:
+                    positions = [viewer_vector(*p) for p in positions]
                 indices = triangle_indices(group, kind)
                 if not positions or not indices or min(indices) < 0 or max(indices) >= len(positions):
                     raise ValueError(f"{garage_id}: invalid indexed geometry in group {data_id}")
-                normals = [viewer_vector(*n) for n in decode_polygon_normals(group)]
+                normals = decode_polygon_normals(group)
+                if not animated:
+                    normals = [viewer_vector(*n) for n in normals]
                 if not normals:
                     normals = compute_normals(positions, indices)
                 uv, uv1, channel = decode_group_uvs(group) or (None, None, None)
@@ -510,7 +573,9 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
                         alpha_mask=alpha_mask)
                 meshes[key] = glb.add_shared_mesh(key, positions, indices, uv, normals,
                                                   material_ids[mat_key], uvs1=uv1)
-            glb.add_node(meshes[key], viewer_transform(world_transform(entity)), entity["name"])
+            if animated:
+                node_ids.setdefault(path, []).append(len(glb.nodes))
+            glb.add_node(meshes[key], viewer_transform(world_transform(entity), native_mesh=animated), entity["name"])
     if not glb.meshes:
         raise ValueError(f"{garage_id}: no static render meshes")
     rel = f"{garage_id}/scene.glb"
@@ -518,8 +583,12 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
     target.parent.mkdir()
     environment_file = out / garage_id / "environment.webp"
     lighting = garage_scene_lighting(glb, game, directory, scene, environment_file)
+    schedules = write_map_motion(glb, motions, node_ids, rejected)
+    schedules.extend(write_inline_animations(glb, inline, node_ids, rejected))
+    effects = garage_effects(glb, game, geometry, scene, entities)
     target.write_bytes(glb.finish("wotb-agent export_tank_garage", {
         "garageId": garage_id, "anchor": points[0], "wotbGarageLighting": lighting,
+        **({"mapMotions": schedules} if schedules else {}),
     }))
     record = {
         "id": garage_id, "names": GARAGE_NAMES.get(garage_id, {"en": garage_id}), "file": rel,
@@ -527,6 +596,9 @@ def export_garage(game: Path, scene_path: Path, out: Path) -> dict:
         "meshCount": len(glb.meshes), "nodeCount": len(glb.nodes), "textureCount": len(glb.textures),
         "triangles": glb.total_tris, "missingTextures": sorted(missing),
         "unsupportedObjects": dict(skipped), "sourceComponents": dict(sorted(component_counts.items())),
+        "scenePlayback": {"clips": len(schedules), "effects": effects, "rejected": rejected,
+                          "visibleMotions": sum(component_by_type(e, "MotionComponent") is not None
+                                                for _, e in entities)},
         # The stage reuses the authored light and probe without loading the scene
         # GLB; the glTF texture index is only meaningful inside that GLB.
         "lighting": {key: value for key, value in lighting.items() if key != "environment"},

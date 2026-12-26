@@ -36,6 +36,17 @@ def material_property(*values):
 
 
 class TankGarageTests(unittest.TestCase):
+    def test_native_joints_and_baked_meshes_share_one_world_basis(self):
+        from export_tank_glb import quat_mat
+        for rotation in [[0, 0, 0, 1], [.5, .5, -.5, .5]]:
+            trs = {"translation": [1, 2, 3], "rotation": rotation, "scale": [2, 3, 4]}
+            baked = viewer_transform(trs)
+            animated = viewer_transform(trs, native_mesh=True)
+            v = np.array([4., -3., 2.])
+            a = quat_mat(animated["rotation"]) @ (v * animated["scale"]) + animated["translation"]
+            b = quat_mat(baked["rotation"]) @ (np.array([v[0], v[2], -v[1]]) * baked["scale"]) + baked["translation"]
+            np.testing.assert_allclose(a, b, atol=1e-10)
+
     def test_viewer_transform_and_placement_preserve_axis(self):
         half = math.sqrt(0.5)
         self.assertEqual(viewer_transform({

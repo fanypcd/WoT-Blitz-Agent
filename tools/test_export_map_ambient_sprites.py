@@ -351,7 +351,12 @@ def test_scene_rate_loop_exports_the_original_local_restart_ranges():
     assert "mapSingleCycle" not in entry
     assert entry["birthWindow"] == [.1, 1]
     assert entry["layerLoop"] == {"finish": 5., "gap": .5, "gapVariation": .25, "activeVariation": .4}
+    from export_map_ambient_sprites import _rate_loop
     assert _scene_loop_layer({**layer, "loopEndTime": 6.}, emitter, 5.) is None
+    clipped = _rate_loop({**layer, "loopEndTime": 6.}, 5., clear_on_restart=True)
+    assert clipped == {**entry["layerLoop"], "finish": 5.}
+    assert _rate_loop({**layer, "endTime": 7.}, 5., clear_on_restart=True) is None
+    assert _rate_loop(layer, 10000., clear_on_restart=True) is None
     assert _scene_loop_layer({**layer, "deltaVariation": -.25}, emitter, 5.) is None
     assert _scene_loop_layer({**layer, "isSingle": True}, emitter, 5.) is None
 
@@ -569,6 +574,18 @@ def test_steady_force_row_marks_the_effect_cycle():
     assert sprite["forceCycle"] == 10.
 
 
+def test_short_rate_window_carries_restart_and_uses_only_one_slot():
+    from export_map_ambient_sprites import _rate_window
+    layer = {"isLooped": False, "startTime": 0., "endTime": .1}
+    entry = {"count": 15., "life": 10000., "lifeVariation": 0., "duration": 10000.}
+    for change in ({"isLooped": True}, {"endTime": .01}, {"startTime": .2}, {"endTime": None}):
+        _rate_window(entry, {**layer, **change}, None, False, clear=True)
+        assert "spawnWindow" not in entry and "clearOnRestart" not in entry
+    _rate_window(entry, layer, None, False, clear=True)
+    assert entry["spawnWindow"] == [0., .1] and entry["clearOnRestart"] is True
+    assert int(entry["count"] * .1) == 1
+
+
 def test_long_sentinel_single_becomes_one_steady_particle():
     from export_map_ambient_sprites import _scene_rate_layer
 
@@ -584,7 +601,7 @@ def test_long_sentinel_single_becomes_one_steady_particle():
     sprite, particles = _scene_rate_layer(layer, emitter, 10000., looping=False)
     assert particles and sprite["count"] == 1. / 30.
     assert "singleParticle" not in sprite and "mapSingleCycle" not in sprite
-    assert "stretchVelocity" not in sprite
+    assert sprite["stretchVelocity"] == [1, 0]
 
 
 def test_number_rate_curve_collapses_to_its_average():

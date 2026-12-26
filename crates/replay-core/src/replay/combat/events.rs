@@ -267,41 +267,6 @@ pub fn classify_hp_state(hp: u16) -> HpState {
     }
 }
 
-#[cfg(test)]
-mod hp_state_tests {
-    use super::*;
-
-    #[test]
-    fn terminal_family_classifies_identically_to_normalization() {
-        assert_eq!(classify_hp_state(0), HpState::Zero);
-        for sentinel in [0xFFFFu16, 0xFFFE, 0xFFFD] {
-            assert_eq!(
-                classify_hp_state(sentinel),
-                HpState::Terminal,
-                "{sentinel:#06x} 属实测终态族"
-            );
-        }
-        // 同一编码规则：任何负 i16 都是终态（未观测实例不例外，禁按分布裁剪）
-        for other_negative in [0x8000u16, 0xFF00, 0xFFF0] {
-            assert_eq!(classify_hp_state(other_negative), HpState::Terminal);
-        }
-        for hp in [1u16, 18, 2664, 32767] {
-            assert_eq!(classify_hp_state(hp), HpState::Current, "{hp} 为可用血量");
-        }
-        // 与归一化函数逐值同判：终态 ⇔ 归一化为 0
-        let hps = [
-            0u16, 1, 18, 2664, 32767, 0x8000, 0xFF00, 0xFFFD, 0xFFFE, 0xFFFF,
-        ];
-        for hp in hps {
-            assert_eq!(
-                classify_hp_state(hp) != HpState::Current,
-                hp_terminal_normalized(hp) == 0,
-                "{hp:#06x}"
-            );
-        }
-    }
-}
-
 /// method1 (0x01) 血量/来源/原因事件（WotbTools AFFIRMED）：
 /// envelope entityId = 受害者；args 7B = [currentHpRaw u16][sourceEntity u32][causeFlag u8]；
 /// currentHpRaw = 事件后的绝对血量快照（非增量），终态哨兵族见 [`hp_terminal_normalized`]；
@@ -387,4 +352,39 @@ pub fn parse_hp_events(packets: &[(u32, f32, &[u8])]) -> Vec<HpEvent> {
     }
     out.sort_by(|x, y| x.clock.total_cmp(&y.clock));
     out
+}
+
+#[cfg(test)]
+mod hp_state_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_family_classifies_identically_to_normalization() {
+        assert_eq!(classify_hp_state(0), HpState::Zero);
+        for sentinel in [0xFFFFu16, 0xFFFE, 0xFFFD] {
+            assert_eq!(
+                classify_hp_state(sentinel),
+                HpState::Terminal,
+                "{sentinel:#06x} 属实测终态族"
+            );
+        }
+        // 同一编码规则：任何负 i16 都是终态（未观测实例不例外，禁按分布裁剪）
+        for other_negative in [0x8000u16, 0xFF00, 0xFFF0] {
+            assert_eq!(classify_hp_state(other_negative), HpState::Terminal);
+        }
+        for hp in [1u16, 18, 2664, 32767] {
+            assert_eq!(classify_hp_state(hp), HpState::Current, "{hp} 为可用血量");
+        }
+        // 与归一化函数逐值同判：终态 ⇔ 归一化为 0
+        let hps = [
+            0u16, 1, 18, 2664, 32767, 0x8000, 0xFF00, 0xFFFD, 0xFFFE, 0xFFFF,
+        ];
+        for hp in hps {
+            assert_eq!(
+                classify_hp_state(hp) != HpState::Current,
+                hp_terminal_normalized(hp) == 0,
+                "{hp:#06x}"
+            );
+        }
+    }
 }

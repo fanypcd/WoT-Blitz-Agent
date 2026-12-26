@@ -253,6 +253,8 @@ TX1 的 `https://wotbtools.com/cloud` 已使用同一快照索引分流。阿里
 | 客户端 UI 元素（7 组含伤情图集切片） | `tools/export_ui_elements.py`（`--group`/`--all`/`--list`，DLC 优先，`test_export_ui_elements.py`） | `data/cache/ui/<group>/` → 包 `ui/**`（11.22 为 1,689 件） | ✅ |
 | 外观资产（涂装 / 挂件 / 车库） | `tools/export_tank_camouflage.py`、`tools/export_tank_attachments.py`（+ `export_attachment_{flow,particles}.py`、`attachment_preview_actions.py`）、`tools/export_tank_garage.py` | 独立导出目录 → 打包器 `--{camouflage,attachments,garage}-dir` 接入包 | ✅ |
 
+当前本地导出器还会核对[地图共享动画路径](game-data-sources.md#地图动作事件和动态雾)、[车库进场动作和粒子](tank-garage-client-re.md)、[外观的片段时钟及挂点](attachment-action-queue.md)和[预设逐场景支持记录](tank-camouflage-client-re.md#涂装预设的状态动画)。这些字段随候选导出验证，已发布包的版本、文件数和指针不变。
+
 ### 6.2 Rust 侧解包（`src/wargaming/`，由 CLI 子命令驱动）
 
 | 模块 | 作用 | 驱动命令 |

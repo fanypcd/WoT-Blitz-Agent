@@ -196,8 +196,12 @@ def vehicle_data(root: Path, resources: SourceExport, tank_id: str,
 def preview_entry(out: Path, folder: Path, result: dict) -> dict:
     """Viewer index entry for one preset; state variants are relative pack paths."""
     entry = {"file": (folder / "model.glb").relative_to(out).as_posix()}
+    if "source" in result:
+        entry["source"] = result["source"]
     if states := result.get("previewStates"):
         entry["states"] = states
+    elif result.get("partial"):
+        entry["partial"] = True
     return entry
 
 
