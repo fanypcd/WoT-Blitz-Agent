@@ -2754,6 +2754,16 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry.update(layerLoop=loop, birthWindow=[layer["startTime"], layer["endTime"]])
                 else:
                     _rate_window(entry, layer, repeats, segments is not None, clear=effect.get("pe.clearOnRestart"))
+                # A plain wind can still pass the old scalar decoder after
+                # steady_wind declines a window. Its wind cutoff limits the
+                # force, not births. Check the actual emission clock as well.
+                if (not socket_bound and repeats is None and not (preview and preview.once)
+                        and effect.get("pe.clearOnRestart") is True and (entry.get("wind") or entry.get("winds"))
+                        and not (entry.get("clearOnRestart") and entry.get("spawnWindow"))):
+                    if not relaxed:
+                        stats["unsupported"] += 1
+                        continue
+                    stats["approximate_wind_window"] += 1
                 if (socket is not None and repeats is None and effect.get("pe.clearOnRestart") is True
                         and layer.get("inheritPosition") is False and layer.get("isLooped") is False
                         and not entry.get("countVariation") and not start_from):
