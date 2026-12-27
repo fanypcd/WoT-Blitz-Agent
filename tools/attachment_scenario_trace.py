@@ -16,6 +16,7 @@ from pathlib import Path
 
 from attachment_preview_scenario import _commands, scenario_parents
 from attachment_scenario_motion import MotionCallbacks, read_scene_clips
+from attachment_scenario_visibility import switch_visibility
 from export_tank_camouflage import visit
 from export_tank_glb import entity_components
 
@@ -118,16 +119,20 @@ class Execution:
             return get("a") == get("b")
         if command == ("float32", "=="):
             return get("a", "float32") == get("b", "float32")
-        # The host must supply the actual result at this call site. Never
-        # substitute a static visibility bit or a neutral vehicle pose.
         if command == ("Entity", "GetVisibility") or (
                 command[0] == "TankComponent" and command[1] in ("GetSpeed", "GetGunAngle", "GetTurretAngle")):
             key = (*self.key, self.node_ids[id(node)])
+            known = switch_visibility(self, node) if command[0] == "Entity" and self.session.bound_visibility else None
             if key not in self.session.observations:
+                if known is not None:
+                    return known
                 raise MissingObservation(f"missing host result {command[1]} at {key}", key,
                                          kind="host", function=command[1])
+            observed = _checked("bool" if command[0] == "Entity" else "float32", self.session.observations[key])
+            if known is not None and observed != known:
+                raise ValueError(f"conflicting host result GetVisibility at {key}")
             self.observations.add(key)
-            return _checked("bool" if command[0] == "Entity" else "float32", self.session.observations[key])
+            return observed
         if command == ("float32", "Multiply"):
             return get("a", "float32") * get("b", "float32")
         if command == ("String", "Merge"):
@@ -208,9 +213,21 @@ class ScenarioSession:
         self.ordinals = defaultdict(int)
         self.variables = {}
         self.switches = {}
+        self.bound_visibility = False
+        self.switch_times = {}
         self.revisions = {}
         self.clocks = {}
         self.motion = MotionCallbacks(self, clips) if clips is not None else None
+
+    @classmethod
+    def from_trace(cls, scene_bytes, trace, *, clips=None):
+        # Visibility inference belongs only to a digest-bound Scenario replay.
+        # The independent preview compilers do not own this session's history.
+        if trace.get("schema") != 1 or trace.get("sceneSha256") != hashlib.sha256(scene_bytes).hexdigest():
+            raise ValueError("trace schema or scene digest mismatch")
+        session = cls(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()), clips=clips)
+        session.bound_visibility = True
+        return session
 
     def resolve(self, target, event, arg, delay):
         matches = []
@@ -269,18 +286,20 @@ class ScenarioSession:
         # Values are immutable after commit. Each execution works on new maps.
         self.snapshots.append((self.time, len(self.events), len(self.blocked), self.serial,
                                self.queue.copy(), self.ordinals.copy(), self.variables.copy(),
-                               self.switches.copy(), self.used.copy(), self.readings.copy(), self.revisions.copy(), self.clocks.copy()))
+                               self.switches.copy(), self.switch_times.copy(), self.used.copy(),
+                               self.readings.copy(), self.revisions.copy(), self.clocks.copy()))
 
     def _restore(self, until):
         while self.snapshots[-1][0] > until:
             self.snapshots.pop()
         (self.time, count, errors, self.serial, queue, ordinals, variables,
-         switches, used, readings, revisions, clocks) = self.snapshots[-1]
+         switches, switch_times, used, readings, revisions, clocks) = self.snapshots[-1]
         self.revisions, self.clocks = revisions.copy(), clocks.copy()
         del self.events[count:]
         del self.blocked[errors:]
         self.queue, self.ordinals, self.variables = queue.copy(), ordinals.copy(), variables.copy()
         self.switches, self.used, self.readings = switches.copy(), used.copy(), readings.copy()
+        self.switch_times = switch_times.copy()
 
     def seek(self, until):
         if not _number(until) or until < 0:
@@ -371,6 +390,10 @@ class ScenarioSession:
                 if kind == "var":
                     self.variables[owner] = {**self.variables[owner], target: tx.assigned[target]}
                 elif kind == "switch":
+                    if self.bound_visibility:
+                        component = entity_components(self.owners[self.targets[target]])["StateSwitcherComponent"]
+                        if self.switches.get(target, component.get("ssc.activeState")) != tx.switches[target]:
+                            self.switch_times[target] = at
                     self.switches[target] = tx.switches[target]
             self.used.update(tx.draws)
             self.readings.update(tx.observations)
@@ -386,10 +409,7 @@ class ScenarioSession:
 
 
 def replay(scene_bytes, trace, *, effects=None):
-    if trace.get("schema") != 1 or trace.get("sceneSha256") != hashlib.sha256(scene_bytes).hexdigest():
-        raise ValueError("trace schema or scene digest mismatch")
-    session = ScenarioSession(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()),
-                              clips=effects[0] if effects else None)
+    session = ScenarioSession.from_trace(scene_bytes, trace, clips=effects[0] if effects else None)
     result = {"schema": 1, "sceneSha256": trace["sceneSha256"], "until": trace["until"]}
     if effects:
         result["effectsSha256"] = effects[1]

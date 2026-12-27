@@ -20,8 +20,9 @@ import numpy as np
 from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
-from attachment_particle_rate import bind_rate_tint, finite_rate, ordered_world_rate, repeating_drag_rate, steady_wind
-from attachment_particle_timeline import single_sprite_motion, timed_mesh_entries
+from attachment_particle_rate import (bind_rate_tint, detached_billboard, finite_rate, ordered_socket_rate,
+                                      ordered_world_rate, repeating_drag_rate, steady_wind)
+from attachment_particle_timeline import first_tick, single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
 from attachment_particle_visibility import fixed_stretch_rate
 from export_tank_glb import (
@@ -100,7 +101,7 @@ def _preview_particle_starts(scene: dict) -> dict[int, float | None]:
 
 def _active_particle_entities(
     scene: dict, initial_transform=None, *, preview_starts: dict[int, float | EffectStart | None] | None = None,
-    branch_nodes: dict[int, int] | None = None,
+    branch_nodes: dict[int, int] | None = None, opening_branch=None,
 ) -> Iterator[tuple[dict, dict, np.ndarray, str | None, float | EffectStart, int | None]]:
     """Yield active effects and effects in future, exported switch branches."""
     branches = branch_nodes or {}
@@ -117,7 +118,8 @@ def _active_particle_entities(
         sw = comps.get("StateSwitcherComponent")
         children = list(nested(node))
         keep_container, keep_names = state_keep_children(sw, [c.get("name") for c in children])
-        if not keep_container:
+        if not keep_container and not (opening_branch and len(children) == 1
+                                       and opening_branch == (id(children[0]), branches.get(id(children[0])))):
             return
         if comps.get("ParticleEffectComponent") and (preview_starts is None or preview_delay is not None):
             yield node, comps, np.eye(4) if m is None else m, anchor, preview_delay if preview_delay is not None else 0.0, branch
@@ -2031,18 +2033,21 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
         repeats = 1 + max(0, math.ceil((settled - entry["offset"]) / period))
         entry["repeatCount"] = repeats
         entry.pop("clearOnRestart", None)
-    # Variable rate draws come from the preview host. Sample one pose for
-    # each integration step, including the final fractional step. A variable
-    # number of births can share the same pose, including none at all.
-    variable = bool(entry.get("countVariation"))
-    count = math.ceil((end - start) * 60) if variable else math.floor((end - start) * entry["count"])
+    # Variable rates and ordered world forces use the explicit 60 Hz birth
+    # schedule. Every birth on one tick shares its pose, even at high rates.
+    ordered = entry.get("orderedWorldForces") == 1
+    stepped = bool(entry.get("countVariation")) or ordered
+    if ordered:
+        count = first_tick(end, strict=False)  # Ordered windows always begin at zero.
+    else:
+        count = math.ceil((end - start) * 60) if stepped else math.floor((end - start) * entry["count"])
     if (not 0 < repeats <= 64 or not 0 < count <= 8192
             or (end - start) * (entry["count"] + entry.get("countVariation", 0.)) >= 8193
             or count * repeats > 65536):
         return []
     duration = max(period, end + entry["life"] + entry["lifeVariation"])
     original_axes = emitter_matrix[:3, :3] / scale
-    times = [min(end, start + (i + 1) / 60) if variable else start + (i + 1) / entry["count"]
+    times = [min(end, start + (i + 1) / 60) if stepped else start + (i + 1) / entry["count"]
              for i in range(count)]
     rows = []
     for cycle in range(repeats):
@@ -2068,7 +2073,7 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
         if steady and cycle == repeats - 1:
             row.pop("repeatCount")
             row["clearOnRestart"] = True
-        if variable:
+        if stepped:
             row.pop("spawnWindow", None)
             row.update(birthWindow=window, mapSingleCycle=True, socketStepPoses=poses)
         else:
@@ -2088,7 +2093,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
                                 stripe_entries: list[dict] | None = None,
-                                live_socket_rates=False, retiring_switch=False,
+                                live_socket_rates=False, retiring_switch=False, opening_branch=None,
                                 ) -> tuple[list[dict], list[dict], dict]:
     """Return normalized particle entries and diagnostics for one attachment SC2."""
     emitters = {}
@@ -2139,7 +2144,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
         return glb.image(("attachmentParticle", reference), data, "image/png"), rects
 
     for entity, comps, m, anchor, preview_delay, branch in _active_particle_entities(
-            scene, initial_transform, preview_starts=preview_starts, branch_nodes=branch_nodes):
+            scene, initial_transform, preview_starts=preview_starts, branch_nodes=branch_nodes,
+            opening_branch=opening_branch):
         extras = glb.nodes[branch].setdefault("extras", {}) if branch is not None else None
         effect = comps.get("ParticleEffectComponent")
         if not effect:
@@ -2692,12 +2698,18 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 curved_count = any(isinstance(layer.get(k), list) for k in ("number", "numberVariation"))
                 once = repeats == 1 or (repeats is None and preview and preview.once)
                 fixed_schedule = not socket_bound and joint is None and not start_from
-                if (fixed_schedule and forces and any(f.get("forceType") == "wind" for f in forces)
-                        and not (preview and preview.cues)
-                        and (once or (repeats is None and effect.get("pe.clearOnRestart") is True))):
-                    rate = ordered_world_rate(layer, duration, _particle_segments, emitter, scale, once=once)
-                    if rate:
+                if (forces and any(f.get("forceType") == "wind" for f in forces)
+                        and not (preview and preview.cues)):
+                    if fixed_schedule and (once or (repeats is None and effect.get("pe.clearOnRestart") is True)):
+                        rate = ordered_world_rate(layer, duration, _particle_segments, emitter, scale,
+                                                  once=once, detached=detached_billboard(layer, effect))
+                    elif socket is not None and joint is None:
+                        rate = ordered_socket_rate(layer, effect, repeats, _particle_segments, emitter, scale)
+                    if rate and "constantForces" in rate:
                         rate_layer["_constantForces"] = rate["constantForces"]
+                    elif rate:
+                        # This wind-only stack was fully decoded above.
+                        rate_layer["forces"] = []
                 if curved_count:
                     if rate is None and fixed_schedule and once:
                         rate = finite_rate(layer, duration, _particle_segments, constants)
@@ -2844,12 +2856,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             else:
                                 clone["orientation"] = bit
                             outputs.append(clone)
-                fixed_socket = (retiring_switch and socket_bound and branch is None
+                opening_socket = (opening_branch and branch == opening_branch[1] and id(entity) in live_sockets
+                                  and _owns_joint(glb.nodes, branch, live_sockets[id(entity)][0]))
+                fixed_socket = (socket_bound and ((retiring_switch and branch is None) or opening_socket)
                                 and joint is None and anchor is None
                                 and not used_relaxed and rotated is None and len(outputs) == 1
                                 and sockets.settled.get(id(entity)) == 0.
                                 and fixed_stretch_rate(scene, layer, effect, entry, m, socket,
-                                                       live_sockets.get(id(entity)), joint_nodes, motion_starts))
+                                                       live_sockets.get(id(entity)), joint_nodes, motion_starts,
+                                                       opening_owner=opening_branch[0] if opening_socket else None))
                 if socket_bound and not fixed_socket:
                     inherited = (_inherited_socket_rate(entry, layer, effect, live_sockets.get(id(entity)),
                                                         rotated, spawn_offset, scale)

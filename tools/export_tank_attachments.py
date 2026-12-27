@@ -26,8 +26,11 @@ from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, a
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
 from attachment_particle_visibility import retiring_branch
+from attachment_particle_exchange import particle_exchange
+from attachment_particle_target import ignored_added_particle
 from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
+from attachment_visibility_preview import visibility_previews
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
 from export_tank_camouflage import (
@@ -176,6 +179,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         states = preview_states(scene) or (None,)
     exported_events = {""}.union(*(PREVIEW_EVENTS[state] for state in states if direct and state is not None))
     base_scene = scene
+    branches = visibility_previews(base_scene, source, states) if direct else {}
     variants = []
     scenes = []
     available_states = []
@@ -183,6 +187,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
     textures = TexStore(source.parent, 0)
     for state in states:
         action_partial = False
+        branch = branches.get(state)
         effect_starts = None
         motion_starts = {}
         root_hide_times = []
@@ -190,20 +195,25 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         relay_period = None
         switch_timelines = {}
         particle_switches = []
+        ignored = None
         fades = {}
         if direct:
             scene = deepcopy(base_scene)
             actions, pending = attachment_actions(scene, report_unsupported=True)
             actions, relay_period = motion_relay(scene, actions, pending, exported_events)
             events = preview_events(state, actions)
-            action_partial = bool(pending.intersection(("", *events)) or pending.difference(exported_events)
-                                  or unmapped_action_targets(actions))
+            ignored = ignored_added_particle(scene, actions, pending)
+            limited = bool(pending.intersection(("", *events)) or pending.difference(exported_events))
+            action_partial = (limited and ignored is None) or bool(unmapped_action_targets(actions))
             if actions:
                 effect_starts, preview_partial = apply_attachment_preview(
                     scene, actions, events, motion_starts=motion_starts, root_hide_times=root_hide_times,
                     particle_loop_times=particle_loop_times, switch_timelines=switch_timelines, source=source,
                     material_fades=fades)
                 action_partial |= preview_partial
+                if (branch and not (preview_partial or root_hide_times or particle_loop_times or relay_period or ignored)
+                        and scene == base_scene and branch.bind(scene, effect_starts, motion_starts, switch_timelines, fades)):
+                    action_partial = False
                 for entity, components, _ in visit(scene):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
                     if timeline and any(index < 0 for _, index in timeline):
@@ -224,6 +234,14 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                                             attachment_fades=fades)
             action_partial |= bool(stats.get("unresolved_attachment_switch"))
         retiring = False
+        opening = None
+        if (not action_partial and len(particle_switches) == len(switch_timelines) == 2
+                and not (root_hide_times or particle_loop_times or fades or relay_period)):
+            exchange = particle_exchange(scene, particle_switches, effect_starts, motion_starts, stats, glb.nodes, roots)
+            if exchange:
+                opening = exchange[0]
+                stats.setdefault("attachmentParticleBranches", {}).update(exchange)
+                particle_switches = []
         for entity, timeline in particle_switches:
             binding = (retiring_branch(entity, timeline, effect_starts, stats, glb.nodes)
                        if len(switch_timelines) == 1 and any(entity is n for n in nested(scene)) else None)
@@ -252,6 +270,9 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
         action_partial |= bool(motion_data.get("attachment_animation_unbound")
                                or motion_data.get("attachment_unbound_skins"))
+        if branch and not action_partial:
+            action_partial = not branch.exported(scene, motion_data.get("attachmentSkins", ()),
+                                                glb.animations[first_animation:], glb.nodes, roots, extras)
         if direct and actions and action_partial and not preview_partial and pending == {"State Activated"}:
             bind_activation_prefix(base_scene, scene, events, switch_timelines, motion_data,
                                    glb.animations[first_animation:], extras)
@@ -273,10 +294,12 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         path_stripes = []
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
-            motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring,
+            motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring, opening_branch=opening,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
             nested_rate_entries=rates, path_stripe_entries=path_stripes)
+        if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
+            action_partial = True
         if not (roots or particles or sprites or mesh_particles or stripes or rates or path_stripes) and state is None:
             raise ValueError(f"No drawable geometry or supported particle layers: {particle_stats}")
         if (direct and state not in (None, "garage", "battle", "destroyed")
@@ -308,6 +331,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             "unboundChannels": motion_data.get("attachment_animation_unbound", 0),
             "particles": dict(sorted(particle_stats.items())),
         }}
+        if ignored:
+            extras["wotbPreviewSupport"].update(rawPending=sorted(pending), ignoredActions=[ignored])
         variants.append({"scene": len(scenes), "partial": partial})
         scenes.append(glb.preview_scene(roots, extras, first_animation) if len(states) > 1
                       else {**({"nodes": roots} if roots else {}), **({"extras": extras} if extras else {})})

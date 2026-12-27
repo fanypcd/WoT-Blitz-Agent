@@ -2,6 +2,7 @@
 
 import math
 
+from attachment_particle_timeline import first_tick
 from export_map_ambient_sprites import _birth_tint, _finite, _frequency_winds
 
 
@@ -160,7 +161,7 @@ def _life_segments(value, segments):
     return data[1]
 
 
-def _ordered_stack(layer, last_death, segments):
+def _ordered_stack(layer, last_death, segments, *, detached=False):
     """Represent every active sibling, or leave the legacy diagnostics intact."""
     winds, constants = [], []
     for force in layer["forces"]:
@@ -194,8 +195,15 @@ def _ordered_stack(layer, last_death, segments):
             winds.append(wind)
         else:
             return None
-    if not 1 <= len(constants) <= 4 or not winds or sum("turbulenceSegments" in w for w in winds) > 1:
+    if len(constants) > 4 or not winds or sum("turbulenceSegments" in w for w in winds) > 1:
         return None
+    # Legacy plain winds already have their own clock. A moving emitter
+    # may also carry turbulence alone, even with zero base wind power.
+    if not constants:
+        if (not detached or len(winds) != 1 or not winds[0]["velocityTurbulence"]
+                or not (winds[0]["turbulence"] or "turbulenceSegments" in winds[0])):
+            return None
+        return {"orderedWorldForces": 1, "frequencyWinds": winds}
     if any("gravitySegments" in f for f in constants) and sum(f["mode"] == 2 for f in constants) != 1:
         return None
     # WGC 0xb64484 -> 0xb5a340 inserts in stable type order. The consumer
@@ -204,7 +212,7 @@ def _ordered_stack(layer, last_death, segments):
             "constantForces": sorted(constants, key=lambda f: f["mode"])}
 
 
-def ordered_world_rate(layer, duration, segments, emitter, scale, *, once):
+def ordered_world_rate(layer, duration, segments, emitter, scale, *, once, detached=False):
     """Mixed world forces with a fixed birth schedule and no previous-cycle particles."""
     life, spread = layer.get("life"), layer.get("lifeVariation", 0.)
     end = layer.get("endTime")
@@ -214,7 +222,7 @@ def ordered_world_rate(layer, duration, segments, emitter, scale, *, once):
             or any(not _finite(emitter.get(k, 0.)) for k in (
                 "emissionAngle", "emissionAngleVariation", "emissionRange"))):
         return None
-    stack = _ordered_stack(layer, end + life + spread, segments)
+    stack = _ordered_stack(layer, end + life + spread, segments, detached=once and detached)
     if not stack:
         return None
     rate = _bounded_rate(layer, duration, segments) if once else _steady_window(layer, duration, 0.)
@@ -242,6 +250,42 @@ def ordered_world_rate(layer, duration, segments, emitter, scale, *, once):
         magnitude = math.hypot(*vector)
         rate["birthSpeed"] = [[t, v * magnitude * scale] for t, v, *_ in value[1]["keys"]]
     return {**rate, **stack} if bind_rate_tint(rate, layer) else None
+
+
+def detached_billboard(layer, effect):
+    """Birth pose is the only transform inherited by these billboards."""
+    return (effect.get("pe.clearOnRestart") is False and effect.get("pe.stopWhenEmpty") is False
+            and effect.get("pe.inheritScale") is False and _finite(effect.get("pe.startFromTime"))
+            and effect["pe.startFromTime"] == 0
+            and all(layer.get(k) is False for k in (
+                "inheritPosition", "inheritChangesRotation", "inheritChangesScale"))
+            and layer.get("particleOrientation") == (0 if layer.get("isLong") else 1))
+
+
+def ordered_socket_rate(layer, effect, repeats, segments, emitter, scale):
+    """Finite world-space bursts whose particles detach at the birth tick."""
+    if (type(repeats) is not int or not 1 <= repeats <= 64 or not detached_billboard(layer, effect)
+            or not _finite(layer.get("number")) or layer.get("numberVariation", 0.) != 0
+            or not _finite(layer.get("velocity", 0.))):
+        return None
+    rate = ordered_world_rate(layer, effect.get("pe.effectDuration"), segments, emitter, scale,
+                              once=True, detached=True)
+    if not rate:
+        return None
+    end = rate["birthWindow"][1]
+    ticks = first_tick(end) - 1
+    steps = first_tick(end, strict=False)
+    births = math.floor(ticks * rate["count"] / 60)
+    # Keep the per-birth budget as well as bounding the pose archive.
+    # Never emit an extra particle from an incomplete trailing tick.
+    if (not 1 <= births <= 8192 or steps > 8192 or max(births, steps) * repeats > 65536
+            or (births + 1) / rate["count"] <= end):
+        return None
+    # The renderer already records the step at which each constant-rate
+    # particle is born. Curved birth schedules have a separate clock.
+    del rate["countSegments"], rate["countVariationSegments"]
+    rate["repeatCount"] = repeats
+    return rate
 
 
 def bind_rate_tint(rate, layer):

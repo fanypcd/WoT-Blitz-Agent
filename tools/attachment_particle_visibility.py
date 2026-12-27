@@ -59,7 +59,7 @@ def retiring_branch(entity, timeline, starts, stats, nodes):
     return id(child), index
 
 
-def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joints, schedules):
+def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joints, schedules, *, opening_owner=None):
     """An explicit empty clip schedule leaves the joint in its authored bind pose.
 
     A full-window stretched quad still uses its actual velocity. A moving
@@ -86,7 +86,10 @@ def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joint
     parent = owners_in_scene[0]
     components = entity_components(parent)
     switch = components.get("StateSwitcherComponent", {})
-    if (switch.get("ssc.activeState") != 0 or switch.get("ssc.statesCount") != 1
+    if opening_owner is not None and owners[0] != opening_owner:
+        return False
+    initial = -1 if opening_owner is not None else 0
+    if (switch.get("ssc.activeState") != initial or switch.get("ssc.statesCount") != 1
             or switch.get("ssc.state0") != nested(parent)[0].get("name")
             or "SkeletonJointBindingComponent" in components or "MotionComponent" in components):
         return False
