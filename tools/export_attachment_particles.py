@@ -20,9 +20,10 @@ import numpy as np
 from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
-from attachment_particle_rate import bind_rate_tint, finite_rate, steady_wind
+from attachment_particle_rate import bind_rate_tint, finite_rate, ordered_world_rate, repeating_drag_rate, steady_wind
 from attachment_particle_timeline import single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
+from attachment_particle_visibility import fixed_stretch_rate
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
     state_keep_children,
@@ -1118,9 +1119,36 @@ def _constant_particle_forces(layer, life):
     return result if len(result) <= 4 else []
 
 
-def _rate_sprite_layer(layer):
+def _rotation_variation(layer):
+    """Decode constant billboard Z variation with per-axis random amplitudes."""
+    value = layer.get("angleVariation3d")
+    if not (isinstance(value, list) and len(value) == 7 and type(value[0]) is int and value[0] == 2
+            and layer.get("layerType") == "particles"
+            and type(layer.get("particleOrientation")) is int and layer["particleOrientation"] == 1
+            and not any(layer.get(key) for key in ("isLong", "isSingle", "forces", "simplifiedForces",
+                                                   "applyGlobalForces"))):
+        return None
+    # A type-2 3-vector stores three axes followed by three symmetric
+    # amplitudes. WGC samples this property before the separate birth draw.
+    limit = float(np.finfo(np.float32).max)
+    angles = []
+    for axis in value[1:4]:
+        if not (isinstance(axis, list) and len(axis) == 1 and isinstance(axis[0], list)
+                and len(axis[0]) == 3 and type(axis[0][0]) is int and axis[0][0] == 1 and axis[0][2] == 0
+                and all(type(v) in (int, float) and abs(v) <= limit for v in axis[0][1:])):
+            return None
+        angles.append(axis[0][1])
+    if (not all(type(v) in (int, float) and abs(v) <= limit for v in value[4:])
+            or any(angles[:2]) or any(value[4:6]) or value[6] < 0):
+        return None
+    return angles, math.radians(value[6])
+
+
+def _rate_sprite_layer(layer, *, allow_rotation_jitter=False):
     """Adapt the exact curve payload for the shared analytical sprite renderer."""
     result = layer.copy()
+    if allow_rotation_jitter and (rotation := _rotation_variation(layer)):
+        result["angleVariation3d"], result["_rotationVariationJitter"] = rotation
     # Stripe parameters are retained in SC2 defaults even for ordinary quads.
     # Their use is selected by layerType, never by the numerical field value.
     if layer.get("layerType") == "particles":
@@ -2060,7 +2088,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
                                 stripe_entries: list[dict] | None = None,
-                                live_socket_rates=False,
+                                live_socket_rates=False, retiring_switch=False,
                                 ) -> tuple[list[dict], list[dict], dict]:
     """Return normalized particle entries and diagnostics for one attachment SC2."""
     emitters = {}
@@ -2658,21 +2686,34 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if forces is not None and not (isinstance(forces, list) and all(isinstance(f, dict) for f in forces)):
                     stats["unsupported"] += 1
                     continue
-                rate_layer = _rate_sprite_layer(layer)
+                rate_layer = _rate_sprite_layer(layer, allow_rotation_jitter=True)
                 rate = None
-                if any(isinstance(layer.get(k), list) for k in ("number", "numberVariation")):
-                    if (not start_from and not socket_bound and joint is None
-                            and (repeats == 1 or (repeats is None and preview and preview.once))):
-                        rate = finite_rate(layer, duration, _particle_segments, rate_layer.get("_constantForces", ()))
+                constants = rate_layer.get("_constantForces", ())
+                curved_count = any(isinstance(layer.get(k), list) for k in ("number", "numberVariation"))
+                once = repeats == 1 or (repeats is None and preview and preview.once)
+                fixed_schedule = not socket_bound and joint is None and not start_from
+                if (fixed_schedule and forces and any(f.get("forceType") == "wind" for f in forces)
+                        and not (preview and preview.cues)
+                        and (once or (repeats is None and effect.get("pe.clearOnRestart") is True))):
+                    rate = ordered_world_rate(layer, duration, _particle_segments, emitter, scale, once=once)
+                    if rate:
+                        rate_layer["_constantForces"] = rate["constantForces"]
+                if curved_count:
+                    if rate is None and fixed_schedule and once:
+                        rate = finite_rate(layer, duration, _particle_segments, constants)
+                    elif (rate is None and fixed_schedule and repeats is None and preview and not preview.cues
+                          and effect.get("pe.clearOnRestart") is True and effect.get("pe.stopWhenEmpty") is False):
+                        rate = repeating_drag_rate(layer, duration, _particle_segments, constants)
                     if rate is None:
                         stats["unsupported"] += 1
                         continue
                     rate_layer.update(number=rate["count"], numberVariation=rate["countVariation"])
-                elif (not socket_bound and joint is None and repeats is None and not (preview and preview.once)
-                      and effect.get("pe.clearOnRestart") is True and layer.get("forces")):
+                elif (rate is None and not socket_bound and joint is None and repeats is None
+                      and not (preview and preview.once) and effect.get("pe.clearOnRestart") is True
+                      and layer.get("forces")):
                     if wind := steady_wind(rate_layer, duration, start_from):
                         rate_layer, rate = wind
-                if rate is not None and not bind_rate_tint(rate, layer):
+                if rate is not None and not rate.get("orderedWorldForces") and not bind_rate_tint(rate, layer):
                     stats["unsupported"] += 1
                     continue
                 # The effect's restart clears these layers. Arbitrary force
@@ -2696,6 +2737,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                          blend_map=ATTACHMENT_BLENDING, allow_client_shockwave=True,
                                          attachment_curves=True)
                 used_relaxed = False
+                if entry is None and not curved_count and rate and rate.get("orderedWorldForces"):
+                    # The exact sprite failed. Preserve the old scalar fallback
+                    # without attaching an exact-force marker to a relaxed draw.
+                    rate = None
                 if entry is None and relaxed and rate is None:
                     rate_layer = {**render_layer, "alphaOverLife": None} if segments is not None else render_layer
                     entry = _particle_sprite(rate_layer, render_emitter, allow_inherit=True,
@@ -2719,7 +2764,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         entry["simpleForce"] = rate_layer["_simpleForce"]
                     if "_fresnel" in rate_layer:
                         entry["fresnel"] = rate_layer["_fresnel"]
-                    for source_field, output_field in (("_sizeXSegments", "sizeXSegments"),
+                    for source_field, output_field in (("_rotationVariationJitter", "rotationVariationJitter"),
+                                                       ("_sizeXSegments", "sizeXSegments"),
                                                        ("_sizeYSegments", "sizeYSegments"),
                                                        ("_spinSegments", "spinSegments")):
                         if source_field in rate_layer:
@@ -2747,6 +2793,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         stats["approximate_particle_forces"] += 1
                 if rate is not None:
                     entry.update(rate)
+                    if "velocitySegments" in rate:
+                        entry.pop("velocityOverLife", None)
                 elif loop and not used_relaxed:
                     if loop["finish"] * (entry["count"] + entry["countVariation"]) >= 8193:
                         stats["unsupported"] += 1
@@ -2796,7 +2844,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             else:
                                 clone["orientation"] = bit
                             outputs.append(clone)
-                if socket_bound:
+                fixed_socket = (retiring_switch and socket_bound and branch is None
+                                and joint is None and anchor is None
+                                and not used_relaxed and rotated is None and len(outputs) == 1
+                                and sockets.settled.get(id(entity)) == 0.
+                                and fixed_stretch_rate(scene, layer, effect, entry, m, socket,
+                                                       live_sockets.get(id(entity)), joint_nodes, motion_starts))
+                if socket_bound and not fixed_socket:
                     inherited = (_inherited_socket_rate(entry, layer, effect, live_sockets.get(id(entity)),
                                                         rotated, spawn_offset, scale)
                                  if joint is None and anchor is None else None)
@@ -2813,7 +2867,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
                 # Keep the existing scalar draw, but account for any sibling
                 # force bypassed by the constant stack, once per source layer.
-                if outputs and entry.get("constantForces") and any(
+                if outputs and entry.get("constantForces") and not entry.get("orderedWorldForces") and any(
                         f.get("forceIsActive") is not False and f.get("forceType") not in ("drag", "grav")
                         for f in forces):
                     stats["approximate_particle_forces"] += 1

@@ -25,6 +25,7 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
+from attachment_particle_visibility import retiring_branch
 from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
@@ -188,6 +189,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         particle_loop_times = []
         relay_period = None
         switch_timelines = {}
+        particle_switches = []
         fades = {}
         if direct:
             scene = deepcopy(base_scene)
@@ -205,7 +207,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                 for entity, components, _ in visit(scene):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
                     if timeline and any(index < 0 for _, index in timeline):
-                        action_partial |= any("ParticleEffectComponent" in c for _, c, _ in visit(entity))
+                        if any("ParticleEffectComponent" in c for _, c, _ in visit(entity)):
+                            particle_switches.append((entity, timeline))
             elif initial := attachment_default_switch(scene):
                 initial[0]["ssc.activeState"] = initial[1]
         first_node = len(glb.nodes)
@@ -220,6 +223,16 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                                             attachment_skin=not holiday, attachment_switches=switch_timelines,
                                             attachment_fades=fades)
             action_partial |= bool(stats.get("unresolved_attachment_switch"))
+        retiring = False
+        for entity, timeline in particle_switches:
+            binding = (retiring_branch(entity, timeline, effect_starts, stats, glb.nodes)
+                       if len(switch_timelines) == 1 and any(entity is n for n in nested(scene)) else None)
+            if binding is None:
+                action_partial = True
+            else:
+                retiring = True
+                child, index = binding
+                stats.setdefault("attachmentParticleBranches", {})[child] = index
         if path == TESLA:
             effect_starts, motions = tesla_preview(scene, TESLA_PREVIEW_EVENTS[state])
             stats["attachmentSkins"] = [r for r in stats["attachmentSkins"] if r["entity"] in motions]
@@ -260,7 +273,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         path_stripes = []
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
-            motion_starts=motion_starts, live_socket_rates=True,
+            motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
             nested_rate_entries=rates, path_stripe_entries=path_stripes)

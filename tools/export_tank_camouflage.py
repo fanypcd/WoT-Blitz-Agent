@@ -307,6 +307,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
 
     from attachment_preview_scenario import PresetScope
     from camouflage_alarm_scope import unreachable_motion_alarm
+    from camouflage_turret_motion import bind_turret_motion, turret_motion
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
                                             attachment_actions, preview_events, preview_states,
                                             unmapped_action_targets)
@@ -402,6 +403,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             if limited and scope is None and not fallback:
                 limited = not unreachable_motion_alarm(scene_obj, actions, events, pending)
             extra = limited or bool(fallback)
+            turret = None
             starts, motion_starts = None, None
             hide_times, loop_times, switch_timelines, fades = [], [], {}, {}
             if actions or state_name is not None:
@@ -410,6 +412,9 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     root_hide_times=hide_times, particle_loop_times=loop_times,
                     switch_timelines=switch_timelines, source=source, material_fades=fades)
                 extra |= action_partial
+                if (limited and scope is None and not fallback and not action_partial
+                        and not (hide_times or loop_times or switch_timelines or fades)):
+                    turret = turret_motion(scene_obj, actions, events, pending)
                 for node, components, _ in visit(scene_obj):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
                     if timeline and any(index < 0 for _, index in timeline):
@@ -421,7 +426,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     motion_starts.pop(target, None)
                     if target in starts:
                         starts[target] = 0.0
-            return starts, motion_starts, hide_times, loop_times, switch_timelines, fades, extra
+            return starts, motion_starts, hide_times, loop_times, switch_timelines, fades, extra, turret
 
         def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False,
                             effect_starts=None, model_stats=None, motion_starts=None):
@@ -453,7 +458,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             particle_counts.update(diagnostics)
             return diagnostics
 
-        def add_motion(source, stats, motion_starts):
+        def add_motion(source, stats, motion_starts, turret=None):
             nonlocal action_partial, unbound_channels
             records = []
             for record in stats.get("attachmentSkins", ()):
@@ -497,13 +502,16 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     extras["wotbAttachmentDuration"] = max(
                         extras.get("wotbAttachmentDuration", 0.0), motion["wotbAttachmentDuration"])
 
+            if turret and motion and not (unbound or empty or stats.get("unresolved_attachment_switch")):
+                bind_turret_motion(turret, records, glb.animations[before:], extras)
+
         # Mounted part scenes first: their exported items feed the material
         # preset state script below, exactly like the single-state export did.
         for entry in plan:
             if entry["garage"] and state != "garage":
                 continue
             part_scene = deepcopy(entry["scene"])
-            starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial = evaluate(
+            starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial, turret = evaluate(
                 part_scene, state, entry["path"])
             action_partial |= part_partial or bool(loop_times)
             exported = 0
@@ -527,7 +535,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                                           effect_starts=starts, model_stats=stats, motion_starts=motion_starts)
                 if not roots and not any(count for key, count in effects.items() if key.startswith("rendered")):
                     continue
-                add_motion(entry["path"], stats, motion_starts)
+                add_motion(entry["path"], stats, motion_starts, turret)
                 if anchor is not None:
                     for index in roots:
                         glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor
@@ -556,7 +564,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
 
         copies = {}
         variant_scene = deepcopy(scene, copies)
-        starts, motion_starts, hide_times, loop_times, switch_timelines, fades, main_partial = evaluate(
+        starts, motion_starts, hide_times, loop_times, switch_timelines, fades, main_partial, _ = evaluate(
             variant_scene, state, model, appearance(state == "garage", copies))
         material_states = {node["name"]: components["StateSwitcherComponent"].get("ssc.activeState")
                            for node, components, _ in visit(variant_scene)
