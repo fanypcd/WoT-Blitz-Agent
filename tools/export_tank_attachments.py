@@ -26,6 +26,7 @@ from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, a
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
 from attachment_relay import motion_relay
+from attachment_activation_prefix import bind_activation_prefix
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
 from export_tank_camouflage import (
@@ -238,6 +239,9 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
         action_partial |= bool(motion_data.get("attachment_animation_unbound")
                                or motion_data.get("attachment_unbound_skins"))
+        if direct and actions and action_partial and not preview_partial and pending == {"State Activated"}:
+            bind_activation_prefix(base_scene, scene, events, switch_timelines, motion_data,
+                                   glb.animations[first_animation:], extras)
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
         if relay_period is not None:
