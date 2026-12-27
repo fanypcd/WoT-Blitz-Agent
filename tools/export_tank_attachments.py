@@ -25,7 +25,7 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
-from attachment_relay import motion_relay
+from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
@@ -245,7 +245,11 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
         if relay_period is not None:
-            extras = {**(extras or {}), "wotbAttachmentRelayPeriod": relay_period}
+            if action_partial or not relay_exported(actions, relay_period, motion_data.get("attachmentSkins", ()),
+                                                    glb.animations[first_animation:], extras):
+                action_partial = True
+            else:
+                extras = {**extras, "wotbAttachmentRelayPeriod": relay_period}
         if particle_loop_times:
             extras = {**(extras or {}), "wotbAttachmentParticleLoop": particle_loop_times[0]}
         if path == TESLA:

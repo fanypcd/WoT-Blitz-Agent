@@ -1923,6 +1923,11 @@ def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
 def _finite_spawn_windows(entry: dict) -> list[dict]:
     """Give overlapping finite bursts independent particle lifetimes."""
     window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
+    # A one-shot curved rate has explicit birth times, but the same tail
+    # as a constant burst. Keep the birth cutoff fixed and extend only
+    # the playback deadline. Other birthWindow schedules own their clocks.
+    if window is None and repeats == 1 and "countSegments" in entry and "countVariationSegments" in entry:
+        window = entry.get("birthWindow")
     if window is None or repeats is None or entry.get("prewarm"):
         return [entry]
     period = entry["duration"]
@@ -2658,7 +2663,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if any(isinstance(layer.get(k), list) for k in ("number", "numberVariation")):
                     if (not start_from and not socket_bound and joint is None
                             and (repeats == 1 or (repeats is None and preview and preview.once))):
-                        rate = finite_rate(layer, duration, _particle_segments)
+                        rate = finite_rate(layer, duration, _particle_segments, rate_layer.get("_constantForces", ()))
                     if rate is None:
                         stats["unsupported"] += 1
                         continue
@@ -2796,6 +2801,12 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         stats["unsupported_particle_socket"] += 1
                 else:
                     outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
+                # Keep the existing scalar draw, but account for any sibling
+                # force bypassed by the constant stack, once per source layer.
+                if outputs and entry.get("constantForces") and any(
+                        f.get("forceIsActive") is not False and f.get("forceType") not in ("drag", "grav")
+                        for f in forces):
+                    stats["approximate_particle_forces"] += 1
                 for output in outputs:
                     _bind_effect_cues(output, preview)
                 if joint is None:
