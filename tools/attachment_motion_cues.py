@@ -10,22 +10,26 @@ class FramePlan:
     skip: set[int] = field(default_factory=set)
     offsets: dict[int, float] = field(default_factory=dict)
     restart: float | None = None
+    positioned_loop: bool = False
 
 
-def _pair(edges):
-    if len(edges) != 2 or [e.get("act.type") for e in edges] != [15, 6]:
+def _pair(edges, *, positioned_loop=False):
+    if len(edges) != 2 or [e.get("act.type") for e in edges] != ([6, 15] if positioned_loop else [15, 6]):
         return None
     if any(e.get("act.entityName") != "*** Self ***" or e.get("act.delay") != 0
            or e.get("act.delayVariation", 0) or e.get("act.stateActivated", -1) != -1 for e in edges):
         return None
-    frame = edges[0].get("act.motionFrameTime")
-    if type(frame) not in (int, float) or not isfinite(frame) or frame < 0 or edges[1].get("act.stopAfterNRepeats") != 1:
+    start, seek = edges if positioned_loop else reversed(edges)
+    frame = seek.get("act.motionFrameTime")
+    if start.get("act.stopAfterNRepeats") != (-1 if positioned_loop else 1):
+        return None
+    if type(frame) not in (int, float) or not isfinite(frame) or frame < 0:
         return None
     return frame
 
 
 def preview_frames(components):
-    """Collapse only ordered frame-set + start pairs with no other callbacks.
+    """Fold isolated, ordered seek and start instructions into preview cues.
 
     A start may be delivered by an ancestor, so the restart belongs to the
     target entity, not to the ActionComponent that issues the initial cue.
@@ -37,6 +41,12 @@ def preview_frames(components):
              if isinstance(a, dict) and "act.type" in a]
     if not any(a["act.type"] == 15 for a in edges) or any(a.get("act.event") not in (1, 2, 3, 8) for a in edges):
         return empty
+    # Added can first start an infinite clip, then seek inside that live
+    # clip. Only the first pass is shortened. Later passes start at zero.
+    if all(edge["act.event"] == 1 for edge in edges):
+        frame = _pair(edges, positioned_loop=True)
+        if frame is not None:
+            return FramePlan(skip={id(edges[1])}, offsets={id(edges[0]): frame}, positioned_loop=True)
     plan = FramePlan()
     finish = [a for a in edges if a["act.event"] in (3, 8)]
     if finish:

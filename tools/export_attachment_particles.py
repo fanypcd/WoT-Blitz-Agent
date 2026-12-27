@@ -20,6 +20,7 @@ import numpy as np
 from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
+from attachment_particle_rate import bind_rate_tint, finite_rate, steady_wind
 from attachment_particle_timeline import single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
 from export_tank_glb import (
@@ -561,10 +562,16 @@ def _sprite_alpha_ramp(value):
 
 
 def _sprite_size_curve(value):
-    if not (isinstance(value, list) and len(value) == 4 and value[0] == 2):
+    if not isinstance(value, list):
         return None
-    ramps = [_native_curve(axis, max_keys=64) for axis in value[1:3]]
-    return [ramp[0] for ramp in ramps] if all(ramp is not None for ramp in ramps) else None
+    if len(value) == 3 and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in value):
+        return [[[0., float(v), 0., 0.]] for v in value[:2]]
+    if len(value) != 4 or value[0] != 2:
+        return None
+    # The terminal key has no outgoing interval. Interior holds cannot
+    # be represented by the size shader's continuous cubic evaluator.
+    ramps = [_native_curve(axis, max_keys=64, allow_steps=True) for axis in value[1:3]]
+    return [ramp[0] for ramp in ramps] if all(ramp and not ramp[1] for ramp in ramps) else None
 
 
 def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, offset):
@@ -2642,7 +2649,27 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if (not segments and isinstance(opacity, list) and len(opacity) == 2 and opacity[0] == 2
                         and isinstance(opacity[1], list) and any(k and k[0] != 1 for k in opacity[1])):
                     segments = _particle_segments(opacity)
+                forces = layer.get("forces")
+                if forces is not None and not (isinstance(forces, list) and all(isinstance(f, dict) for f in forces)):
+                    stats["unsupported"] += 1
+                    continue
                 rate_layer = _rate_sprite_layer(layer)
+                rate = None
+                if any(isinstance(layer.get(k), list) for k in ("number", "numberVariation")):
+                    if (not start_from and not socket_bound and joint is None
+                            and (repeats == 1 or (repeats is None and preview and preview.once))):
+                        rate = finite_rate(layer, duration, _particle_segments)
+                    if rate is None:
+                        stats["unsupported"] += 1
+                        continue
+                    rate_layer.update(number=rate["count"], numberVariation=rate["countVariation"])
+                elif (not socket_bound and joint is None and repeats is None and not (preview and preview.once)
+                      and effect.get("pe.clearOnRestart") is True and layer.get("forces")):
+                    if wind := steady_wind(rate_layer, duration, start_from):
+                        rate_layer, rate = wind
+                if rate is not None and not bind_rate_tint(rate, layer):
+                    stats["unsupported"] += 1
+                    continue
                 # The effect's restart clears these layers. Arbitrary force
                 # windows and moving sockets require a separate local clock.
                 loop = None
@@ -2664,7 +2691,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                          blend_map=ATTACHMENT_BLENDING, allow_client_shockwave=True,
                                          attachment_curves=True)
                 used_relaxed = False
-                if entry is None and relaxed:
+                if entry is None and relaxed and rate is None:
                     rate_layer = {**render_layer, "alphaOverLife": None} if segments is not None else render_layer
                     entry = _particle_sprite(rate_layer, render_emitter, allow_inherit=True,
                                              allow_spin_curve=True, blend_map=ATTACHMENT_BLENDING,
@@ -2713,7 +2740,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if loop and not used_relaxed:
+                if rate is not None:
+                    entry.update(rate)
+                elif loop and not used_relaxed:
                     if loop["finish"] * (entry["count"] + entry["countVariation"]) >= 8193:
                         stats["unsupported"] += 1
                         continue

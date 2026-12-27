@@ -78,7 +78,7 @@ python tools/attachment_scenario_trace.py <scene.sc2.json> <events.json> --effec
 
 每个有文件依据的外观动画在 `animations[].extras.wotbMotionClock` 写入源片段的 `duration`、`playbackRate` 和 `rewindOnFinish`。前两项必须是有限正数，回卷标记必须是布尔值。DVAF 的片段时长可以超过最后一个关键帧。按起点加上剩余片长除以倍率求截止时刻，挂点采样、显隐和动作回调使用相同的时刻。时间表、倍率或回卷行为不同的挂点不能合用同一个动画。未提供新字段的历史包继续使用原先的片段时钟。
 
-同一个结束事件可以同时驱动脚本与组件。只有先前事务对同一开关有且仅有一次相同的写入，并且没有读取该开关，才把重复的组件指令记录为 `ignored`。不同写入仍会中止事务。WGC 11.22.0.30 客户端 `Entity.ActivateState` 在 RVA `0x76a440` 检查开关组件。轨迹可以记录已解析实体缺组件的空操作，不能以此跳过找不到实体、重复命名或非法状态的错误。动作的重复次数字段只用于启动粒子、启动片段和事件转发。状态激活参数仅在事件 11 约束入口。
+同一个结束事件可以同时驱动脚本与组件。只有先前事务对同一开关有且仅有一次相同的写入，并且没有读取该开关，才把重复的组件指令记录为 `ignored`。不同写入仍会中止事务。WGC 11.22.0.30 客户端 `Entity.ActivateState` 在 RVA `0x76a440` 检查开关组件。轨迹可以记录已解析实体缺组件的空操作，不能以此跳过找不到实体、重复命名或非法状态的错误。动作 10 在 WGC 的 `0x77bb7b` 分支按目标和事件名转发一次，未读取启动粒子和片段使用的重复次数字段。预览接受该字段的 1 和默认值 −1，后续触发取决于接收者声明。状态激活参数仅在事件 11 约束入口。
 
 本次交叉验证对 180 个入口分别执行单次与重复输入。消费端接受 232 组，拒绝 128 组，4,986 次有序和倒序采样一致。显式输入只代表一次可重复的预览。无可见性结果、缺失挂点和不同的完成写入仍需宿主证据。
 
@@ -104,7 +104,7 @@ python tools/attachment_scenario_trace.py <scene.sc2.json> <events.json> --effec
 - SC2 的一个蒙皮可复用含其他变体的 DVAF。按 [SimpleMotion 绑定](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/SkeletonAnimation/SimpleMotion.cpp#L21-L28)和[骨架遍历](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/SkeletonAnimation/SkeletonAnimation.cpp#L29-L54)，每个关节只查找同 UID 的轨道。显示名不参与。导出器按关节原序写入 `skins[].extras.wotbJointUids`。仅在所有片段拥有者均有完整清单且均写入了通道时，`wotbMotionBinding.schema=2` 才附上对应的 `skins` 索引。消费端可据此重建每条轨道的全部目标并反查实际写入。同一源、速率、回卷和时间表才能共享片段。
 - 完整骨架之外的轨道仍保留 UID、路径和空目标。未取样轨道含非有限值时另列 `nonFiniteOutside`，不得写入访问器。命中当前骨架的非法数值、重复 UID、尺寸不符、乱序时间、未知压缩或标记都拒绝。旧清单沿用 schema 1，缺失目标继续计入受限项。
 - 按 [DVAC 通道布局](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Animation/AnimationBinaryFormat.md)先校验 DVAF 长度和 CRC，再读目标、维度和插值。缩放在 v1 使用一维标量，在 v2 使用三维向量。只将标量复制到 XYZ。WGC 11.22.0.30_7407179 的 561 个本地动画文件中，551 份为 v1，10 份 v2 的 85 条缩放轨道均显式标注三维。拒绝其他版本或维度组合。
-- 仅对同一实体、同一事件、无延迟、顺序明确的动作 15 后接一次动作 6，预览的 `wotbAttachmentMotion` 才在起点写入 `frameOffset`，或在片段结束回调写入 `restartFrame`。二者是片段内秒数，须小于片长。重入以最近一次启动为准，片尾循环只播放剩余区间。被外部实体启动时按目标绑定重启点。独立定位、相反顺序、交叉的片段与序列回调、另有脚本写入的组合不按此规则折叠。离线事件轨迹仍保留两条命令。
+- 对同一实体、同一事件、无延迟、顺序明确的动作 15 后接一次动作 6，预览的 `wotbAttachmentMotion` 才在起点写入 `frameOffset`，或在片段结束回调写入 `restartFrame`。二者是片段内秒数，须小于片长。重入以最近一次启动为准，片尾循环只播放剩余区间。被外部实体启动时按目标绑定重启点。独立定位、交叉的片段与序列回调、另有脚本写入的组合不按此规则折叠。离线事件轨迹仍保留两条命令。
 - 定时器只能由已映射且执行完毕的 Custom 队列证明。逐实体、逐事件入口核对实际到达记录。不能由一个脚本的成功替其他挂载、未清空队列、手动闹钟或失败的 Added 分支解除限制。
 
 ### 发射与重入
@@ -114,3 +114,15 @@ python tools/attachment_scenario_trace.py <scene.sc2.json> <events.json> --effec
 - 材质取样器按 [RHI 地址及过滤枚举](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Render/RHI/rhi_Type.h#L413-L431)和[字段布局](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Render/RHI/rhi_Type.h#L621-L645)解码。独立保留重复、边界、镜像、放大、缩小与 mip 过滤。网格图集按 `mesh-particle-materials-vp.sl` 的相邻帧 UV 分开取样，片元阶段先混合再乘独立遮罩。
 - 仅当点源父粒子静止、单次出生、子粒子继承位置且内层无需再循环时，`parentBurst.sameTick=true`。父粒子在[生成时写入初始大小并追加子发射组](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L947-L957)。同一次遍历中子组已更新一步，首次发射对应父粒子零岁。保留父尺寸的独立曲线。
 - 对整数速率、固定大小的挂点和常量局部简化力，`socketForces` 保存发射频率和 60 Hz 的最小公倍频及该时间网格上转到模型坐标的力向量。仅在关节方向变化时需要此表。一个粒子用自己的出生时刻索引后续积分步，不能持续使用出生瞬间的方向。单行最多 2,048 个向量。有限动画结束后，只有明确清空、上一批生命周期已经结束且挂点已保持最终姿态时才允许复用后续窗口。无限运动、变速率叠加旋转局部力和变化缩放保持受限。
+
+## 一次启动、持续播放与自转发
+
+- 另一个可独立表达的顺序是同一实体仅在 Added 时先无限启动（动作 6、次数 −1），随即执行一次定位（动作 15）。定位发生在已启动的片段内。第一轮从指定秒值开始，此后每轮从零开始。导出为 `repeats=1`、`frameOffset` 和 `restartFrame=0`，沿用已有的截止时刻、倍率与重入逻辑。例如 FV4005 涂装的三个车库片段在首次启动时定位到第 3 秒。非自目标、延迟、其他回调、含脚本、超过片长或缺少必要的顺序信息时不应用此规则。
+- 动作 10 的闭合循环只在挂件本身展开。Added 延迟 X 秒向同一组件派发事件，事件在相同延迟后再次派发自身。两轮须有相同的完整运动目标、启动时刻和次数，重复开关须显式重置并重放首次的延迟选择。拒绝脚本、粒子、其他事件源、未决指令、不同周期、歧义和回调。写入 `wotbAttachmentRelayPeriod=X`，保留首段和一次展开的重复段。消费端在第 2X 秒起回到区间 [X, 2X)，仅重映射本部件的骨骼与显隐。只在 Added 触发的子开关保持最后状态。纯变换空叶分支与可展示的兄弟同在时，保留其显隐轨，不把缺几何或缺粒子的实体当作占位。生日 9 的首个子切换在 1.05 秒，主分支在 1.5、18.5、20 秒切换，37 秒与 74 秒重入第二段。
+- [ActionComponent 显式启动](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ActionComponent.cpp#L468-L483)设置重复次数后先停止再启动。[停止默认立即清空](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Components/ParticleEffectComponent.h#L36)，[事件处理](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Scene3D/Systems/ParticleEffectSystem.cpp#L343-L349)重置计数。首次发射前、源重复上限为 `0xffffffff`、没有历史窗口时，同刻显式启动按队列最后一次设置生效。已有更早的出生历史或需要未支持的脚本输入时仍保留诊断。
+
+## 有限发射曲线与风场
+
+- WGC 11.22.0.30 的 `0x70e37c–0x70e3bc` 先推进时钟，`0x70e519–0x70e622` 在起点之后、终点以内采样。仅对零起点、无预热、无运动挂点的单次有限普通粒子，`ambientParticles` 可成对写入 `countSegments` 与 `countVariationSegments`。每条曲线最多 64 键，以层内秒值为横坐标，键为时间、值、左键的两条切线，`hold` 表示保持。常量一侧也必须有键。线性段使用割线斜率。未确认的外部调制、随机键、重时刻键和过大窗口维持受限。
+- `count` 与 `countVariation` 给出各自三次贝塞尔控制点绝对值上界。窗口至多 1,024 秒，两上界之和乘窗口时长至多 8,192。它们用于校验容量。每个完整步按 `(number(t) + numberVariation(t) × draw) / 60` 更新余量。按 `0x70e673–0x70e69f` 向零截断并扣除带符号整数，只生成正数个粒子。中间值可小于零。预览用确定性抽取序列，无法恢复原局随机状态。TeslaGun 的 Lightning 在车库、战斗、殉爆和撞击预览中各产生 6 个实例，出生步为 1、2、3、5、7、11。击杀预览的循环上下文和四个读取车速的图层仍需复核。
+- 对活动力全部为已支持风场的普通层，保留 `frequencyWinds`、`forceCycle` 和出生色。稳态可以预热。短窗仅在效果重启清空、无预热、没有跨周期存活时用单窗 `layerLoop`，终点即 `finish`，不追加下一次发射。无效力、混合力和过长寿命仍拒绝。固定精灵的常量三维尺寸按平面两轴各保留一个键。三次曲线末键后没有新区间，允许末键标为保持，内部保持段仍不降为连续插值。

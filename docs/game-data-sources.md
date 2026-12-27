@@ -1016,7 +1016,7 @@ WGC `11.22.0.30_7407179` 补充核对。动作文件按 SC2 的相对 `motion.fi
   单实例（`count = 1/life`），避免共享 shader 的力积分步数爆炸；`isLong` 与简化力/
   常力同时出现时保留拉伸。
 - **速率曲线**：`number` 的 `PropertyLineKeyframes`（`ParticlePropertyLine.h`）按线性
-  关键帧积分取时间平均；引擎的 5 元关键帧尾随切线仍按线性插值，不是 step。
+  关键帧积分取时间平均。该地图路径对 5 元键使用线性近似。挂件单次窗口另按左键双切线取样，见[有限发射曲线](attachment-action-queue.md#有限发射曲线与风场)。
   `[0, "game_time", …]` 动态速率没有确定的回放时钟语义，仍不导出。
 - **力**：`simplifiedForces` 的单条常向量 + 可选 `forceOverLife` 标量曲线映射到
   `simpleForce`（axes + overLife）。世界重力按客户端 `down * value.x`
@@ -1150,7 +1150,7 @@ Steam 11.22.0 `pe.attachementToJoint` 按 UID 查找直接父实体骨骼。客�
 
 #### 特斯拉炮网格粒子
 
-Steam 11.22.0 `TeslaGun.sc2` 在 `TankAliveInBattle` 分支使用 `Glow_sphere_battle`、`Glow_cylinder_battle` 及 8 个 `Glow_3_battle` 发射器（SCG 264/267/318/319，共 20 个网格层），写入 `ambientMeshParticles`。网格变换按 `MeshParticlesGroupIterator::GetCurrentTransform` 使用 Y 朝向的 `(Z, X, Y)` 基底并在粒子旋转前应用作者枢轴；充能按三次曲线增亮，随后按源事件切换持续发光。`mesh-particle-materials` 用原贴图 UV、背面剔除与深度测试，模式 8 用 `One / OneMinusSrcAlpha`。WotbTools 无车库默认播放战斗待机、有车库默认车库分支，手动状态优先。另有 4 个读 `vehicle_speed` 的闪光层与短时 `Lightning` 层保留于效果索引。
+Steam 11.22.0 `TeslaGun.sc2` 在 `TankAliveInBattle` 分支使用 `Glow_sphere_battle`、`Glow_cylinder_battle` 及 8 个 `Glow_3_battle` 发射器（SCG 264/267/318/319，共 20 个网格层），写入 `ambientMeshParticles`。网格变换按 `MeshParticlesGroupIterator::GetCurrentTransform` 使用 Y 朝向的 `(Z, X, Y)` 基底并在粒子旋转前应用作者枢轴；充能按三次曲线增亮，随后按源事件切换持续发光。`mesh-particle-materials` 用原贴图 UV、背面剔除与深度测试，模式 8 用 `One / OneMinusSrcAlpha`。WotbTools 无车库默认播放战斗待机、有车库默认车库分支，手动状态优先。4 个读取 `vehicle_speed` 的闪光层保留于效果索引。短时 `Lightning` 在可证的单次窗口输出[成对发射曲线](attachment-action-queue.md#有限发射曲线与风场)，需消费端支持后再启用新包。
 
 #### 特斯拉炮固定精灵方向
 
