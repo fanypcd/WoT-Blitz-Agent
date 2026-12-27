@@ -110,6 +110,111 @@ def test_diagnostic_entity_ids_leave_scenes_without_skins_alone():
     assert stable_source_entities({"preset": "plain"}) == {"preset": "plain"}
 
 
+def test_hangar_only_never_changes_battle_and_keeps_legacy_scene_zero():
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        _verify_scopes(pathlib.Path(directory))
+
+
+def _switch_graph():
+    from test_attachment_action_queue import commands, connect, fn, literal
+    nodes = commands(
+        ("enter", "Event", {"ScenarioEventNode.eventName": "Added"}),
+        ("switch", "Branch", {}),
+        ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+        ("yes", "Function", fn("ActivateState", state=literal("int64", 1))),
+        ("no", "Function", fn("ActivateState", state=literal("int64", 0))))
+    connect(nodes, "enter", "event", "switch", "exec")
+    for pin, name in [("true", "yes"), ("false", "no")]:
+        connect(nodes, "switch", pin, name, "exec")
+        connect(nodes, "self", "entity", name, "entity")
+    return nodes
+
+
+def _holder(nodes):
+    return {"#sceneComponents": {"0": {"ssc.scripts": {"script": {"nodes": nodes}}}},
+            "#hierarchy": [{"name": "hull", "components": {
+                "0": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "script"},
+                "1": {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                      "ssc.state0": "default", "ssc.state1": "equipped"}}}]}
+
+
+def test_material_predicate_requires_a_bound_player_and_keeps_destruction_distinct():
+    from attachment_preview_actions import attachment_actions, apply_attachment_preview, preview_states
+    from attachment_preview_scenario import PresetScope
+    from test_attachment_action_queue import commands, connect, fn, literal
+    nodes = _switch_graph()
+    nodes.update(commands(
+        ("scene", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentScene"}),
+        ("tank", "Function", {**fn("GetPlayerTankComponent"), "scenarioFunctionNode.className": "Scene"}),
+        ("config", "Function", {**fn("GetAppliedSkinMaterialConfigName"),
+                                 "scenarioFunctionNode.className": "TankComponent"}),
+        ("compare", "Function", {**fn("Compare"), "scenarioFunctionNode.className": "String",
+                                  "defaults": {"2": literal("String", "Second")}}),
+        ("dead", "Event", {"ScenarioEventNode.eventName": "Custom",
+                           "defaults": {"Event Name": literal("String", "TankDeadInBattle")}})))
+    for edge in [("scene", "scene", "tank", "scene"), ("tank", "result", "config", "tank"),
+                 ("config", "result", "compare", "1"), ("compare", "result", "switch", "condition"),
+                 ("dead", "event", "no", "exec")]:
+        connect(nodes, *edge)
+    body = _holder(nodes)
+    assert "" in attachment_actions(body)[1]
+    scope = PresetScope("Second", {})
+    assert "destroyed" in preview_states(body, preset=scope)
+    actions, pending = attachment_actions(body, preset=scope)
+    assert not pending
+    switch = body["#hierarchy"][0]["components"]["1"]
+    apply_attachment_preview(body, actions, ())
+    assert switch["ssc.activeState"] == 1
+    apply_attachment_preview(body, actions, ("TankDeadInBattle",))
+    assert switch["ssc.activeState"] == 0
+    assert attachment_actions(body, preset=PresetScope("second", {}))[0][0].switch_index == 0
+    nodes["tank"]["node"]["scenarioFunctionNode.className"] = "Other"
+    assert "" in attachment_actions(body, preset=scope)[1]
+
+
+def _verify_scopes(tmp_path):
+    import json
+    from unittest.mock import patch
+    from export_tank_camouflage import export_preset
+
+    slot = {"name": "holder", "transform": {"position": [0, 0, 0], "quaternion": [0, 0, 0, 1],
+                                            "scale": [1, 1, 1]}}
+    from test_attachment_action_queue import commands, connect, fn, literal
+    nodes = _switch_graph()
+    nodes.update(commands(("query", "Function", fn("FindChildByName", name=literal("String", "prop")))))
+    connect(nodes, "self", "entity", "query", "entity")
+    connect(nodes, "query", "result", "switch", "condition")
+    scene = _holder(nodes)
+    scene["#dataNodes"] = [{"configArchive_0": {"configName": "paint"}}]
+    scene["#hierarchy"][0]["components"]["2"] = {"comp.typename": "NewSlotComponent", "slots": {"0": slot}}
+    scene["#hierarchy"].append({"name": "turret", "#hierarchy": [{"name": "prop"}]})
+    look = {"preset": "paint", "customEntities": {"holder": {"item": "prop", "hangarOnly": True}}}
+    parts = {"prop": {"Path": "~res:/prop.sc2"}}
+    for name in ("prop.sc2.dvpl", "prop.scg.dvpl"):
+        (tmp_path / name).touch()
+    installed = []
+
+    def render(source, glb, *_args, **_kwargs):
+        if source.name == "body.sc2.dvpl":
+            installed.append(_kwargs["scene"]["#hierarchy"][0]["components"]["1"]["ssc.activeState"])
+        return [glb.node(source.name)], {"meshes": 1, "tex_fail": []}, None
+
+    with (patch("export_tank_camouflage.scene_at", return_value={"#hierarchy": []}),
+          patch("export_tank_camouflage.export_visual", side_effect=render),
+          patch("export_attachment_particles.export_attachment_particles", return_value=([], [], {}))):
+        result = export_preset(tmp_path, tmp_path, tmp_path / "body.sc2.dvpl", scene, look, parts)
+    assert result["previewStates"]["battle"]["scene"] == 0
+    assert result["previewStates"]["garage"]["scene"] == 1
+    assert installed == [0, 1]
+    assert not result["partial"] and result["states"] == {"hull": 0}
+    data = (tmp_path / "model.glb").read_bytes()
+    doc = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])
+    for index, names in enumerate([["body.sc2.dvpl"], ["body.sc2.dvpl", "prop.sc2.dvpl"]]):
+        root, = doc["scenes"][index]["nodes"]
+        assert [doc["nodes"][i]["name"] for i in doc["nodes"][root]["children"]] == names
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

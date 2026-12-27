@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import struct
 
 import numpy as np
@@ -236,12 +236,15 @@ def collect_map_motion(directory, entities, instances, groups, component, varian
                         raise ValueError("motion is under an unsupported state switch")
             render = component(entity, "RenderComponent")["rc.renderObj"]
             clipfile = motion.get("motion.filepath")
-            if not isinstance(clipfile, str) or Path(clipfile).suffix.lower() != ".anim":
+            if (not isinstance(clipfile, str) or PureWindowsPath(clipfile).anchor
+                    or Path(clipfile).suffix.lower() != ".anim"):
                 raise ValueError("unsupported motion descriptor")
-            packed = directory / (clipfile + ".dvpl")
-            resolved = packed.resolve()
-            shared = (directory.parent / "00_global_content").resolve()
-            if not (resolved.is_relative_to(directory.resolve()) or resolved.is_relative_to(shared)):
+            packed = (directory / (clipfile + ".dvpl")).resolve()
+            # Resolve the file, not a shared-directory symlink as its own
+            # trust root. Only authored relative references can select it.
+            maps = directory.parent.resolve()
+            roots = (directory.resolve(), maps / "00_global_content", maps / "00_shared_content")
+            if not any(packed.is_relative_to(root) for root in roots):
                 raise ValueError("motion path leaves the scene and its shared resources")
             skeleton = component(entity, "SkeletonComponent") or {}
             if skeleton.get("jointsCount") == 1 and all(

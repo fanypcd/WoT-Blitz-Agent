@@ -957,6 +957,8 @@ WotbTools 极致画质捕获主相机场景色和深度，并保留镜像相机�
 
 #### 地图动作、事件和动态雾
 
+WGC `11.22.0.30_7407179` 补充核对。动作文件按 SC2 的相对 `motion.filepath` 读取，限定在场景本身及同一地图目录下的 `00_global_content`、`00_shared_content`。绝对路径、越界和同名前缀目录均拒绝。55 个地图登记共用 36 份场景，全部重导后仅 `13_pliego_pl` 的场景 GLB 改变。其两处风车和四艘木船的两种状态引用后一个共享目录，共补入 10 个片段。36 份场景共 272 条运动调度，另有 22 条共享控制或不支持触发的诊断。车库复用同一进场机制，详见[车库场景导出](tank-garage-client-re.md)。
+
 数据来自 Steam `11.22.0.1379_7407169 release/11.22.0 WOTB_Win7`，由 `tools/export_map_motion.py`、`tools/export_map_battle_motion.py`、`tools/export_map_dynamic_fog.py`、`tools/export_map_nested_particles.py` 与 `tools/export_map_mesh_particles.py` 随 `tools/export_map_glb.py` 写入 24 个 `map/*/scenery.glb`（已随 2026-12-07 三个 `11.22.0{,_1,_2}-20261207-native-flow1` release 上线）。
 
 - **进场骨骼动作（`export_map_motion.py`）**：诺曼底与矿山各有四个使用单根硬绑定的进场飞机网格。SC2 的启动动作指定实体、时间和重复数，SCG 的 `EVF_HARD_JOINTINDEX` 与批次绑定表必须完整一致，DVAF 按根关节 UID 选择对应的位移、四元数和比例轨道。输出 glTF 动画及 `scenes[0].extras.mapMotions`，记录 clip、持续时间、播放速率、触发延时、重复数和完成复位（重复数 0 表示循环）。渲染端直接由时间轴采样，回退到触发前时恢复原静态姿态；地图预览用打开场景时刻模拟开战，回放开战事件以实际记录的 period 3 为准。

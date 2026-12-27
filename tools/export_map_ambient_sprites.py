@@ -1043,30 +1043,65 @@ def _battle_one_shot_layer(layer, emitter, duration, *, simulate_single=False, r
     return sprite, True
 
 
-def _scene_loop_layer(layer, emitter, duration):
-    """A scene effect clears its groups each time the complete effect restarts."""
+def _rate_loop(layer, duration, *, clear_on_restart=False):
+    """Return the local emission clock. Only a cleared group can truncate a longer loop."""
     if layer.get("isLooped") is not True or layer.get("isSingle") is not False:
         return None
     finish = layer.get("loopEndTime")
     gap = layer.get("deltaTime")
     gap_variation = layer.get("deltaVariation")
     active_variation = layer.get("loopVariation")
-    if (not all(_finite(v) and v >= 0 for v in (finish, gap, gap_variation, active_variation))
-            or not 0 < finish <= duration <= 1024):
+    start, end = layer.get("startTime"), layer.get("endTime")
+    if (not all(_finite(v) and v >= 0 for v in (start, end, finish, gap, gap_variation, active_variation))
+            or not start < end <= duration <= 1024 or finish <= start
+            or (finish > duration and not clear_on_restart)):
+        return None
+    return {"finish": min(finish, duration), "gap": gap, "gapVariation": gap_variation,
+            "activeVariation": active_variation}
+
+
+def _scene_loop_layer(layer, emitter, duration):
+    """A scene effect clears its groups each time the complete effect restarts."""
+    loop = _rate_loop(layer, duration)
+    if loop is None:
         return None
     sprite, rate = _battle_one_shot_layer({**layer, "isLooped": False}, emitter, duration)
     if not rate:
         return None
     # `layerLoop` reuses the one-shot particle payload per loop. Forces and
-    # over-life curves stay valid; pivot/stretch/birth-tint fields require
-    # mapSingleCycle in the consumer schema, so the loop approximation drops
-    # those three presentation-only terms (the loop itself stays authored).
+    # over-life curves, pivot and velocity-aligned facing stay valid. Birth
+    # tint still requires the native one-shot birth sequence.
     sprite.pop("mapSingleCycle")
-    for key in ("pivot", "birthTint", "stretchVelocity"):
-        sprite.pop(key, None)
-    sprite["layerLoop"] = {"finish": finish, "gap": gap, "gapVariation": gap_variation,
-                           "activeVariation": active_variation}
+    sprite.pop("birthTint", None)
+    sprite["layerLoop"] = loop
     return sprite
+
+
+def _rate_window(entry, layer, repeats, segmented, *, clear=False):
+    """A short emission period can be independent of a long effect or particle life."""
+    if repeats is None and not segmented and (layer.get("isLooped") is not False or "endTime" not in layer):
+        return
+    start = layer.get("startTime", 0.)
+    finish = layer.get("endTime", entry["duration"])
+    if not _finite(start) or not _finite(finish):
+        return
+    end = min(finish, entry["duration"])
+    life = entry["life"] + entry["lifeVariation"]
+    if repeats is not None:
+        entry["repeatCount"] = repeats
+    elif not segmented:
+        # An indefinitely repeating effect can still have a non-looping
+        # layer. Reuse its slots only if they expire before their next birth.
+        if (entry.get("countVariation")
+                or not 0 <= start < end < entry["duration"] or life > entry["duration"]
+                or (end - start) * entry["count"] < 1):
+            return
+    if 0 < end - start <= life:
+        entry["spawnWindow"] = [float(start), float(end)]
+        if repeats is None and clear is True:
+            entry["clearOnRestart"] = True
+    elif repeats is not None and end > start:
+        entry["birthWindow"] = [float(start), float(end)]
 
 
 def _scene_rate_layer(layer, emitter, duration, *, looping):
@@ -1104,8 +1139,7 @@ def _scene_rate_layer(layer, emitter, duration, *, looping):
         work, emitter, duration, simulate_single=single, replenish_single=True)
     if sprite is None:
         return None, False
-    for key in ("mapSingleCycle", "birthWindow", "singleParticle", "singleReplenish",
-                "pivot", "birthTint", "stretchVelocity"):
+    for key in ("mapSingleCycle", "birthWindow", "singleParticle", "singleReplenish", "birthTint"):
         sprite.pop(key, None)
     if single:
         life = sprite.get("life")
@@ -1480,6 +1514,9 @@ def export_scene_ambient_sprites(
                         "duration": duration,
                         "lod": {"distances": distances, "active": layer["activeLODS"]},
                     }
+                    if (not battle_start and not one_shot and not layer.get("isSingle")
+                            and "birthWindow" not in entry and "layerLoop" not in entry):
+                        _rate_window(entry, layer, None, False, clear=effect.get("pe.clearOnRestart"))
                     if basis is not None and not _is_identity_quat(basis):
                         entry["basis"] = basis
                     if variant is not None:

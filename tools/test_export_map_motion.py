@@ -78,6 +78,21 @@ def _collect(scene, group):
 
 
 class MapMotionTest(unittest.TestCase):
+    def test_explicit_shared_motion_reference_stays_in_a_declared_resource_tree(self):
+        for path in ("../00_shared_content/models/part.anim", "../00_global_content/part.anim", "local/part.anim"):
+            scene, _, _ = _scene()
+            scene["#hierarchy"][0]["#hierarchy"][0]["components"]["1"]["motion.filepath"] = path
+            motions, skipped = _collect(scene, _group())
+            self.assertEqual(skipped, {})
+            self.assertEqual(set(motions), {MAIN_PATH})
+        for path in ("../00_shared_content/../../part.anim", "../00_shared_content_other/part.anim",
+                     "../other/part.anim", "C:/other/part.anim", "/other/part.anim"):
+            scene, _, _ = _scene()
+            scene["#hierarchy"][0]["#hierarchy"][0]["components"]["1"]["motion.filepath"] = path
+            motions, skipped = _collect(scene, _group())
+            self.assertIn(MAIN_PATH, skipped)
+            self.assertFalse(motions)
+
     def test_clips_use_native_uid_and_emit_standard_gltf_channels_under_world_mount(self):
         scene, _, _ = _scene()
         motions, skipped = _collect(scene, _group())

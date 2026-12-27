@@ -1220,6 +1220,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                   capture_phase: bool = False, skip_missing_base: bool = False,
                   attachment_skin: bool = False,
                   attachment_switches: dict[int, list] | None = None,
+                  attachment_fades: dict[int, list] | None = None,
                   track_damage: bool = False,
                   scg_path: pathlib.Path | None = None,
                   geo: Geometry | None = None,
@@ -1454,6 +1455,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 if not isinstance(uid, str) or not uid:
                     raise ValueError(f"Missing joint uid: {name}/{key}")
                 uids.append(uid)
+            if len(set(uids)) != len(uids):
+                raise ValueError(f"Duplicate joint uid: {name}")
             base = np.eye(4) if m is None else m
             for idx, (key, joint) in enumerate(ordered):
                 parent = parents[idx]
@@ -1475,6 +1478,10 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
             skin_index = glb.skin(joint_nodes,
                                   np.stack([(inv @ unbake).T.ravel() for inv in inverse_binds]),
                                   skeleton=joint_nodes[roots[0]])
+            # Keep the complete source order, including joints without a DVAF
+            # track. A consumer can reconstruct SimpleMotion::BindSkeleton
+            # independently of the emitted animation channels.
+            glb.skins[skin_index]["extras"] = {"wotbJointUids": uids}
             skeleton_children = [joint_nodes[i] for i in roots]
             if not matrix_is_identity(base):
                 # Animation tracks replace joint-local TRS. Keep the entity
@@ -1489,6 +1496,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 "joints": {uid: joint_nodes[i] for i, uid in enumerate(uids)},
                 "skin": skin_index,
                 "motion": motion,
+                "playbackRate": comps["MotionComponent"].get("motion.playbackRate", 1.),
+                "rewindOnFinish": comps["MotionComponent"].get("simpleMotion.rewindOnFinish", False),
             }
             stats.setdefault("attachmentSkins", []).append(skin_record)
             stats["attachment_skin_joints"] = stats.get("attachment_skin_joints", 0) + len(joint_nodes)
@@ -1562,6 +1571,9 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 if skin_index is not None and joints is not None:
                     glb.nodes[batch_node]["skin"] = skin_index
                     skinned_batches += 1
+                if cues := (attachment_fades or {}).get(id(e)):
+                    glb.nodes[batch_node].setdefault("extras", {})["wotbMaterialFade"] = {
+                        "schema": 1, "cues": cues}
                 mesh_nodes.append(batch_node)
                 if capture_phase:
                     # The native wave reads vertex Y before static transforms

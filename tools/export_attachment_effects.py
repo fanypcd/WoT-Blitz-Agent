@@ -39,7 +39,7 @@ def animation_clip(payload: bytes) -> dict:
     if len(payload) < 24:
         raise ValueError("Truncated animation clip")
     magic, version, crc, length, duration, tracks = struct.unpack_from("<4sIIIfI", payload)
-    if (magic != b"DVAF" or version != 1 or length != len(payload) - 16
+    if (magic != b"DVAF" or version not in (1, 2) or length != len(payload) - 16
             or crc != zlib.crc32(payload[16:]) or not math.isfinite(duration) or duration < 0):
         raise ValueError("Invalid DVAF version, size, CRC or duration")
     return {"duration": duration, "trackCount": tracks}
