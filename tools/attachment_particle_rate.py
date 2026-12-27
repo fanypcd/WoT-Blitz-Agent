@@ -32,13 +32,19 @@ def _rate_curve(raw, segments):
     return bound, curve
 
 
-def finite_rate(layer, duration, segments):
+def finite_rate(layer, duration, segments, constant_forces):
     """Retain layer-time curves; scalar counts only bound instance allocation."""
     start, end = layer.get("startTime", 0.), layer.get("endTime")
     if (layer.get("layerType") != "particles" or layer.get("isSingle") is not False
             or layer.get("isLooped") is not False or layer.get("numberDistanceVariation")
             or not _finite(start) or start != 0 or not _finite(end) or not _finite(duration)
             or not 1 / 60 <= end <= min(1024, duration)):
+        return None
+    # The constant-force path bypasses wind decoding. A curve layer may
+    # use it only when it represents every active source force, in order.
+    active = [f for f in layer.get("forces") or () if f.get("forceIsActive") is not False]
+    if (len(active) != len(constant_forces)
+            or any(f.get("forceType") not in ("drag", "grav") for f in active)):
         return None
     rate = _rate_curve(layer.get("number"), segments)
     variation = _rate_curve(layer.get("numberVariation", 0.), segments)
@@ -50,16 +56,16 @@ def finite_rate(layer, duration, segments):
 
 
 def steady_wind(layer, duration, prewarm):
-    """Reuse the map wind evaluator only for a complete wind-only stack."""
+    """Only an explicit, bounded birth window can clear all slots on restart."""
     start, end, count = layer.get("startTime", 0.), layer.get("endTime"), layer.get("number")
     life, spread = layer.get("life"), layer.get("lifeVariation", 0.)
-    if (not _finite(duration) or duration <= 0 or not _finite(prewarm) or prewarm < 0
+    if (not _finite(duration) or not 0 < duration <= 1024 or not _finite(prewarm) or prewarm != 0
             or not _finite(life) or life <= 0 or not _finite(spread) or spread < 0 or life + spread > 6):
         return None
     if (layer.get("layerType") != "particles" or layer.get("isSingle") is not False
             or layer.get("isLooped") is not False or not _finite(start) or start != 0
-            or not _finite(end) or not 1 / 60 <= end <= duration
-            or not _finite(count) or count <= 0 or count * (life + spread) > 8192
+            or not _finite(end) or end < 1 / 60 or end >= duration or end + life + spread > duration
+            or not _finite(count) or count <= 0 or end * count > 8192 or count * (life + spread) > 8192
             or not _finite(layer.get("numberVariation", 0.)) or layer.get("numberVariation")
             or layer.get("numberDistanceVariation") or layer.get("simplifiedForces")):
         return None
@@ -80,16 +86,10 @@ def steady_wind(layer, duration, prewarm):
             and all(_finite(v) and v >= 0 for v in size)):
         # Constant vector, not a keyframe archive. Keep each axis separate.
         result["sizeOverLife3ds"] = [2, *([[1, v, 0.]] for v in size)]
-    payload = {"frequencyWinds": winds, "forceCycle": duration}
-    if end < duration:
-        # One window per cleared effect, not a recurring sub-layer. The loop
-        # sampler stops at finish before it could reset the emission window.
-        if (prewarm or duration > 1024 or end * count > 8192
-                or end + life + spread > duration):
-            return None
-        payload["birthWindow"] = [0., end]
-        payload["layerLoop"] = {"finish": end, "gap": 0., "gapVariation": 0., "activeVariation": 0.}
-    return result, payload
+    # forceCycle only wraps force evaluation. Emit one bounded window per
+    # cleared effect; no particle survives into the next cycle.
+    return result, {"frequencyWinds": winds, "forceCycle": duration, "birthWindow": [0., end],
+                    "layerLoop": {"finish": end, "gap": 0., "gapVariation": 0., "activeVariation": 0.}}
 
 
 def bind_rate_tint(rate, layer):

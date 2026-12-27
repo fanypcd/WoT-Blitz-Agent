@@ -35,7 +35,7 @@ def wind_layer():
             "dragForceInfinityRange": True, "killParticles": False, "forceWindFreq": 0., "forceWindBias": 0.,
             "forceDirection": [0., 1., 0.], "dragForceLine": [1., 0., 0.], "startTime": 0., "endTime": 15.,
             "turbulenceLine": 3., "windTurbulenceFrequency": 0., "isVelocityTurbulence": False}
-    return {"endTime": 1000., "number": 3., "life": 1., "lifeVariation": 1.5, "velocity": 7.,
+    return {"endTime": 3., "number": 3., "life": 1., "lifeVariation": 1.5, "velocity": 7.,
             "sizeOverLife3ds": [.45, .7, 0.], "pivotPoint3d": [0., .25, 0.],
             "colorRandom": [2, *([[1, v, 0.]] for v in (.4, .6, 1., .8))], "alphaOverLife": 1.,
             "forces": [{"forceIsActive": False, "forceType": "drag"}, wind]}
@@ -67,21 +67,48 @@ class AttachmentParticleRateTest(unittest.TestCase):
         self.assertEqual(row["countVariationSegments"]["hold"], [1, 0])
         self.assertNotIn("countSegments", export({"number": 12.})[0][0])
 
-    def test_steady_wind_keeps_constant_size_pivot_and_seeded_color(self):
+    def test_scoped_curve_preserves_the_entire_active_force_stack(self):
+        wind = wind_layer()["forces"][-1]
+        drag = {**wind, "forceType": "drag", "dragForceLine": [.1, .1, .1], "turbulenceLine": 0.}
+        gravity = {**drag, "forceType": "grav", "dragForceLine": [1., 0., 0.]}
+        start = EffectStart(0., True, 1)
+        for sibling in (wind, {**wind, "forceType": "pointgr"}):
+            for relaxed in (True, False):
+                result = export({"forces": [drag, sibling, gravity]}, start=start, relaxed=relaxed)
+                self.assertEqual(result, ([], {"unsupported": 1}))
+        rows, stats = export({"forces": [drag, {**wind, "forceIsActive": False}, gravity]}, start=start)
+        self.assertEqual(stats, {"rendered": 1})
+        self.assertEqual([force["mode"] for force in rows[0]["constantForces"]], [1, 2])
+
+    def test_scalar_legacy_layer_retains_draws_but_accounts_for_a_dropped_wind_once(self):
+        wind = wind_layer()["forces"][-1]
+        drag = {**wind, "forceType": "drag", "dragForceLine": [.1, .1, .1], "turbulenceLine": 0.}
+        rows, stats = export({"number": 5., "forces": [drag, wind, wind]})
+        self.assertEqual(stats, {"rendered": 1, "approximate_particle_forces": 1})
+        self.assertEqual(rows[0]["constantForces"], [{"mode": 1, "power": [.1, .1, .1], "window": [0., 15.]}])
+        self.assertEqual(export({"number": 5., "forces": [drag, {**wind, "forceIsActive": False}]})[1],
+                         {"rendered": 1})
+
+    def test_full_wind_window_cannot_clear_previous_births_by_repeating_only_the_force_clock(self):
+        for duration, life, prewarm in [(1., 2., 0.), (1000., 1., 0.), (1000., 1., 15.)]:
+            layer = {**wind_layer(), "endTime": duration, "life": life, "lifeVariation": 0.}
+            with self.subTest(duration=duration, prewarm=prewarm):
+                result = export(layer, start=EffectStart(0., False), prewarm=prewarm, duration=duration, relaxed=False)
+                self.assertEqual(result, ([], {"unsupported": 1}))
+
+    def test_short_wind_keeps_constant_size_pivot_and_seeded_color(self):
         wind = wind_layer()
-        for prewarm in (0., 15.):
-            rows, stats = export(wind, start=EffectStart(0., False), prewarm=prewarm, duration=1000.)
-            self.assertEqual(stats, {"rendered": 1})
-            entry, = rows
-            self.assertEqual(entry["sizeOverLife"], [[0., .45]])
-            self.assertEqual(entry["sizeOverLifeY"], [[0., .7]])
-            self.assertEqual(entry["pivot"], [0., .25])
-            self.assertEqual(entry["birthTint"][0], [[0., .4]])
-            self.assertEqual(entry["birthTint"][3], [[0., 1.]])
-            self.assertEqual(entry.get("prewarm", 0.), prewarm)
-            self.assertEqual(entry["forceCycle"], entry["duration"])
-            self.assertEqual(entry["frequencyWinds"][0]["turbulence"], 3.)
-            self.assertFalse({"spawnWindow", "birthWindow", "repeatCount"} & entry.keys())
+        rows, stats = export(wind, start=EffectStart(0., False), duration=1000.)
+        self.assertEqual(stats, {"rendered": 1})
+        entry, = rows
+        self.assertEqual(entry["sizeOverLife"], [[0., .45]])
+        self.assertEqual(entry["sizeOverLifeY"], [[0., .7]])
+        self.assertEqual(entry["pivot"], [0., .25])
+        self.assertEqual(entry["birthTint"][0], [[0., .4]])
+        self.assertEqual(entry["birthTint"][3], [[0., 1.]])
+        self.assertEqual(entry["forceCycle"], entry["duration"])
+        self.assertEqual(entry["frequencyWinds"][0]["turbulence"], 3.)
+        self.assertEqual(entry["birthWindow"], [0., 3.])
         row = export({"colorRandom": wind["colorRandom"]})[0][0]
         self.assertEqual(row["birthTint"][3], [[0., .8]])
 
