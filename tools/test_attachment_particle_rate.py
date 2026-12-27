@@ -96,6 +96,29 @@ class AttachmentParticleRateTest(unittest.TestCase):
                 result = export(layer, start=EffectStart(0., False), prewarm=prewarm, duration=duration, relaxed=False)
                 self.assertEqual(result, ([], {"unsupported": 1}))
 
+    def test_legacy_constant_wind_cannot_lose_stop_or_restart(self):
+        plain = dict(wind_layer()["forces"][-1], turbulenceLine=0., forceWindBias=1.)
+        start = EffectStart(0., False)
+        for end, forces in ((1., [plain]), (.5, [plain]), (.5, [plain, plain])):
+            layer = {"number": 3., "life": 2., "endTime": end, "forces": forces}
+            with self.subTest(end=end, winds=len(forces)):
+                self.assertEqual(export(layer, duration=1., start=start, relaxed=False),
+                                 ([], {"unsupported": 1}))
+                rows, stats = export(layer, duration=1., start=start)
+                self.assertEqual(stats, {"rendered": 1, "approximate_wind_window": 1})
+                self.assertEqual(len(rows), 1)
+        # A legitimate finite legacy window already has both cutoff and reset.
+        layer = {"number": 3., "life": 2., "endTime": .5, "forces": [plain]}
+        rows, stats = export(layer, duration=3., start=start, relaxed=False)
+        self.assertEqual(stats, {"rendered": 1})
+        row, = rows
+        self.assertEqual(row["spawnWindow"], [0., .5])
+        self.assertTrue(row["clearOnRestart"])
+        # A one-shot effect has a separate lifetime. It is never a loop.
+        rows, stats = export(layer, duration=1., start=EffectStart(0., True, 1), relaxed=False)
+        self.assertEqual(stats, {"rendered": 1})
+        self.assertEqual(rows[0]["repeatCount"], 1)
+
     def test_short_wind_keeps_constant_size_pivot_and_seeded_color(self):
         wind = wind_layer()
         rows, stats = export(wind, start=EffectStart(0., False), duration=1000.)
