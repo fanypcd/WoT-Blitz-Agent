@@ -90,6 +90,19 @@ class ActivationPrefixTest(unittest.TestCase):
         self.assertEqual(trace["blocked"][0]["at"], 5.)
         self.assertEqual(trace["blocked"][0]["required"]["kind"], "draw")
 
+    def test_duplicate_script_ids_are_rejected_in_both_orders(self):
+        for original_first in (True, False):
+            args = sample()
+            components = args[0]["#sceneComponents"]
+            changed = deepcopy(components["0"]["ssc.scripts"]["main"])
+            changed["nodes"]["start"]["node"]["defaults"]["repeats"]["any.value"] = 2
+            components["1"] = {"ssc.scripts": {"main": changed}}
+            if not original_first:
+                args[0]["#sceneComponents"] = dict(reversed(components.items()))
+            before = deepcopy(args[-1])
+            bind_activation_prefix(*args)
+            self.assertEqual(args[-1], before)
+
     def test_rejects_incomplete_or_inconsistent_binding(self):
         for change in [
                 lambda a: a[3].clear(),

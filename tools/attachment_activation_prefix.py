@@ -1,6 +1,7 @@
 """Recover the first known clip on a return to an initially selected state."""
 from math import isfinite
 
+from attachment_preview_scenario import unique_script_ids
 from attachment_scenario_trace import ScenarioSession
 from export_attachment_motion import playback_clock
 from export_tank_camouflage import visit
@@ -71,6 +72,8 @@ def _prefix(original, scene, events, timelines, stats, animations, schedule):
 
     # The export copy has already selected the opening branch. Evaluate
     # from the untouched source so the Custom event sees its real inputs.
+    if not unique_script_ids(original):
+        return None
     session = ScenarioSession(original, (), clips=clips)
     owner = root["id"]
     signal = _single_signal(session, events)
@@ -96,7 +99,7 @@ def bind_activation_prefix(original, scene, events, timelines, stats, animations
     try:
         schedule = extras["wotbAttachmentMotion"]
         cue = _prefix(original, scene, events, timelines, stats, animations, schedule)
-    except (KeyError, TypeError, ValueError, RecursionError, OverflowError):
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
         return
     if cue:
         schedule[cue[0]] = cue[1]

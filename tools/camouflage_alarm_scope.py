@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from attachment_preview_actions import attachment_actions
-from attachment_preview_scenario import cosmetic_scenario_actions
+from attachment_preview_scenario import cosmetic_scenario_actions, unique_script_ids
 from attachment_scenario_trace import ScenarioSession
 from export_tank_glb import entity_components, nested, state_keep_children
 
@@ -88,9 +88,10 @@ def _selector_only(nodes):
 
 
 def _hidden(scene, actions, events, pending):
+    if not unique_script_ids(scene):
+        return False
     session = ScenarioSession(scene, ())
-    if len(session.bindings) != 2 or len(session.scripts) != sum(
-            len(c.get("ssc.scripts", {})) for c in scene["#sceneComponents"].values() if isinstance(c, dict)):
+    if len(session.bindings) != 2:
         return False
     # One selector and its immediate motion leaf, with no outside sender,
     # no Added handler on the receiver and no deferred switch command.
@@ -108,7 +109,7 @@ def _hidden(scene, actions, events, pending):
     active, kept = state_keep_children(switch, names)
     if not active or not kept or owner["name"] in kept or names.count(owner["name"]) != 1:
         return False
-    selected = False
+    selected = set()
     for action in actions:
         if (action.relay or action.ambiguous or action.activation or action.finish_owner or action.start_owner
                 or any(target is owner for target in action.targets)):
@@ -117,9 +118,11 @@ def _hidden(scene, actions, events, pending):
             if action.delay or not action.event:
                 return False
             if action.event in events:
-                if action.switch_index != switch["ssc.activeState"]:
+                # Both receivers see the same input. Their writes conflict
+                # even when both request the currently selected index.
+                if action.event in selected or action.switch_index != switch["ssc.activeState"]:
                     return False
-                selected = True
+                selected.add(action.event)
     # The selector may also receive a non-menu Custom event. Its name
     # must demonstrably select this same branch, never an unknown route.
     commands, _ = cosmetic_scenario_actions(scene, tuple(triggers), alarms=set())

@@ -7,6 +7,7 @@ from test_attachment_action_queue import commands, connect, literal, fn
 from test_attachment_scenario_trace import event, scene_for
 from attachment_preview_actions import Action, attachment_actions, preview_events
 from camouflage_alarm_scope import unreachable_motion_alarm
+from attachment_scenario_trace import ScenarioSession
 
 
 def custom(name):
@@ -62,6 +63,17 @@ class AlarmScopeTest(unittest.TestCase):
         self.assertEqual(scene, before)
         self.assertEqual(attachment_actions(scene, report_unsupported=True)[1],
                          {"", "TankAliveInBattle", "Alarm Clock"})
+
+    def test_same_state_written_by_two_receivers_is_still_a_conflict(self):
+        scene, parent, _, _ = fixture()
+        self.assertTrue(unreachable(scene))
+        parent["components"]["2"] = {"comp.typename": "ActionComponent", "0": {
+            "act.type": 8, "act.event": 2, "act.userEventId": "TankAliveInHangar",
+            "act.entityName": "*** Self ***", "act.delay": 0., "act.switchIndex": 0}}
+        result = ScenarioSession(scene, (), clips={}).run([
+            {"owner": parent["id"], "custom": "TankAliveInHangar", "at": 0.}], 0.)
+        self.assertIn("conflicting event receivers", result["blocked"][0]["reason"])
+        self.assertFalse(unreachable(scene))
 
     def test_delayed_or_external_commands_block_the_proof(self):
         scene, _, actor, _ = fixture()

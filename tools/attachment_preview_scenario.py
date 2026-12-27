@@ -21,6 +21,19 @@ class PresetScope:
             for node, _, _ in visit(root))
 
 
+def unique_script_ids(scene):
+    """Check before flattening scene components can hide a duplicate script."""
+    seen = set()
+    for component in scene["#sceneComponents"].values():
+        if not isinstance(component, dict):
+            continue
+        scripts = component.get("ssc.scripts", {})
+        if not isinstance(scripts, dict) or not seen.isdisjoint(scripts):
+            return False
+        seen.update(scripts)
+    return True
+
+
 def scenario_parents(scene):
     # The scene owns its top-level hierarchy. It may scope a child search but
     # has no entity id and cannot itself receive commands.
