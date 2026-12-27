@@ -81,21 +81,25 @@ def _joint_pose(skeleton, uid, clip, schedule):
     return pose
 
 
-def particle_socket_poses(scene, source, motion_starts, initial_transform):
+def particle_socket_poses(scene, source, motion_starts, initial_transform, *, joint_nodes=None, live=None):
     """Map effects under explicitly bound sockets to object-space pose samplers."""
     if motion_starts is None:
         return {}
     bindings = {}
     clips = {}
 
-    def collect(socket, base, relative=None):
+    def collect(socket, base, relative=None, joint=None):
         for child in nested(socket):
             components = entity_components(child)
             local = compose_static(relative, components.get("TransformComponent"))
             if "ParticleEffectComponent" in components:
                 bindings[id(child)] = (None if base is None else
                                        lambda at, base=base, local=local: base(at) if local is None else base(at) @ local)
-            collect(child, base, local)
+                if live is not None:
+                    live.pop(id(child), None)
+                    if base is not None and joint is not None:
+                        live[id(child)] = (joint, np.eye(4) if local is None else local)
+            collect(child, base, local, joint)
 
     def walk(parent, transform):
         for entity in nested(parent):
@@ -126,7 +130,13 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
                     sampler = lambda at, pose=pose, base=base: pose(at) if base is None else base @ pose(at)
                 except (KeyError, OSError, TypeError, ValueError):
                     pass
-                collect(socket, sampler)
+                # Only bind to the actual exported joint of this skeleton instance.
+                # A duplicate row cannot choose which joint owns the socket.
+                uid = row.get("jointUid")
+                owners = sum(isinstance(item, dict) and item.get("entityUid") == row.get("entityUid")
+                             for item in table.values())
+                joint = (joint_nodes or {}).get(id(entity), {}).get(uid) if isinstance(uid, str) else None
+                collect(socket, sampler if owners == 1 else None, joint=joint)  # no last-row wins
             walk(entity, base)
 
     walk(scene, initial_transform)

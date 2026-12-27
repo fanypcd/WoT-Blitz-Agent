@@ -1518,6 +1518,47 @@ def _finite_spawn_windows(entry: dict) -> list[dict]:
             for i in range(tracks)]
 
 
+def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scale):
+    """Stationary, continuously emitted billboards inheriting the live joint frame."""
+    if (binding is None or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
+            or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
+            or layer.get("inheritChangesScale") is not False or layer.get("particleOrientation") != 1
+            or layer.get("startTime") != 0 or layer.get("endTime") != entry["duration"]
+            or any(layer.get(k) for k in ("isLooped", "forces", "simplifiedForces", "applyGlobalForces"))
+            or any(entry.get(k) for k in ("speed", "speedVariation", "prewarm", "repeatCount", "countVariation"))
+            or not math.isclose(scale, 1., abs_tol=1e-6)):
+        return None
+    joint, local = binding
+    if rotation is not None:
+        local = local @ rotation
+    size = _uniform_scale(local)
+    if size is None:
+        return None
+    axes = local[:3, :3] / size
+    if not np.allclose(axes.T @ axes, np.eye(3), atol=1e-6) or np.linalg.det(axes) <= 0:
+        return None
+    # Translation is in joint-local units. Normalize the world basis only for
+    # particle dimensions, after applying the full local transform to the center.
+    center = local[:3, 3] + local[:3, :3] @ offset
+    basis = _matrix_quat(axes)
+    if basis is None or not np.isfinite(center).all():
+        return None
+    return joint, {**entry, "position": center.tolist(), "basis": basis, "ignoreWorldScale": True}
+
+
+def _owns_joint(nodes, branch, joint):
+    """A joint in another visibility branch cannot own this layer."""
+    if branch is None:
+        return True
+    pending = [branch]
+    while pending:
+        index = pending.pop()
+        if index == joint:
+            return True
+        pending.extend(nodes[index].get("children", ()))
+    return False
+
+
 def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
     """Bake object-space pose deltas for the explicit births of a finite rate layer."""
     window = entry.get("spawnWindow") or entry.get("birthWindow")
@@ -1559,6 +1600,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
                                 stripe_entries: list[dict] | None = None,
+                                live_socket_rates=False,
                                 ) -> tuple[list[dict], list[dict], dict]:
     """Return normalized particle entries and diagnostics for one attachment SC2."""
     emitters = {}
@@ -1576,7 +1618,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
     # with an explicit schedule for scene Added.
     relaxed = preview_starts is None or static_preview or allow_legacy_approximation
     bindings = _particle_joint_bindings(scene, joint_nodes) if joint_nodes is not None else {}
-    sockets = particle_socket_poses(scene, source, motion_starts, initial_transform)
+    live_sockets = {}
+    sockets = particle_socket_poses(scene, source, motion_starts, initial_transform,
+                                    joint_nodes=joint_nodes, live=live_sockets if live_socket_rates else None)
     geometry = None
     mesh_cache = {}
     geometry_path = source.with_name(source.name.replace(".sc2.dvpl", ".scg.dvpl"))
@@ -2125,6 +2169,14 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 clone["orientation"] = bit
                             outputs.append(clone)
                 if socket_bound:
+                    inherited = (_inherited_socket_rate(entry, layer, effect, live_sockets.get(id(entity)),
+                                                        rotated, spawn_offset, scale)
+                                 if joint is None and anchor is None else None)
+                    if inherited is not None and _owns_joint(glb.nodes, branch, inherited[0]):
+                        target, row = inherited
+                        glb.nodes[target].setdefault("extras", {}).setdefault("ambientParticles", []).append(row)
+                        stats["rendered_inherited_socket"] += 1
+                        continue
                     outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale)]
                                if socket is not None and joint is None else [])
                     if not outputs:

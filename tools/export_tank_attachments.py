@@ -242,7 +242,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         mesh_particles, stripes = [], []
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
-            motion_starts=motion_starts,
+            motion_starts=motion_starts, live_socket_rates=True,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes)
         if not (roots or particles or sprites or mesh_particles or stripes) and state is None:
@@ -265,6 +265,12 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         if stripes:
             extras = {**(extras or {}), "attachmentStripes": stripes}
         partial = action_partial or any(count for key, count in particle_stats.items() if not key.startswith("rendered"))
+        # Export decisions are distinct from runtime execution and draw calls.
+        extras = {**(extras or {}), "wotbPreviewSupport": {
+            "schema": 1, "source": path, "partial": partial, "actionPartial": action_partial,
+            "unboundChannels": motion_data.get("attachment_animation_unbound", 0),
+            "particles": dict(sorted(particle_stats.items())),
+        }}
         variants.append({"scene": len(scenes), "partial": partial})
         scenes.append(glb.preview_scene(roots, extras, first_animation) if len(states) > 1
                       else {**({"nodes": roots} if roots else {}), **({"extras": extras} if extras else {})})
