@@ -302,6 +302,14 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         stationary = single_clock and static_preview(scene, motion_starts)
         detached = direct and switch is None and state is not None and not (
             action_partial or branch or switch_timelines or particle_loop_times or root_hide_times or relay_period or fades)
+        sparse = {}
+        if (direct and state is not None and motion_starts and not (
+                relay_period or particle_loop_times or root_hide_times or fades
+                or motion_data.get("attachment_animation_unbound") or motion_data.get("attachment_unbound_skins"))):
+            from attachment_sparse_mesh import sparse_joints
+
+            sparse = sparse_joints(glb, roots, motion_data.get("attachmentSkins", ()),
+                                   glb.animations[first_animation:], (extras or {}).get("wotbAttachmentMotion"))
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
             motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring, opening_branch=opening,
@@ -311,7 +319,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             speed_rate_entries=(speed_rates if (switch is None and state is not None)
                                 and not (particle_loop_times or root_hide_times or relay_period) else None),
             detached_rate_entries=detached_rates if detached else None,
-            detached_mesh_entries=detached_meshes if detached else None,
+            detached_mesh_entries=detached_meshes if detached else None, sparse_mesh_joints=sparse,
             nested_rate_entries=rates, path_stripe_entries=path_stripes)
         if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
             action_partial = True

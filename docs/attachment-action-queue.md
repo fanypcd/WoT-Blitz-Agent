@@ -305,3 +305,14 @@ WGC Windows 11.22.0.30 的粒子启动分派在 `0x77b490` 调用 `0x77faa0` 查
 - 三角网格保留位置、法线和第一套 UV。仅接入双面加色、雾、软深度、分段透明度和三张不同的完整单帧图，使用线性重复采样。主纹理与顶点动画纹理的缩放为单位值，遮罩支持独立的固定正缩放。三组 UV 速度只接受整数常量，使出生时的整图偏移在重复采样下等价。关闭帧动画时不消费素材保留的 FPS 数值。
 - `mesh-particle-materials-vp.sl` 第 185–194 行按顶点动画纹理的红通道计算 `(2R−1) × amplitude`，沿局部法线位移，再乘世界矩阵。`mesh-particle-materials-fp.sl` 第 240–242 行乘独立遮罩 RGBA。不接受顶点颜色遮罩、混帧、流图、其它噪声、侵蚀或动态 UV 调制。
 - 每场景至多 16 层，每层最多 2400 次出生。以覆盖最大寿命的整步数乘每秒最大速率再除以 60，向上取整作为同时保留的实例数，最大 64。步号、余量和姿态范围均独立于当前相机。可在 tools 目录运行 `python -m unittest test_attachment_detached_mesh test_attachment_detached_rate` 复验时钟、刚体姿态、采样器、尾段和预算边界。
+
+## 跟随当前关节的低频网格粒子
+
+预览场景的骨骼节点可携带 `extras.wotbSparseMeshes = {schema: 1, jointUid, layers}`，每个节点最多 16 层。该节点必须位于当前可达层级和对应可见性分支内，由一套实际网格引用的 skin 和一条已排程的片段驱动。`jointUid` 与该 skin 的 `extras.wotbJointUids` 按关节索引核对。导出器还会核对来源挂点、`wotbMotionBinding` 的轨道和实际通道。动作排程从零开始，严格递增且每次播放一遍。允许分支隐藏和再显示，显示变化本身不会重新启动发射器。不接入宿主循环、淡变、接力或未绑定的动画。
+
+- 只接收居中、无额外旋转和缩放的点发射器。粒子完全跟随当前关节，无独立速度、受力、偏心、角度、自旋或尺寸变化。`matrix` 是关节到效果实体的列主序局部刚体矩阵。用当前关节世界变换乘此矩阵得到中心，保留关节缩放对偏移的影响。`pe.inheritScale=false` 使绘制尺度恢复到单位值，见 WGC Windows 11.22.0.30 的 `0x6fbfc7..0x6fc059`。因此 `ignoreWorldScale=true`，`orientation=8` 使用归一化后的当前 Y、X、Y 叉乘 X 基底。
+- `duration` 是 1 至 10000 的整秒停发时间，与发射器、组和层的截止时间相等。无预热、无额外启动序列。`offset=0` 时省略 `repeatCount`，重启清空。延迟单次启动时 `offset>0` 且 `repeatCount=1`，到达截止时间后不再生成新粒子，已有粒子按剩余寿命继续显示。
+- `count=0`，`countVariation` 为 0.5 或 1。按 60 Hz 预览，每个允许发射的完整步累加 `countVariation × U / 60`，每步重取 `0 ≤ U < 1`，达到 1 时扣去整数并保留余量。客户端的速率计算和扣除见 `0x70e567..0x70e687`。首步粒龄为零。覆盖寿命 `life` 的最少整步数不超过 `60 / countVariation`，因此最多同时存在一个实例。预览抽值仅用于可重复的复验，无法从源文件恢复原局随机流。
+- 网格使用位置、法线和第一套 UV，单位尺寸、白色、单面加色。主图和遮罩必须是不同的完整单帧，均线性过滤。主图重复采样，使用 `uv + uvSpeed × (1 + 粒龄秒数)`。初始偏移取速度本身，见 `0x6f33c8..0x6f3457`，随后按年龄累加并加到主图起点，见 `0x70f66f..0x70f698` 和 `0xb647f2..0xb64805`。遮罩按原始 UV 独立钳制到边缘，不能对越界 UV 共用主图取余。`alphaSegments` 按粒龄除以寿命采样，裁到单位范围后按 255 倍截断。保留四档 `lod` 距离和启用标记。
+
+每层在 `wotbPreviewSupport.particles.requires_sparse_mesh_inputs` 计一次，保留 `partial` 和已有动作诊断，不向旧网格列表重复写入。可在 tools 目录运行 `python -m unittest test_attachment_sparse_mesh` 核对关节、时钟、采样器和拒绝条件。

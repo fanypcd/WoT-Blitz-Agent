@@ -2161,6 +2161,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 speed_rate_entries: list[dict] | None = None,
                                 detached_rate_entries: list[dict] | None = None,
                                 detached_mesh_entries: list[dict] | None = None,
+                                sparse_mesh_joints: dict[int, str] | None = None,
                                 path_stripe_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
@@ -2195,7 +2196,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
 
     sprite_seed = 0
 
-    def mesh_index(source_id, *, colors=False, detached=False):
+    def mesh_index(source_id, *, colors=False, plain=False):
         nonlocal geometry
         if geometry is None:
             if not geometry_path.is_file():
@@ -2203,7 +2204,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 return None
             geometry = Geometry(geometry_path)
         group = geometry.groups.get(source_id, {})
-        if detached and (group.get("vertexFormat") != 0x0b or group.get("rhi_primitiveType") != 1):
+        if plain and (group.get("vertexFormat") != 0x0b or group.get("rhi_primitiveType") != 1):
             stats["unsupported_mesh"] += 1
             return None
         if colors and group.get("vertexFormat") != 0x0f:
@@ -2488,6 +2489,36 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
+                if (sparse_mesh_joints and preview and socket is not None and joint is None and anchor is None
+                        and not track_pose and initial_transform is None and rotated is None
+                        and layer.get("layerType") == "mesh" and layer.get("number") == 0
+                        and effect_starts and effect_starts.get(id(entity)) is preview
+                        and (live := live_sockets.get(id(entity))) and live[0] in sparse_mesh_joints
+                        and _owns_joint(glb.nodes, branch, live[0])):
+                    from attachment_sparse_mesh import sparse_mesh
+
+                    node, local_matrix = live
+                    row = sparse_mesh(layer, emitter, effect, instance, frames, preview, local_matrix, lod,
+                                      _particle_segments)
+                    if row:
+                        node_extras = glb.nodes[node].setdefault("extras", {})
+                        if len(node_extras.get("wotbSparseMeshes", {}).get("layers", ())) >= 16:
+                            stats["unsupported_sparse_mesh_budget"] += 1
+                            continue
+                        mesh = mesh_index(layer["meshGeometryId"], plain=True)
+                        if mesh is None:
+                            continue
+                        try:
+                            material = _styled_mesh_material(glb, game_data, layer, path, image, frames, full_frame=True)
+                        except (OSError, ValueError, UnicodeError):
+                            stats["unsupported_mesh_material"] += 1
+                            continue
+                        sparse = node_extras.setdefault("wotbSparseMeshes", {
+                            "schema": 1, "jointUid": sparse_mesh_joints[node], "layers": []})
+                        row.update(material, mesh=mesh, name=str(entity.get("name", "")))
+                        sparse["layers"].append(row)
+                        stats["requires_sparse_mesh_inputs"] += 1
+                        continue
                 if ((detached_rate_entries is not None or detached_mesh_entries is not None)
                         and socket is not None and preview and preview.once is True
                         and type(preview.repeats) is int and not branch_nodes
@@ -2505,7 +2536,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             if len(detached_mesh_entries) >= 16:
                                 stats["unsupported_detached_mesh_budget"] += 1
                                 continue
-                            mesh = mesh_index(layer["meshGeometryId"], detached=True)
+                            mesh = mesh_index(layer["meshGeometryId"], plain=True)
                             if mesh is None:
                                 continue
                             try:
