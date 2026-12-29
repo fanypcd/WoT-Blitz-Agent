@@ -123,6 +123,26 @@ class DetachedRateTest(unittest.TestCase):
                 self.assertFalse(rows)
                 self.assertTrue(stats.get("unsupported"))
 
+    def test_compact_size_keys_match_the_viewer_without_clipping_signed_tangents(self):
+        for axis, field in enumerate(("sizeXSegments", "sizeYSegments"), 1):
+            for value in (-1., 0., 1., 1e6, 1e6 + 1.):
+                for index in (0, 1):
+                    with self.subTest(axis=axis, value=value, index=index):
+                        size = [2, [[1, 1., 0.], [1, 1., 1.]], [[1, 1., 0.], [1, 1., 1.]], [[1, 0., 0.]]]
+                        size[axis][index][1] = value
+                        rows, stats, _ = emit({"sizeOverLife3ds": size})
+                        if 0 <= value <= 1e6:
+                            self.assertEqual(stats, {"requires_detached_burst_inputs": 1})
+                            self.assertEqual(len(rows), 1)
+                        else:
+                            self.assertEqual(rows, [])
+                            self.assertEqual(stats, {"unsupported": 1})
+            size = [2, [[1, 1., 0.]], [[1, 1., 0.]], [[1, 0., 0.]]]
+            size[axis] = [[2, 0., 0., -1., -2.], [1, 1., 1.]]
+            rows, stats, _ = emit({"sizeOverLife3ds": size})
+            self.assertEqual(stats, {"requires_detached_burst_inputs": 1})
+            self.assertEqual(rows[0][field]["keys"][0][-2:], [-1., -2.])
+
     def test_each_accepted_slot_is_counted_and_the_envelope_is_bounded(self):
         rows, stats, _ = emit(count=17)
         self.assertEqual(len(rows), 16)

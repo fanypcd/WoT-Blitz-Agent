@@ -203,6 +203,11 @@ def detached_rate(layer, emitter, effect, instance, frames, sample, offset):
                            blend_map=ATTACHMENT_BLENDING, attachment_curves=True)
     if not row or not raw.get("_constantForces"):
         return None
+    # Validate the final compact X/Y curves. Segmented axes write an
+    # identity placeholder here and keep their signed tangents separately.
+    if any(not 0 <= value <= 1e6 for name in ("sizeOverLife", "sizeOverLifeY")
+           for _, value in row.get(name, ())):
+        return None
     poses = _poses(sample, offset, window["finish"])
     if not poses:
         return None
