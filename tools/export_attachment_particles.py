@@ -2463,16 +2463,16 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
-                rate_flow = None
+                rate_map = None
                 key = ("attachmentParticle", path)
-                if (layer.get("enableFlow") and preview and not preview.once and not preview.cues
-                        and repeats is None and not socket_bound and joint is None and anchor is None
-                        and branch is None and rotated is None and instance.get("emitter.scale") == [1., 1., 1.]
-                        and emitter.get("type") in (0, 1)):
-                    from export_attachment_flow import steady_flow
+                if ((layer.get("enableFlow") or layer.get("enableNoise")) and preview
+                        and not preview.once and not preview.cues and repeats is None
+                        and not socket_bound and joint is None and anchor is None and branch is None
+                        and rotated is None and instance.get("emitter.scale") == [1., 1., 1.]):
+                    from export_attachment_flow import steady_rate_map
 
-                    rate_flow = steady_flow(layer, emitter, effect, frames, load_atlas)
-                    if rate_flow:
+                    rate_map = steady_rate_map(layer, emitter, effect, frames, load_atlas)
+                    if rate_map:
                         key = ("attachmentParticle", path, layer["spriteSampler"])
                 texture = glb.image(key, image, "image/png")
                 try:
@@ -2779,8 +2779,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["unsupported"] += 1
                     continue
                 rate_layer = _rate_sprite_layer(layer, allow_rotation_jitter=True)
-                if rate_flow and rate_layer.get("_constantForces"):
-                    rate_layer["enableFlow"] = False
+                if rate_map and rate_layer.get("_constantForces"):
+                    if rate_map[0] == "noise":
+                        rate_layer.update(enableNoise=False, enableNoiseScroll=False)
+                    else:
+                        rate_layer["enableFlow"] = False
                 rate = None
                 constants = rate_layer.get("_constantForces", ())
                 curved_count = any(isinstance(layer.get(k), list) for k in ("number", "numberVariation"))
@@ -2895,19 +2898,19 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if rate_flow and not used_relaxed:
-                    flow_image, color_alpha = rate_flow
+                if rate_map and not used_relaxed:
+                    channel, pixels, settings, color_alpha = rate_map
+                    prefix = "flowmap" if channel == "flow" else "noise"
+                    reference, sampler = layer[prefix + "Path"], layer[prefix + "Sampler"]
                     if color_alpha is not None:
                         entry["alphaSegments"] = color_alpha
                     if "alphaSegments" in entry:
                         entry["alpha"] = 1.
                     _native_mesh_sampler(glb, texture, layer["spriteSampler"])
-                    flow_key = ("attachmentParticle", layer["flowmapPath"], layer["flowmapSampler"])
-                    flow_id = glb.image(flow_key, flow_image, "image/png")
-                    entry["flow"] = {"texture": _native_mesh_sampler(glb, flow_id, layer["flowmapSampler"]),
-                                     "speed": layer["flowSpeed"], "strength": layer["flowOffset"]}
-                    # WGC 0xb67ded uses the active infinite constant every update.
-                    # Its authored property interval is not a force enable timer.
+                    index = glb.image(("attachmentParticle", reference, sampler), pixels, "image/png")
+                    entry[channel] = {"texture": _native_mesh_sampler(glb, index, sampler), **settings}
+                    # WGC 0xb67cd0 uses active infinite constant drag/gravity
+                    # every update, independent of the authored property interval.
                     entry["constantForces"][0]["window"] = [0., duration]
                     entry.update(birthWindow=[0., duration], clearOnRestart=True)
                 elif rate is not None:

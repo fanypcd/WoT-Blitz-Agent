@@ -27,7 +27,7 @@ from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, a
 from export_attachment_particles import EffectStart, export_attachment_particles
 from attachment_particle_visibility import retiring_branch, static_preview
 from attachment_particle_exchange import particle_exchange
-from attachment_particle_target import ignored_added_particle
+from attachment_particle_target import ignored_added_particle, resolve_added_leaves
 from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
 from attachment_visibility_preview import visibility_previews
@@ -196,6 +196,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         switch_timelines = {}
         particle_switches = []
         ignored = None
+        particle_proof = None
         fades = {}
         if direct:
             scene = deepcopy(base_scene)
@@ -203,8 +204,10 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             actions, relay_period = motion_relay(scene, actions, pending, exported_events)
             events = preview_events(state, actions)
             ignored = ignored_added_particle(scene, actions, pending)
+            if state is None and not (ignored or branch or relay_period):
+                actions, particle_proof = resolve_added_leaves(scene, actions, pending)
             limited = bool(pending.intersection(("", *events)) or pending.difference(exported_events))
-            action_partial = (limited and ignored is None) or bool(unmapped_action_targets(actions))
+            action_partial = (limited and ignored is None and particle_proof is None) or bool(unmapped_action_targets(actions))
             if actions:
                 effect_starts, preview_partial = apply_attachment_preview(
                     scene, actions, events, motion_starts=motion_starts, root_hide_times=root_hide_times,
@@ -341,6 +344,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             "unboundChannels": motion_data.get("attachment_animation_unbound", 0),
             "particles": dict(sorted(particle_stats.items())),
         }}
+        if particle_proof:
+            extras["wotbPreviewSupport"]["particleTargetProof"] = particle_proof
         if ignored:
             extras["wotbPreviewSupport"].update(rawPending=sorted(pending), ignoredActions=[ignored])
         variants.append({"scene": len(scenes), "partial": partial,

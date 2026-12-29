@@ -6,6 +6,7 @@ import random
 
 import numpy as np
 
+from attachment_particle_timeline import erosion_curve
 from export_attachment_particles import _mesh_motion_curve, _native_mesh_sampler, _particle_segments
 from export_map_ambient_sprites import _atlas, _emission_quat, _finite
 from export_tank_glb import compose_static
@@ -112,11 +113,60 @@ def material_track(layer, birth_time, life, span, rng, *, mesh, has_mask):
     return keys
 
 
+def _steady_rate(layer, emitter, effect, kind):
+    """A clearing, prewarmed billboard with exactly one constant world force."""
+    if (layer.get("colorRandom") is not None or emitter.get("colorOverLife") is not None
+            or any(not _finite(emitter.get(k, 0.)) for k in (
+                "emissionAngle", "emissionAngleVariation", "emissionRange"))):
+        return False
+    if (type(layer.get("spriteSampler")) is not int or layer["spriteSampler"] != 0x201155
+            or type(layer.get("particleOrientation")) is not int or layer["particleOrientation"] != 1
+            or type(layer.get("blending")) is not int or layer["blending"] not in (1, 3)
+            or layer.get("animSpeedOverLife") is not None or not _finite(layer.get("velocity", 0.))
+            or layer.get("colorOverLifeVariation") is not None
+            or layer.get("velocityOverLife") is not None
+            or layer.get("layerType") != "particles" or layer.get("isSingle") is not False
+            or layer.get("isLooped") is not False or layer.get("inheritPosition") is not True
+            or any(layer.get(k) for k in (
+                "enableFlowAnimation", "enableFrameBlend", "frameOverLifeEnabled", "enableMask",
+                "enableVertexAnimation", "enableAlphaRemap", "enableUvScale", "enableUvScroll",
+                "useFresToAlpha", "isLong", "simplifiedForces",
+                "applyGlobalForces", "numberDistanceVariation"))):
+        return False
+    count, end = layer.get("number"), layer.get("endTime")
+    life, spread = layer.get("life"), layer.get("lifeVariation", 0.)
+    duration, warm = effect.get("pe.effectDuration"), effect.get("pe.startFromTime")
+    if (effect.get("pe.clearOnRestart") is not True or effect.get("pe.stopWhenEmpty") is not False
+            or effect.get("pe.inheritScale") is not False
+            or not all(_finite(v) for v in (count, end, life, spread, duration, warm))
+            or not _finite(layer.get("startTime")) or layer["startTime"] != 0
+            or not _finite(layer.get("numberVariation", 0.)) or layer.get("numberVariation", 0.) != 0
+            or life <= 0 or spread < 0 or life + spread > min(6., warm)
+            or not warm < duration <= min(10000., end) or warm * 30 % 1 or duration * 60 % 1
+            or not 0 < count <= 30 or count % 1 or warm * count % 1):
+        return False
+    forces = layer.get("forces")
+    if not isinstance(forces, list) or len(forces) != 1 or not isinstance(forces[0], dict):
+        return False
+    force = forces[0]
+    power = force.get("dragForceLine")
+    if (force.get("forceType") != kind or force.get("forceIsActive") is not True
+            or force.get("isGlobal") is not False or force.get("worldAlign") is not True
+            or force.get("dragForceInfinityRange") is not True or force.get("killParticles") is not False
+            or force.get("forcePowerLine") is not None or force.get("dragForceTimingType") != "ovr_layer"
+            or not isinstance(power, list) or len(power) != 3 or not all(map(_finite, power))
+            or not _finite(force.get("startTime")) or force["startTime"] != 0
+            or not _finite(force.get("endTime")) or force["endTime"] <= 0):
+        return False
+    if kind == "grav":
+        return power[0] != 0 and power[1:] == [0., 0.] and 30 % count == 0
+    return (kind == "drag" and warm % 1 == duration % 1 == 0 and any(power)
+            and all(0 <= v <= np.finfo(np.float32).max for v in power))
+
+
 def steady_flow(layer, emitter, effect, frames, load_atlas):
     """Single-frame camera-facing flow with a clearing, prewarmed rate clock."""
-    if (layer.get("colorRandom") is not None or emitter.get("colorOverLife") is not None
-            or any(not _finite(emitter.get(key, 0.)) for key in (
-                "emissionAngle", "emissionAngleVariation", "emissionRange"))):
+    if not _steady_rate(layer, emitter, effect, "grav"):
         return None
     # The common color decoder keeps three linear channels. Preserve the
     # independent fourth channel unless a separate opacity line replaces it.
@@ -133,53 +183,87 @@ def steady_flow(layer, emitter, effect, frames, load_atlas):
                 return None
     full = [[0., 0., 1., 1., 0., 0., 1., 1.]]
     path = layer.get("flowmapPath")
-    if (frames != full or not isinstance(path, str) or layer.get("particleOrientation") != 1
-            or type(layer.get("spriteSampler")) is not int or layer["spriteSampler"] != 0x201155
-            or type(layer.get("flowmapSampler")) is not int or layer["flowmapSampler"] != 0x201150
-            or layer.get("blending") not in (1, 3) or layer.get("enableFlow") is not True
-            or layer.get("alphaErosionOverLife") is not None or layer.get("animSpeedOverLife") is not None
-            or not _finite(layer.get("velocity", 0.)) or layer.get("velocityOverLife") is not None
-            or layer.get("layerType") != "particles" or layer.get("isSingle") is not False
-            or layer.get("isLooped") is not False or layer.get("inheritPosition") is not True
+    if (frames != full or not isinstance(path, str) or type(layer.get("flowmapSampler")) is not int
+            or layer["flowmapSampler"] != 0x201150 or layer.get("enableFlow") is not True
+            or layer.get("alphaErosionOverLife") is not None
+            or any(not _finite(layer.get(k)) or abs(layer[k]) > np.finfo(np.float32).max / 6.
+                   for k in ("flowSpeed", "flowOffset"))
             or any(layer.get(k) for k in (
-                "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife",
-                "flowOffsetOverLife", "enableFrameBlend", "frameOverLifeEnabled", "randomFrameOnStart",
-                "enableNoise", "enableMask", "enableVertexAnimation", "enableAlphaRemap",
-                "enableUvScale", "enableUvScroll", "useFresToAlpha", "isLong",
-                "simplifiedForces", "applyGlobalForces", "velocityVariation",
-                "spinOverLife3d", "spinOverLife3ds", "numberDistanceVariation"))):
-        return None
-    count, end = layer.get("number"), layer.get("endTime")
-    life, spread = layer.get("life"), layer.get("lifeVariation", 0.)
-    duration, warm = effect.get("pe.effectDuration"), effect.get("pe.startFromTime")
-    if (effect.get("pe.clearOnRestart") is not True or effect.get("pe.stopWhenEmpty") is not False
-            or effect.get("pe.inheritScale") is not False
-            or not all(_finite(v) for v in (count, end, life, spread, duration, warm,
-                                            layer.get("flowSpeed"), layer.get("flowOffset")))
-            or any(abs(layer[k]) > np.finfo(np.float32).max / 6. for k in ("flowSpeed", "flowOffset"))
-            or not _finite(layer.get("startTime")) or layer["startTime"] != 0
-            or not _finite(layer.get("numberVariation", 0.)) or layer.get("numberVariation", 0.) != 0
-            or life <= 0 or spread < 0 or life + spread > min(6., warm)
-            or not warm < duration <= min(10000., end) or warm * 30 % 1 or duration * 60 % 1
-            or count <= 0 or count % 1 or 30 % count or warm * count % 1):
-        return None
-    forces = layer.get("forces")
-    if not isinstance(forces, list) or len(forces) != 1 or not isinstance(forces[0], dict):
-        return None
-    force = forces[0]
-    power = force.get("dragForceLine")
-    if (force.get("forceType") != "grav" or force.get("forceIsActive") is not True
-            or force.get("isGlobal") is not False or force.get("worldAlign") is not True
-            or force.get("dragForceInfinityRange") is not True or force.get("killParticles") is not False
-            or force.get("forcePowerLine") is not None or force.get("dragForceTimingType") != "ovr_layer"
-            or not isinstance(power, list) or power[1:] != [0., 0.] or not all(map(_finite, power))
-            or not power[0] or not _finite(force.get("startTime")) or force["startTime"] != 0
-            or not _finite(force.get("endTime"))
-            or force["endTime"] <= 0):
+                "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife", "flowOffsetOverLife",
+                "randomFrameOnStart", "enableNoise", "velocityVariation", "spinOverLife3d", "spinOverLife3ds"))):
         return None
     atlas = load_atlas(path)
     if atlas and atlas[1] == full:
         return atlas[0], alpha
+    return None
+
+
+def _steady_spin(line):
+    # With zero X/Y spin only the Z multiplier participates in the rotation.
+    if line is None:
+        return True
+    if isinstance(line, list) and len(line) == 3:
+        return all(map(_finite, line)) and abs(line[2]) <= 1e6
+    if (not isinstance(line, list) or len(line) != 4 or type(line[0]) is not int or line[0] != 2
+            or not isinstance(line[3], list) or len(line[3]) != 1):
+        return False
+    key = line[3][0]
+    return (isinstance(key, list) and len(key) == 3 and all(map(_finite, key))
+            and key[0] == 1 and key[2] == 0 and abs(key[1]) <= 1e6)
+
+
+def _steady_noise(layer, emitter, effect, frames, load_atlas):
+    """Paired random start frames, constant scrolling noise and vertex-alpha erosion."""
+    path = layer.get("noisePath")
+    scroll = [layer.get(k) for k in ("noiseUScrollSpeed", "noiseVScrollSpeed")]
+    color = layer.get("colorOverLife", 0xffffffff)
+    if (not isinstance(path, str) or type(layer.get("noiseSampler")) is not int
+            or layer["noiseSampler"] != 0x201150 or layer.get("enableNoise") is not True
+            or layer.get("enableNoiseScroll") is not True or layer.get("randomFrameOnStart") is not True
+            or layer.get("blending") != 1 or layer.get("alphaOverLife") is not None
+            or type(color) is not int or not 0 <= color <= 0xffffffff or color & 255 != 255
+            or any(k in layer for k in (
+                "alphaErosionAcceleration", "noiseScaleVariation", "noiseUScrollSpeedVariation",
+                "noiseVScrollSpeedVariation", "noiseUScrollSpeedOverLife", "noiseVScrollSpeedOverLife",
+                "noiseScaleOverLife", "spinOverLife3ds"))
+            or layer.get("enableFlow") or layer.get("autoFPS") or layer.get("loopSpriteAnimation") is not False
+            or not _steady_spin(layer.get("spinOverLife3d"))
+            or any(not _finite(v) or abs(v) > np.finfo(np.float32).max / 8.
+                   for v in (*scroll, layer.get("noiseScale")))
+            or not _finite(layer.get("velocityVariation", 0.)) or not _steady_rate(layer, emitter, effect, "drag")):
+        return None
+    # WGC 0x6f4a36 uses the radial birth coordinate. With both radii
+    # zero and no emission power the velocity scale cannot introduce motion.
+    if (type(emitter.get("type")) is not int or emitter["type"] != 2
+            or type(emitter.get("shockwaveMode")) is not int or emitter["shockwaveMode"] != 1
+            or emitter.get("emissionVector") != [0., 0., 0.] or not all(map(_finite, emitter["emissionVector"]))
+            or any(not _finite(emitter.get(k)) or emitter[k] != 0 for k in ("radius", "innerRadius"))):
+        return None
+    n = len(frames)
+    if not 1 <= n <= 64 or any(
+            frame != [i / n, 0., 1. / n, 1., 0., 0., 1., 1.] for i, frame in enumerate(frames)):
+        return None
+    try:
+        erosion = erosion_curve(layer.get("alphaErosionOverLife"), _particle_segments)
+    except ValueError:
+        return None
+    atlas = load_atlas(path)
+    if atlas and atlas[1] == frames:
+        return atlas[0], {"scale": layer["noiseScale"], "scroll": scroll, "erosion": erosion}
+    return None
+
+
+def steady_rate_map(layer, emitter, effect, frames, load_atlas):
+    """Resolve the extra atlas only after proving its complete rate material."""
+    if layer.get("enableFlow") and emitter.get("type") in (0, 1):
+        flow = steady_flow(layer, emitter, effect, frames, load_atlas)
+        if flow:
+            image, alpha = flow
+            return "flow", image, {"speed": layer["flowSpeed"], "strength": layer["flowOffset"]}, alpha
+    elif layer.get("enableNoise"):
+        noise = _steady_noise(layer, emitter, effect, frames, load_atlas)
+        if noise:
+            return "noise", *noise, None
     return None
 
 

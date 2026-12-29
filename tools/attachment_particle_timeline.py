@@ -165,19 +165,24 @@ def _erosion(layer, emitter, transform, scale, duration, segments):
     # (0xb69ff9). Preserve signed keys; clamp and pack *after* interpolation.
     rate = _number(layer["number"])
     acceleration = _number(layer["alphaErosionAcceleration"])
-    raw = layer["alphaErosionOverLife"]
+    if not 0 < rate <= 60 or 60 % rate or not 0 <= acceleration <= float(np.finfo(np.float32).max):
+        raise ValueError("Invalid mesh erosion parameters")
+    return erosion_curve(layer["alphaErosionOverLife"], segments), acceleration
+
+
+def erosion_curve(raw, segments):
+    """Keep the signed curve intact until sampling, before packing vertex alpha."""
     limit = float(np.finfo(np.float32).max)
-    if (not 0 < rate <= 60 or 60 % rate or not 0 <= acceleration <= limit
-            or not isinstance(raw, list) or len(raw) != 2 or type(raw[0]) is not int or raw[0] != 2
+    if (not isinstance(raw, list) or len(raw) != 2 or type(raw[0]) is not int or raw[0] != 2
             or not isinstance(raw[1], list) or not 1 <= len(raw[1]) <= 64
             or not all(isinstance(key, list) and key and type(key[0]) is int and key[0] in (0, 1, 2)
                        and all(type(v) in (int, float) and math.isfinite(v) for v in key) for key in raw[1])):
-        raise ValueError("Invalid mesh erosion parameters")
+        raise ValueError("Invalid erosion parameters")
     curve = segments(raw)
     if (not curve or curve["keys"][0][0] != 0 or curve["keys"][-1][0] > 1
             or any(not abs(v) <= limit for key in curve["keys"] for v in key)):
-        raise ValueError("Invalid mesh erosion curve")
-    return curve, acceleration
+        raise ValueError("Invalid erosion curve")
+    return curve
 
 
 def _stationary(layer, emitter, *, detached=False):
