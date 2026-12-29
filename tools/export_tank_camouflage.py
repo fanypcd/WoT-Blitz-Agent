@@ -308,6 +308,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     from attachment_preview_scenario import PresetScope
     from camouflage_alarm_scope import unreachable_motion_alarm
     from camouflage_turret_motion import bind_turret_motion, turret_motion
+    from camouflage_static_scenario import mounted_preview_scene
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
                                             attachment_actions, preview_events, preview_states,
                                             unmapped_action_targets)
@@ -352,9 +353,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             shared.append({"slot": name, "item": item, "skipped": "missing scene"})
             shared_partial = True
             continue
+        part_scene, ignored = mounted_preview_scene(root, path)
         plan.append({"slot": name, "item": item, "path": path, "companion": companion.is_file(),
                      "garage": spec.get("hangarOnly") is True,
-                     "targets": targets, "scene": scene_at(path)})
+                     "targets": targets, "scene": part_scene, "ignored": ignored})
 
     def appearance(garage, copies=None):
         # Installation is a property of the configured mount, independent of
@@ -389,6 +391,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         action_partial = shared_partial
         unbound_channels = 0
         particle_counts = Counter()
+        ignored_bindings = []
         extras: dict = {}
         used_animations: set[str] = set()
 
@@ -514,6 +517,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial, turret = evaluate(
                 part_scene, state, entry["path"])
             action_partial |= part_partial or bool(loop_times)
+            for binding in entry["ignored"]:
+                ignored_bindings.append({**binding, "slot": entry["slot"],
+                                         "source": entry["path"].relative_to(root).as_posix(),
+                                         "partActionPartial": part_partial or bool(loop_times)})
             exported = 0
             for slot, base_transform, anchor in entry["targets"]:
                 first_part_root = len(attachment_roots)
@@ -605,6 +612,8 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             "partial": partial, "actionPartial": action_partial, "unboundChannels": unbound_channels,
             "particles": dict(sorted(particle_counts.items())),
         }}
+        if ignored_bindings:
+            scene_extras["wotbPreviewSupport"]["ignoredScenarioBindings"] = ignored_bindings
         if partial:
             scene_extras["wotbCosmeticsPartial"] = True
         exported_scene = (glb.preview_scene([standalone], scene_extras, first_animation) if states

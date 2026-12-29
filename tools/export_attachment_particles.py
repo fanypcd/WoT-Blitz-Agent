@@ -24,7 +24,8 @@ from attachment_particle_rate import (bind_rate_tint, detached_billboard, finite
                                       ordered_world_rate, repeating_drag_rate, steady_wind)
 from attachment_particle_timeline import first_tick, single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
-from attachment_particle_visibility import fixed_stretch_rate
+from attachment_particle_visibility import fixed_stretch_rate, moving_stretch_rate
+from attachment_speed_rate import archive_speed_rate, speed_rate
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
     state_keep_children,
@@ -1999,14 +2000,15 @@ def _finite_spawn_windows(entry: dict, *, clear=False) -> list[dict]:
             for i in range(tracks)]
 
 
-def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scale):
-    """Stationary, continuously emitted billboards inheriting the live joint frame."""
+def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scale, *, stretch=False):
+    """Continuously emitted billboards inheriting the live joint frame."""
     if (binding is None or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
             or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
-            or layer.get("inheritChangesScale") is not False or layer.get("particleOrientation") != 1
+            or layer.get("inheritChangesScale") is not False or layer.get("particleOrientation") != (0 if stretch else 1)
             or layer.get("startTime") != 0 or layer.get("endTime") != entry["duration"]
             or any(layer.get(k) for k in ("isLooped", "forces", "simplifiedForces", "applyGlobalForces"))
-            or any(entry.get(k) for k in ("speed", "speedVariation", "prewarm", "repeatCount", "countVariation"))
+            or (not stretch and entry.get("speed"))
+            or any(entry.get(k) for k in ("speedVariation", "prewarm", "repeatCount", "countVariation"))
             or not math.isclose(scale, 1., abs_tol=1e-6)):
         return None
     joint, local = binding
@@ -2024,6 +2026,9 @@ def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scal
     basis = _matrix_quat(axes)
     if basis is None or not np.isfinite(center).all():
         return None
+    if stretch:
+        entry = {**entry, "socketStretch": True, "clearOnRestart": True,
+                 "birthWindow": [0., entry["duration"]]}
     return joint, {**entry, "position": center.tolist(), "basis": basis, "ignoreWorldScale": True}
 
 
@@ -2124,12 +2129,14 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 allow_legacy_approximation=False, static_preview=False,
                                 motion_starts=None,
                                 nested_rate_entries: list[dict] | None = None,
+                                speed_rate_entries: list[dict] | None = None,
                                 path_stripe_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
                                 stripe_entries: list[dict] | None = None,
                                 live_socket_rates=False, retiring_switch=False, opening_branch=None, stationary_preview=False,
+                                moving_preview=False,
                                 ) -> tuple[list[dict], list[dict], dict]:
     """Return normalized particle entries and diagnostics for one attachment SC2."""
     emitters = {}
@@ -2742,6 +2749,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         # This wind-only stack was fully decoded above.
                         rate_layer["forces"] = []
                 if curved_count:
+                    if (rate is None and speed_rate_entries is not None and fixed_schedule and anchor is None
+                            and branch is None and preview and not preview.cues and not once and repeats is None
+                            and preview.delay == 0 and rotated is None and instance.get("emitter.scale") == [1., 1., 1.]):
+                        rate = speed_rate(scene, entity, effect, emitter, layer, _particle_segments)
                     if rate is None and fixed_schedule and once:
                         rate = finite_rate(layer, duration, _particle_segments, constants)
                     elif (rate is None and fixed_schedule and repeats is None and preview and not preview.cues
@@ -2876,6 +2887,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["poseAnchor"] = anchor
                 if lod is not None:
                     entry["lod"] = {"distances": lod, "active": active}
+                if "speedModifier" in entry:
+                    # Separate envelope: older viewers must not play the upper
+                    # bounds as a constant rate without a sampled host channel.
+                    archive_speed_rate(entry, speed_rate_entries, stats)
+                    continue
                 outputs = [entry]
                 orientation = layer.get("particleOrientation")
                 if isinstance(orientation, int):
@@ -2913,8 +2929,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         continue
                     entry.update(birthWindow=[0., entry["duration"]], clearOnRestart=True)
                 if socket_bound and not fixed_socket:
-                    inherited = (_inherited_socket_rate(entry, layer, effect, live_sockets.get(id(entity)),
-                                                        rotated, spawn_offset, scale)
+                    live = live_sockets.get(id(entity))
+                    stretch = (moving_preview and branch is None and anchor is None and joint is None
+                               and preview and not preview.once and preview.repeats is None and not preview.cues
+                               and not preview.delay and not used_relaxed and rotated is None
+                               and not np.any(spawn_offset) and len(outputs) == 1
+                               and moving_stretch_rate(glb, scene, layer, effect, entry, m, socket,
+                                                       live, joint_nodes, motion_starts))
+                    inherited = (_inherited_socket_rate(entry, layer, effect, live, rotated, spawn_offset,
+                                                        scale, stretch=stretch)
                                  if joint is None and anchor is None else None)
                     if inherited is not None and _owns_joint(glb.nodes, branch, inherited[0]):
                         target, row = inherited

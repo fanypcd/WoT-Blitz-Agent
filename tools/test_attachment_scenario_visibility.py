@@ -181,6 +181,69 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["events"][-1]["commands"], [])
 
+    def test_forwarded_component_added_needs_a_committed_receiver(self):
+        scene, nodes, root, *_ = scene_for_switch()
+        nodes.update(commands(("activate", "Event", {"ScenarioEventNode.eventName": "Custom",
+                              "defaults": {"Event Name": literal("String", "activate")}})))
+        connect(nodes, "activate", "event", "show", "exec")
+        root["components"]["2"] = {"comp.typename": "ActionComponent", "0": {
+            "act.type": 10, "act.event": 1, "act.entityName": "*** Self ***", "act.delay": 0.,
+            "act.stopAfterNRepeats": 1, "act.eventToTrigger": "activate"}}
+        for clips in (None, {}):
+            self.assertEqual(bound(scene, clips=clips).run([read(.25)], .3)["status"], "review")
+            explicit = bound(scene, observed(True), clips=clips).run([read(.25)], .3)
+            self.assertEqual(explicit["status"], "ok")
+            self.assertEqual(explicit["events"][-1]["commands"], [])
+        full = bound(scene, clips={}).run([dict(at=0., owner=1, added=True), read(.25)], .3)
+        self.assertEqual(full["status"], "ok")
+        self.assertEqual(full["events"][-1]["commands"], [])
+
+    def test_scenario_added_requires_history_even_when_both_observations_are_possible(self):
+        scene, nodes, *_ = scene_for_switch()
+        nodes.update(commands(("added", "Event", {"ScenarioEventNode.eventName": "Added"})))
+        connect(nodes, "added", "event", "show", "exec")
+        sample = dict(at=.25, owner=1, custom="observe", delta=1 / 60)
+        for clips in (None, {}):
+            report = bound(scene, clips=clips).run([sample], .3)
+            self.assertEqual(report["status"], "review")
+            self.assertEqual(report["blocked"][0]["required"]["function"], "GetVisibility")
+            for value in (False, True):
+                explicit = bound(scene, observed(value), clips=clips).run([sample], .3)
+                self.assertEqual(explicit["status"], "ok")
+                self.assertEqual(explicit["events"][-1]["commands"], [] if value else [(8, 1, 1)])
+            stream = [dict(at=0., owner=1, added=True), sample]
+            complete = bound(scene, clips=clips).run(stream, .3)
+            self.assertEqual(complete["status"], "ok")
+            self.assertEqual(complete["events"][-1]["commands"], [])
+            self.assertEqual(bound(scene, observed(False), clips=clips).run(stream, .3)["status"], "review")
+
+    def test_omitted_added_via_host_and_backtracking_never_marks_it_as_executed(self):
+        from attachment_scenario_trace import replay
+
+        scene, nodes, *_ = scene_for_switch()
+        nodes.update(commands(("added", "Event", {"ScenarioEventNode.eventName": "Added"})))
+        connect(nodes, "added", "event", "show", "exec")
+        raw = json.dumps(scene).encode()
+        event = dict(at=.25, owner=1, custom="observe", delta=1 / 60)
+        trace = dict(schema=1, until=.3, sceneSha256=hashlib.sha256(raw).hexdigest(), events=[event],
+                     host=dict(owner=1, vehicle=3, signals=["observe"], replaySha256="a" * 64, effectsSha256="b" * 64))
+        self.assertEqual(replay(raw, trace, effects=({}, "b" * 64))["status"], "review")
+        result = replay(raw, {**trace, "observations": observed(True)}, effects=({}, "b" * 64))
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["events"][0]["commands"])
+        monitor = bound(scene, clips={})
+        later = monitor.run([event, dict(at=.5, owner=1, added=True)], 1.)
+        self.assertEqual(monitor.seek(.3)["status"], "review")
+        self.assertEqual(monitor.seek(1.), later)
+
+    def test_initial_mask_reassertion_with_bound_clocks_is_not_an_unseen_state_change(self):
+        scene, nodes, *_ = scene_for_switch()
+        nodes.update(commands(("added", "Event", {"ScenarioEventNode.eventName": "Added"})))
+        connect(nodes, "added", "event", "hide", "exec")
+        self.assertEqual(bound(scene, clips={}).run([read(.25)], .3)["status"], "ok")
+        connect(nodes, "hide", "exit", "show", "exec")
+        self.assertEqual(bound(scene, clips={}).run([read(.25)], .3)["status"], "review")
+
     def test_queued_switch_needs_a_full_step_or_explicit_evidence(self):
         scene = scene_for_switch()[0]
         step = 1 / 60
@@ -195,6 +258,16 @@ class VisibilityTest(unittest.TestCase):
             report = bound(scene).run([read(0.), read(at)], 1.)
             self.assertEqual(report["status"], "ok")
             self.assertEqual(report["events"][-1]["commands"], [])
+
+    def test_nonzero_switch_uses_its_absolute_step_deadline(self):
+        scene = scene_for_switch()[0]
+        deadline = 1. + 1 / 60
+        for at, expected in ((math.nextafter(deadline, 0.), "review"),
+                             (deadline, "ok"), (math.nextafter(deadline, 2.), "ok")):
+            report = bound(scene).run([read(1.), read(at)], 2.)
+            self.assertEqual(report["status"], expected, at)
+            if expected == "ok":
+                self.assertEqual(report["events"][-1]["commands"], [])
 
     def test_same_receiver_cannot_read_its_uncommitted_switch(self):
         scene, nodes, *_ = scene_for_switch()

@@ -79,6 +79,51 @@ def _controller(session, root, target):
     return switch, branch
 
 
+def _neutral_initializer(session, owner, key):
+    """Prove an omitted entry only reasserts initial switches and idle loops.
+
+    Run one isolated entry without inference or observations. Never enqueue
+    this probe into the actual history, or assume a missing input value.
+    """
+    if session.motion is None:
+        return False
+    probe = type(session)(session.scene, (), clips=session.motion.clips)
+    result = probe.run([dict(at=0., owner=owner, entry=key)], 0.)
+    if (result["status"] != "ok" or probe.queue or len(result["events"]) != 1
+            or any(probe.variables.values())):
+        return False
+    event, = result["events"]
+    if event.get("ignored"):
+        return False
+    for kind, actor, value in event["commands"]:
+        if kind == 8:
+            switch = entity_components(probe.owners[actor])["StateSwitcherComponent"]
+            if switch["ssc.activeState"] != value:
+                return False
+        elif kind != 6 or value != -1 or probe.motion.callbacks.get(actor):
+            return False
+    return True
+
+
+def _scenario_history(session):
+    """A dispatched ordinal alone can still be in an uncommitted batch."""
+    required = [(owner, key) for owner, script in session.bindings.items()
+                for key, node in script["nodes"].items()
+                if node["type"] == "ScenarioEventNode" and node["node"]["ScenarioEventNode.eventName"] == "Added"
+                and node["connections"]]
+    if not required:
+        return True
+    committed = {(e["owner"], e["entry"]) for e in session.events}
+    for owner, key in required:
+        if (owner, key) in committed:
+            continue
+        if (owner, key) not in session.neutral_added:
+            session.neutral_added[owner, key] = _neutral_initializer(session, owner, key)
+        if not session.neutral_added[owner, key]:
+            return False
+    return True
+
+
 def switch_visibility(tx, node):
     """Unknown includes a queued switch without proof of a completed step."""
     session = tx.session
@@ -97,8 +142,14 @@ def switch_visibility(tx, node):
                 if component.get("comp.typename") != "ActionComponent":
                     continue
                 for key, row in component.items():
-                    if isinstance(row, dict) and row.get("act.type") in (8, 9):
-                        event = row.get("act.event")
+                    if not isinstance(row, dict):
+                        continue
+                    event = row.get("act.event")
+                    # Added may write indirectly via a forwarded Custom or
+                    # a motion callback. Only visual-only starts/stops and
+                    # fades are independent of the switch history.
+                    indirect = event == 1 and row.get("act.type") not in (1, 4, 13, 14)
+                    if indirect or row.get("act.type") in (8, 9):
                         if (session.motion is None or session.motion.invalid or session.motion.bound.unsupported
                                 or event not in (1, 2, 3, 4, 8, 11)):
                             return None
@@ -107,7 +158,8 @@ def switch_visibility(tx, node):
                             return None
                         if event == 1:
                             receiver = session.motion.bound.requests.get((owner, "Added", None))
-                            if not receiver or not session.ordinals.get((owner, receiver)):
+                            if not receiver or not any(e["owner"] == owner and e["entry"] == receiver
+                                                       for e in session.events):
                                 return None
         if any(n["node"].get("scenarioFunctionNode.functionName") == "SetVisibility"
                or n["type"] == "ScenarioSetMemberNode" for script in session.bindings.values()
@@ -124,6 +176,8 @@ def switch_visibility(tx, node):
             if source is not None and (session.motion is None or owner in session.motion.invalid
                                        or source.get("motion.filepath") not in session.motion.clips):
                 return None
+        if not _scenario_history(session):
+            return None
         target = _subject(tx.script["nodes"], node, session)
         if target is None or target is root:
             return None
@@ -143,7 +197,7 @@ def switch_visibility(tx, node):
     if changed is not None:
         step = tx.delta
         if not (type(step) in (int, float) and 0 < step <= session.time and isfinite(step)
-                and changed <= session.time - step < session.time):
+                and changed < changed + step <= session.time):
             return None
         if session.motion is None and "MotionComponent" in entity_components(target):
             return None

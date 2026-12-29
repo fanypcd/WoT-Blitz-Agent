@@ -214,6 +214,7 @@ class ScenarioSession:
         self.variables = {}
         self.switches = {}
         self.bound_visibility = False
+        self.neutral_added = {}  # Immutable source proofs only, never a record of dispatch.
         self.switch_times = {}
         self.revisions = {}
         self.clocks = {}

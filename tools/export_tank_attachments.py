@@ -290,26 +290,28 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             once = [Path(r["motion"]).name for r in stats["attachmentSkins"] if motions[r["entity"]] == 1]
             extras = {**(extras or {}), "wotbAttachmentOnce": once}
         joint_nodes = {record["sourceEntity"]: record["joints"] for record in stats.get("attachmentSkins", ())}
-        mesh_particles, stripes, rates = [], [], []
+        mesh_particles, stripes, rates, speed_rates = [], [], [], []
         path_stripes = []
         # An unrelated retiring branch is not required to establish a
         # stationary pose. Still demand the independent socket proof below.
-        stationary = (direct and not (action_partial or pending or ignored or switch_timelines
+        single_clock = direct and not (action_partial or pending or ignored or switch_timelines
                                       or relay_period or particle_loop_times or root_hide_times or fades)
-                      and static_preview(scene, motion_starts))
+        stationary = single_clock and static_preview(scene, motion_starts)
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
             motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring, opening_branch=opening,
-            stationary_preview=stationary,
+            stationary_preview=stationary, moving_preview=single_clock and not stationary,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
+            speed_rate_entries=(speed_rates if (switch is None and state is not None)
+                                and not (particle_loop_times or root_hide_times or relay_period) else None),
             nested_rate_entries=rates, path_stripe_entries=path_stripes)
         if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
             action_partial = True
-        if not (roots or particles or sprites or mesh_particles or stripes or rates or path_stripes) and state is None:
+        if not (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or path_stripes) and state is None:
             raise ValueError(f"No drawable geometry or supported particle layers: {particle_stats}")
         if (direct and state not in (None, "garage", "battle", "destroyed")
-                and not (roots or particles or sprites or mesh_particles or stripes or rates or path_stripes
+                and not (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or path_stripes
                          or action_partial or particle_stats)):
             # A user event declared only in another switch branch does not
             # create a preview in the current context. Keep failed exports
@@ -328,6 +330,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "attachmentStripes": stripes}
         if rates:
             extras = {**(extras or {}), "wotbNestedRates": {"schema": 1, "layers": rates}}
+        if speed_rates:
+            extras = {**(extras or {}), "wotbSpeedRates": {"schema": 1, "layers": speed_rates}}
         if path_stripes:
             extras = {**(extras or {}), "wotbPathStripes": {"schema": 1, "layers": path_stripes}}
         partial = action_partial or any(count for key, count in particle_stats.items() if not key.startswith("rendered"))
@@ -339,7 +343,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         }}
         if ignored:
             extras["wotbPreviewSupport"].update(rawPending=sorted(pending), ignoredActions=[ignored])
-        variants.append({"scene": len(scenes), "partial": partial})
+        variants.append({"scene": len(scenes), "partial": partial,
+                         **({"speedPreview": True} if speed_rates else {})})
         scenes.append(glb.preview_scene(roots, extras, first_animation) if len(states) > 1
                       else {**({"nodes": roots} if roots else {}), **({"extras": extras} if extras else {})})
         available_states.append(state)

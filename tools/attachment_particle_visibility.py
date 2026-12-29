@@ -78,11 +78,14 @@ def static_preview(scene, schedules):
 
 
 def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joints, schedules, *, opening_owner=None):
-    """An explicit empty clip schedule leaves the joint in its authored bind pose.
+    """Only an explicit empty schedule leaves the joint in its authored bind pose."""
+    return _stretch_binding(scene, layer, effect, entry, matrix, pose, binding, joints, schedules,
+                            opening_owner=opening_owner, schedule=[])
 
-    A full-window stretched quad still uses its actual velocity. A moving
-    socket, including one that eventually settles, cannot use this path.
-    """
+
+def _stretch_binding(scene, layer, effect, entry, matrix, pose, binding, joints, schedules, *,
+                     opening_owner, schedule):
+    """A single top-level switch and an unambiguous, exported socket."""
     if (binding is None or pose is None or not joints or not schedules
             or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
             or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
@@ -93,7 +96,7 @@ def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joint
             or any(entry.get(k) for k in ("prewarm", "repeatCount", "countVariation", "speedVariation"))):
         return False
     owners = [owner for owner, group in joints.items() for node in group.values() if node == binding[0]]
-    if len(owners) != 1 or schedules.get(owners[0]) != []:
+    if len(owners) != 1 or schedules.get(owners[0]) != schedule:
         return False
     # The resolved joint belongs to the only child of a top-level switch.
     # Avoid treating motion in an outer binding as part of a static pose.
@@ -123,3 +126,78 @@ def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joint
     # No live transform is needed only when both the basis and center agree
     # with the source's resolved bind pose, within SC2 float precision.
     return bool(np.allclose(matrix, pose(0.), rtol=0., atol=1e-7))
+
+
+def _uniform_joint_chain(glb, joint):
+    """A normalized live basis requires positive uniform scales throughout the clip."""
+    chain = set()
+    node = joint
+    while node is not None:
+        if node in chain or not 0 <= node < len(glb.nodes):
+            return False
+        chain.add(node)
+        data = glb.nodes[node]
+        x, y, z = data.get("scale", (1., 1., 1.))
+        if "matrix" in data or not (isfinite(x) and x > 0 and x == y == z):
+            return False
+        parents = [i for i, p in enumerate(glb.nodes) if node in p.get("children", ())]
+        if len(parents) > 1:
+            return False
+        node = next(iter(parents), None)
+    skin, = [i for i, s in enumerate(glb.skins) if joint in s["joints"]]
+    clip, = [c for c in glb.animations if any(ch["target"]["node"] in chain for ch in c["channels"])]
+    proof = clip["extras"]["wotbMotionBinding"]
+    if proof["schema"] != 2 or proof["owners"] != 1 or proof["unboundOwners"] or proof["skins"] != [skin]:
+        return False
+    for channel in clip["channels"]:
+        target = channel["target"]
+        if target["node"] not in chain:
+            continue
+        if target["node"] not in glb.skins[skin]["joints"]:
+            return False
+        if target["path"] != "scale":
+            continue
+        sampler = clip["samplers"][channel["sampler"]]
+        acc = glb.accessors[sampler["output"]]
+        view = glb.views[acc["bufferView"]]
+        if (sampler["interpolation"] != "LINEAR" or acc["type"] != "VEC3" or acc["componentType"] != 5126
+                or not acc["count"] or "byteStride" in view or acc.get("byteOffset") or "sparse" in acc
+                or view["byteLength"] != acc["count"] * 12):
+            return False
+        values = np.frombuffer(glb.buf, "<f4", acc["count"] * 3, view.get("byteOffset", 0)).reshape(-1, 3)
+        if not (np.isfinite(values).all() and (values > 0).all() and (values == values[:, :1]).all()):
+            return False
+    return True
+
+
+def moving_stretch_rate(glb, scene, layer, effect, entry, matrix, pose, binding, joints, schedules):
+    """No external force, finite nonzero speed, and one fully bound movement."""
+    try:
+        if not _stretch_binding(scene, layer, effect, entry, matrix, pose, binding, joints, schedules,
+                                opening_owner=None, schedule=[{"at": 0., "repeats": 1}]):
+            return False
+        # WGC 0x70ead9: update translation and rotation independently; scale
+        # stays at unity (pe.inheritScale=false, 0x6fbfcc). The velocity is
+        # integrated in particle-local coordinates (0x70f044..0x70f0fd).
+        rate = entry["count"]
+        stretch, factor = entry["stretchVelocity"]
+        if not (type(stretch) in (int, float) and type(factor) in (int, float)
+                and isfinite(stretch) and stretch > 0 and isfinite(factor) and factor >= 0):
+            return False
+        if (layer.get("isLooped") is not False or layer.get("isSingle") is not False
+                or entry.get("shape") != "rect" or entry.get("offset") != 0
+                or any(key in entry for key in ("spawnWindow", "socketBirthPoses", "socketStepPoses",
+                                                "layerLoop", "countSegments", "simpleForce", "constantForces",
+                                                "frequencyWinds", "effectCues", "emitterOffset"))
+                or type(rate) not in (int, float) or type(entry["speed"]) not in (int, float)
+                or effect.get("pe.clearOnRestart") is not True or effect.get("pe.stopWhenEmpty") is not False
+                or effect.get("pe.repeatsCount") != 0xffffffff or effect.get("pe.startFromTime") != 0
+                or entry.get("velocityOverLife") is not None or layer.get("velocityOverLife") is not None
+                or not 2 ** -23 <= entry["speed"] <= np.finfo(np.float32).max
+                or stretch + factor * entry["speed"] > np.finfo(np.float32).max
+                or not 0 < rate <= 60 or 60 % rate or rate * entry["duration"] < 1
+                or not 0 < rate * (entry["life"] + entry["lifeVariation"]) <= 8192):
+            return False
+        return _uniform_joint_chain(glb, binding[0])
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+        return False
