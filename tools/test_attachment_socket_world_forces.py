@@ -100,6 +100,20 @@ class SocketWorldForceTest(unittest.TestCase):
             self.assertEqual(row["frequencyWinds"][0]["turbulence"], .5)
             self.assertTrue(row["frequencyWinds"][0]["velocityTurbulence"])
 
+    def test_single_key_mixed_burst_keeps_the_same_rate_and_window_as_its_socket(self):
+        for end in (.1, .2, .3):
+            layer = {"forces": [DRAG, WIND], "number": 10., "endTime": end, "life": .5}
+            static, moving_rows = [export(layer, socket=pose, repeats=1)[0] for pose in (None, moving)]
+            a, = static
+            b, = moving_rows
+            self.assertEqual(a["countSegments"]["keys"], [[0., 10., 0., 0.]])
+            self.assertEqual(a["countVariationSegments"]["keys"], [[0., 0., 0., 0.]])
+            self.assertEqual(a["birthWindow"], [0., end])
+            for field in ("count", "countVariation", "birthWindow", "repeatCount",
+                          "orderedWorldForces", "frequencyWinds", "constantForces"):
+                self.assertEqual(a[field], b[field])
+            self.assertEqual(len(b["socketStepPoses"]), round(end * 60))
+
     def test_static_single_velocity_wind_keeps_explicit_birth_schedule(self):
         rows, stats = export({"forces": [GUST], "number": 25., "endTime": .55}, socket=None, repeats=1)
         self.assertEqual(stats, {"rendered": 1})

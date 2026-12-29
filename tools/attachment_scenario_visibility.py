@@ -113,6 +113,17 @@ def switch_visibility(tx, node):
                or n["type"] == "ScenarioSetMemberNode" for script in session.bindings.values()
                for n in script["nodes"].values()):
             return None
+        # A stop callback can switch a sibling or ancestor, including by
+        # forwarding an event. Checking just the queried entity misses
+        # those writers when the session has no bound completion clocks.
+        for owner, script in session.bindings.items():
+            if not any(n["type"] == "ScenarioEventNode" and n["node"].get("ScenarioEventNode.eventName")
+                       in ("Motion Fragment Stop", "Motion Sequence Stop") for n in script["nodes"].values()):
+                continue
+            source = entity_components(session.owners[owner]).get("MotionComponent")
+            if source is not None and (session.motion is None or owner in session.motion.invalid
+                                       or source.get("motion.filepath") not in session.motion.clips):
+                return None
         target = _subject(tx.script["nodes"], node, session)
         if target is None or target is root:
             return None

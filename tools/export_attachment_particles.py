@@ -1524,6 +1524,16 @@ def _nested_rate(child, inner, parent, life, read_atlas, lod):
     return {**row, "particles": True, "texture": texture, "frames": frames}
 
 
+def _unproven_noise_uv(paths):
+    """Strip the local proof before serialization, keeping unknown rows diagnostic."""
+    count = 0
+    for row in paths:
+        shared = row.pop("_sharedNoiseUv", False)
+        if "noise" in row and not (shared and "parentPath" in row):
+            count += 1
+    return count
+
+
 def _path_stripe(child, inner, layer, life, texture_atlas, lod):
     """A single detached ribbon on a finite point source. Keep parent and tail ages separate."""
     if (child.get("layerType") != "particlesStripe" or child.get("inheritPosition") is not False
@@ -1547,15 +1557,25 @@ def _path_stripe(child, inner, layer, life, texture_atlas, lod):
         row["opacityDuration"] = child["life"]
     if child.get("enableNoise"):
         strength = child.get("noiseScale")
+        variation = child.get("noiseScaleVariation")
         if (child.get("enableNoiseScroll") or child.get("usePerspectiveMapping")
                 or child.get("noiseSampler") != 0x201150 or not isinstance(child.get("noisePath"), str)
-                or child.get("noiseScaleVariation") or child.get("noiseScaleOverLife")
-                or not isinstance(strength, (float, int)) or not math.isfinite(strength)):
+                or (variation is not None and (type(variation) not in (float, int) or variation != 0))
+                or child.get("noiseScaleOverLife") is not None
+                or type(strength) not in (float, int) or not math.isfinite(strength)):
             return None
         texture, frames = texture_atlas(child["noisePath"], child["noiseSampler"])
         if len(frames) != 1 or frames[0][:4] != [0, 0, 1, 1] or row["rect"] != [0, 0, 1, 1]:
             return None
         row["noise"] = {"texture": texture, "strength": strength}
+        # WGC 11.22.0.30 RVA 0xb9e831 and 0xb9e897-0xb9e904 read the
+        # same U/V pair. Only enableNoiseScroll (+0x2ca) offsets it.
+        # The shader can sample the red channel directly with the base UV.
+        disabled = ("enableNoiseScroll", "usePerspectiveMapping", "enableFlow", "enableFlowAnimation",
+                    "enableUvScale", "enableUvScroll", "enableMask", "enableFrameBlend", "frameOverLifeEnabled")
+        if (child["enableNoise"] is True and all(child.get(key) is False for key in disabled)
+                and frames[0] == [0, 0, 1, 1, 0, 0, 1, 1]):
+            row["_sharedNoiseUv"] = True
     return {**row, "blend": ATTACHMENT_BLENDING[child["blending"]], "opacity": opacity,
             "end": life, "duration": life + row["life"], "repeatCount": 1, "name": str(child.get("name", ""))}
 
@@ -2083,6 +2103,15 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
     return rows
 
 
+def _mark_environment_fog(layer, rows, stats, kind):
+    """ENABLE_FOG is per emitted layer. VERTEX_FOG belongs to the viewing scene."""
+    if layer.get("enableFog") is True:
+        for item in rows:
+            item["environmentFog"] = True
+    elif layer.get("enableFog", False) is not False:
+        stats[f"unsupported_{kind}_fog"] += 1
+
+
 def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 *, initial_transform=None, track_pose=False, effect_starts=None,
                                 allow_legacy_approximation=False, static_preview=False,
@@ -2267,8 +2296,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 stripe_entries.append(row)
                             else:
                                 target.setdefault("attachmentStripes", []).append(row)
-                            if stripe.get("enableFog"):
-                                stats["unsupported_stripe_fog"] += 1
+                            _mark_environment_fog(stripe, [row], stats, "stripe")
                             rendered += 1
                         if rendered:
                             stats["rendered_stripe"] += rendered
@@ -2365,6 +2393,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     if nested_rows:
                         stats["rendered_nested_sprite"] += len(nested_rows)
                     if paths:
+                        # Preserve the existing zero counter for noise-free paths.
+                        stats["approximate_stripe_noise_uv"] += _unproven_noise_uv(paths)
                         if extras is None:
                             # A separate envelope prevents older viewers from silently
                             # interpreting a moving source as a stationary stripe.
@@ -2372,17 +2402,12 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         else:
                             extras.setdefault("wotbPathStripes", {"schema": 1, "layers": []})["layers"].extend(paths)
                         stats["rendered_path_stripe"] += len(paths)
-                        # The static noise texture and scale are known, but its separate
-                        # native UV stream is not present in the preview mesh.
-                        stats["approximate_stripe_noise_uv"] += sum("noise" in row for row in paths)
                     if rates:
                         if extras is None:
                             nested_rate_entries.extend(rates)
                         else:
                             extras.setdefault("wotbNestedRates", {"schema": 1, "layers": []})["layers"].extend(rates)
                         stats["rendered_nested_rate"] += len(rates)
-                        if any(row.get("environmentFog") for row in rates):
-                            stats["unsupported_nested_fog"] += 1
                     if not complete:
                         stats["unsupported_nested_emitter"] += 1
                     continue
@@ -2454,8 +2479,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 mesh_entries.extend(native_rows)
                             else:
                                 extras.setdefault("ambientMeshParticles", []).extend(native_rows)
-                            if layer.get("enableFog"):
-                                stats["unsupported_mesh_fog"] += 1
+                            _mark_environment_fog(layer, native_rows, stats, "mesh")
                             stats["rendered_native_flow"] += 1
                             continue
                 if mesh_entries is not None and layer.get("layerType") == "mesh":
@@ -2556,8 +2580,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             for entry in mesh_rows:
                                 entry["poseAnchor"] = anchor
                         mesh_entries.extend(mesh_rows)
-                    if layer.get("enableFog"):
-                        stats["unsupported_mesh_fog"] += 1
+                    _mark_environment_fog(layer, mesh_rows, stats, "mesh")
                     stats["rendered_mesh"] += len(mesh_rows)
                     continue
                 if layer.get("isSingle") is True:
@@ -2676,6 +2699,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         extras.setdefault("ambientSprites", []).extend(fixed)
                     else:
                         sprites.extend(fixed)
+                    _mark_environment_fog(layer, fixed, stats, "sprite")
                     stats["rendered_sprite"] += len(fixed)
                     if (fixed[0].get("nativeLife") and layer.get("sizeOverLife3ds") is not None
                             and "sizeRamp" not in fixed[0]):
@@ -2872,6 +2896,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     if inherited is not None and _owns_joint(glb.nodes, branch, inherited[0]):
                         target, row = inherited
                         glb.nodes[target].setdefault("extras", {}).setdefault("ambientParticles", []).append(row)
+                        _mark_environment_fog(layer, [row], stats, "rate")
                         stats["rendered_inherited_socket"] += 1
                         continue
                     outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale)]
@@ -2886,6 +2911,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         f.get("forceIsActive") is not False and f.get("forceType") not in ("drag", "grav")
                         for f in forces):
                     stats["approximate_particle_forces"] += 1
+                _mark_environment_fog(layer, outputs, stats, "rate")
                 for output in outputs:
                     _bind_effect_cues(output, preview)
                 if joint is None:

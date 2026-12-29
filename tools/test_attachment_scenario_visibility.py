@@ -46,10 +46,10 @@ def observed(value, ordinal=0):
     return [dict(owner=1, entry="read", ordinal=ordinal, node="visible", value=value)]
 
 
-def bound(scene, observations=()):
+def bound(scene, observations=(), *, clips=None):
     raw = json.dumps(scene).encode()
     return ScenarioSession.from_trace(raw, dict(schema=1, sceneSha256=hashlib.sha256(raw).hexdigest(),
-                                                observations=observations))
+                                                observations=observations), clips=clips)
 
 
 class VisibilityTest(unittest.TestCase):
@@ -124,6 +124,29 @@ class VisibilityTest(unittest.TestCase):
                               **root["components"]}
         result = bound(scene).run([read(0.)], 1.)
         self.assertEqual(result["blocked"][0]["required"]["function"], "GetVisibility")
+
+    def test_missing_finish_clock_cannot_prove_visibility_on_another_entity(self):
+        for name in ("Motion Fragment Stop", "Motion Sequence Stop"):
+            scene, nodes, root, *_ = scene_for_switch()
+            root["components"]["motion"] = {"comp.typename": "MotionComponent", "motion.filepath": "a"}
+            nodes.update(commands(("added", "Event", {"ScenarioEventNode.eventName": "Added"}),
+                                  ("play", "Function", fn("StartAnimation", repeats=literal("int64", 1))),
+                                  ("done", "Event", {"ScenarioEventNode.eventName": name})))
+            connect(nodes, "added", "event", "play", "exec")
+            connect(nodes, "self", "entity", "play", "entity")
+            connect(nodes, "done", "event", "show", "exec")
+            stream = [dict(at=0., owner=1, added=True), read(.25)]
+            for duration, expected in ((.1, []), (.5, [(8, 1, 1)])):
+                result = bound(scene, clips={"a": duration}).run(stream, .3)
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["events"][-1]["commands"], expected)
+            missing = bound(scene).run(stream, .3)
+            self.assertEqual(missing["status"], "review")
+            self.assertEqual(missing["blocked"][0]["required"]["function"], "GetVisibility")
+            supplied = bound(scene, observed(True)).run(stream, .3)
+            self.assertEqual(supplied["status"], "ok")
+            self.assertFalse(supplied["unusedHost"])
+            self.assertFalse(supplied["events"][-1]["commands"])
 
     def test_contradictory_evidence_is_not_consumed(self):
         scene = scene_for_switch()[0]
