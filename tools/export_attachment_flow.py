@@ -7,7 +7,7 @@ import random
 import numpy as np
 
 from export_attachment_particles import _mesh_motion_curve, _native_mesh_sampler, _particle_segments
-from export_map_ambient_sprites import _atlas, _emission_quat
+from export_map_ambient_sprites import _atlas, _emission_quat, _finite
 from export_tank_glb import compose_static
 
 STEP = 1 / 60
@@ -110,6 +110,77 @@ def material_track(layer, birth_time, life, span, rng, *, mesh, has_mask):
         mask = mask_start * mask_over_life(phase) if has_mask and layer.get("enableMaskUvScale") else mask_start
         keys.append([round(float(v), 7) for v in (animation, *uv, *uv_offset, *mask, *mask_offset)])
     return keys
+
+
+def steady_flow(layer, emitter, effect, frames, load_atlas):
+    """Single-frame camera-facing flow with a clearing, prewarmed rate clock."""
+    if (layer.get("colorRandom") is not None or emitter.get("colorOverLife") is not None
+            or any(not _finite(emitter.get(key, 0.)) for key in (
+                "emissionAngle", "emissionAngleVariation", "emissionRange"))):
+        return None
+    # The common color decoder keeps three linear channels. Preserve the
+    # independent fourth channel unless a separate opacity line replaces it.
+    alpha = None
+    color = layer.get("colorOverLife")
+    if color is not None and not (type(color) is int and 0 <= color <= 0xffffffff):
+        if (not isinstance(color, (list, tuple)) or len(color) != 5 or color[0] != 2
+                or not all(isinstance(axis, list) and axis and all(
+                    isinstance(k, list) and len(k) == 3 and k[0] == 1 for k in axis) for axis in color[1:4])):
+            return None
+        if layer.get("alphaOverLife") is None:
+            alpha = _particle_segments([2, color[4]])
+            if not alpha:
+                return None
+    full = [[0., 0., 1., 1., 0., 0., 1., 1.]]
+    path = layer.get("flowmapPath")
+    if (frames != full or not isinstance(path, str) or layer.get("particleOrientation") != 1
+            or type(layer.get("spriteSampler")) is not int or layer["spriteSampler"] != 0x201155
+            or type(layer.get("flowmapSampler")) is not int or layer["flowmapSampler"] != 0x201150
+            or layer.get("blending") not in (1, 3) or layer.get("enableFlow") is not True
+            or layer.get("alphaErosionOverLife") is not None or layer.get("animSpeedOverLife") is not None
+            or not _finite(layer.get("velocity", 0.)) or layer.get("velocityOverLife") is not None
+            or layer.get("layerType") != "particles" or layer.get("isSingle") is not False
+            or layer.get("isLooped") is not False or layer.get("inheritPosition") is not True
+            or any(layer.get(k) for k in (
+                "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife",
+                "flowOffsetOverLife", "enableFrameBlend", "frameOverLifeEnabled", "randomFrameOnStart",
+                "enableNoise", "enableMask", "enableVertexAnimation", "enableAlphaRemap",
+                "enableUvScale", "enableUvScroll", "useFresToAlpha", "isLong",
+                "simplifiedForces", "applyGlobalForces", "velocityVariation",
+                "spinOverLife3d", "spinOverLife3ds", "numberDistanceVariation"))):
+        return None
+    count, end = layer.get("number"), layer.get("endTime")
+    life, spread = layer.get("life"), layer.get("lifeVariation", 0.)
+    duration, warm = effect.get("pe.effectDuration"), effect.get("pe.startFromTime")
+    if (effect.get("pe.clearOnRestart") is not True or effect.get("pe.stopWhenEmpty") is not False
+            or effect.get("pe.inheritScale") is not False
+            or not all(_finite(v) for v in (count, end, life, spread, duration, warm,
+                                            layer.get("flowSpeed"), layer.get("flowOffset")))
+            or any(abs(layer[k]) > np.finfo(np.float32).max / 6. for k in ("flowSpeed", "flowOffset"))
+            or not _finite(layer.get("startTime")) or layer["startTime"] != 0
+            or not _finite(layer.get("numberVariation", 0.)) or layer.get("numberVariation", 0.) != 0
+            or life <= 0 or spread < 0 or life + spread > min(6., warm)
+            or not warm < duration <= min(10000., end) or warm * 30 % 1 or duration * 60 % 1
+            or count <= 0 or count % 1 or 30 % count or warm * count % 1):
+        return None
+    forces = layer.get("forces")
+    if not isinstance(forces, list) or len(forces) != 1 or not isinstance(forces[0], dict):
+        return None
+    force = forces[0]
+    power = force.get("dragForceLine")
+    if (force.get("forceType") != "grav" or force.get("forceIsActive") is not True
+            or force.get("isGlobal") is not False or force.get("worldAlign") is not True
+            or force.get("dragForceInfinityRange") is not True or force.get("killParticles") is not False
+            or force.get("forcePowerLine") is not None or force.get("dragForceTimingType") != "ovr_layer"
+            or not isinstance(power, list) or power[1:] != [0., 0.] or not all(map(_finite, power))
+            or not power[0] or not _finite(force.get("startTime")) or force["startTime"] != 0
+            or not _finite(force.get("endTime"))
+            or force["endTime"] <= 0):
+        return None
+    atlas = load_atlas(path)
+    if atlas and atlas[1] == full:
+        return atlas[0], alpha
+    return None
 
 
 def native_flow_rows(layer, emitter, glb, game_data, transform, origin, duration, offset, seed, base_frames):
