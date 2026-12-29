@@ -2463,16 +2463,16 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
-                flow_image = None
+                rate_flow = None
                 key = ("attachmentParticle", path)
                 if (layer.get("enableFlow") and preview and not preview.once and not preview.cues
                         and repeats is None and not socket_bound and joint is None and anchor is None
                         and branch is None and rotated is None and instance.get("emitter.scale") == [1., 1., 1.]
-                        and emitter.get("type") in (0, 1) and not emitter.get("colorOverLife")):
+                        and emitter.get("type") in (0, 1)):
                     from export_attachment_flow import steady_flow
 
-                    flow_image = steady_flow(layer, effect, frames, load_atlas)
-                    if flow_image:
+                    rate_flow = steady_flow(layer, emitter, effect, frames, load_atlas)
+                    if rate_flow:
                         key = ("attachmentParticle", path, layer["spriteSampler"])
                 texture = glb.image(key, image, "image/png")
                 try:
@@ -2779,7 +2779,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["unsupported"] += 1
                     continue
                 rate_layer = _rate_sprite_layer(layer, allow_rotation_jitter=True)
-                if flow_image and rate_layer.get("_constantForces"):
+                if rate_flow and rate_layer.get("_constantForces"):
                     rate_layer["enableFlow"] = False
                 rate = None
                 constants = rate_layer.get("_constantForces", ())
@@ -2895,7 +2895,12 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if flow_image and not used_relaxed:
+                if rate_flow and not used_relaxed:
+                    flow_image, color_alpha = rate_flow
+                    if color_alpha is not None:
+                        entry["alphaSegments"] = color_alpha
+                    if "alphaSegments" in entry:
+                        entry["alpha"] = 1.
                     _native_mesh_sampler(glb, texture, layer["spriteSampler"])
                     flow_key = ("attachmentParticle", layer["flowmapPath"], layer["flowmapSampler"])
                     flow_id = glb.image(flow_key, flow_image, "image/png")

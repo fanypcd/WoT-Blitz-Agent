@@ -7,7 +7,7 @@ from export_tank_glb import Glb
 from export_attachment_particles import EffectStart, export_attachment_particles
 
 
-def export(layer=None, effect=None, *, preview=EffectStart(0, False), gravity=None, frames=None, relaxed=False):
+def export(layer=None, effect=None, *, preview=EffectStart(0, False), gravity=None, frames=None, relaxed=False, emitter=None):
     source = {"emitter.position": [0, 0, 0], "emitter.scale": [1., 1., 1.]}
     component = {"comp.typename": "ParticleEffectComponent", "pe.effectDuration": 10000.,
                  "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 5., "pe.clearOnRestart": True,
@@ -22,7 +22,7 @@ def export(layer=None, effect=None, *, preview=EffectStart(0, False), gravity=No
            "spritePath": "color", "spriteSampler": 0x201155, "enableFlow": True, "flowmapPath": "flow",
            "flowmapSampler": 0x201150, "flowSpeed": .1, "flowOffset": 1.5, "forces": [force],
            "enableFog": True, "softParticles": True, "depthDifferenceSlope": 99., **(layer or {})}
-    emitter = {"type": 1, "size": [.5, .35, .05], "shockwaveMode": 1, "layers": [row]}
+    emitter = {"type": 1, "size": [.5, .35, .05], "shockwaveMode": 1, "layers": [row], **(emitter or {})}
     glb = Glb()
 
     def atlas(_, path):
@@ -73,6 +73,37 @@ class AttachmentRateFlowTest(unittest.TestCase):
                 rows, stats, _ = export(**case)
                 self.assertFalse(rows)
                 self.assertTrue(stats.get("unsupported"))
+
+    def test_dynamic_emission_and_birth_colors_cannot_be_sampled_at_zero(self):
+        line = [2, [[1, 0., 0.], [1, 90., 1.]]]
+        for key in ("emissionRange", "emissionAngle", "emissionAngleVariation"):
+            with self.subTest(key=key):
+                self.assertEqual(export({"velocity": 2.}, emitter={key: line})[:2], ([], {"unsupported": 1}))
+        for packed in (0, 0xffffffff):
+            for case in ({"layer": {"colorRandom": packed}}, {"emitter": {"colorOverLife": packed}}):
+                with self.subTest(case=case):
+                    self.assertEqual(export(**case)[:2], ([], {"unsupported": 1}))
+                    rows, stats, _ = export(**case, relaxed=True)
+                    self.assertTrue(stats["approximate_sprite_layer"])
+                    self.assertNotIn("flow", rows[0])
+
+    def test_color_alpha_follows_its_own_keys_unless_opacity_is_explicit(self):
+        rgb = [[[1, 1., 0.]] for _ in range(3)]
+        for start, end in ((0., 0.), (1., 1.), (0., 1.)):
+            color = [2, *rgb, [[1, start, 0.], [1, end, 1.]]]
+            row = export({"colorOverLife": color})[0][0]
+            self.assertEqual([k[1] for k in row["alphaSegments"]["keys"]], [start, end])
+            self.assertEqual(row["alpha"], 1.)
+            row = export({"colorOverLife": color, "alphaOverLife": .5})[0][0]
+            self.assertNotIn("alphaSegments", row)
+            self.assertEqual(row["alphaOverLife"], [[0., .5]])
+        self.assertEqual(export({"colorOverLife": 0})[0][0]["alpha"], 0.)
+        curve = [2, [[2, 0., 0., 1., 2.], [1, 1., 1.]]]
+        row = export({"colorOverLife": 0, "alphaOverLife": curve})[0][0]
+        self.assertEqual(row["alpha"], 1.)
+        self.assertEqual(row["alphaSegments"]["keys"][0], [0., 0., 1., 2.])
+        for color in ([2, *rgb, []], [2, [[2, 1., 0., 1., 2.]], *rgb]):
+            self.assertEqual(export({"colorOverLife": color})[:2], ([], {"unsupported": 1}))
 
     def test_legacy_approximation_cannot_claim_flow(self):
         rows, stats, _ = export({"usePerspectiveMapping": True}, relaxed=True)

@@ -112,8 +112,25 @@ def material_track(layer, birth_time, life, span, rng, *, mesh, has_mask):
     return keys
 
 
-def steady_flow(layer, effect, frames, load_atlas):
+def steady_flow(layer, emitter, effect, frames, load_atlas):
     """Single-frame camera-facing flow with a clearing, prewarmed rate clock."""
+    if (layer.get("colorRandom") is not None or emitter.get("colorOverLife") is not None
+            or any(not _finite(emitter.get(key, 0.)) for key in (
+                "emissionAngle", "emissionAngleVariation", "emissionRange"))):
+        return None
+    # The common color decoder keeps three linear channels. Preserve the
+    # independent fourth channel unless a separate opacity line replaces it.
+    alpha = None
+    color = layer.get("colorOverLife")
+    if color is not None and not (type(color) is int and 0 <= color <= 0xffffffff):
+        if (not isinstance(color, (list, tuple)) or len(color) != 5 or color[0] != 2
+                or not all(isinstance(axis, list) and axis and all(
+                    isinstance(k, list) and len(k) == 3 and k[0] == 1 for k in axis) for axis in color[1:4])):
+            return None
+        if layer.get("alphaOverLife") is None:
+            alpha = _particle_segments([2, color[4]])
+            if not alpha:
+                return None
     full = [[0., 0., 1., 1., 0., 0., 1., 1.]]
     path = layer.get("flowmapPath")
     if (frames != full or not isinstance(path, str) or layer.get("spriteSampler") != 0x201155
@@ -127,7 +144,7 @@ def steady_flow(layer, effect, frames, load_atlas):
                 "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife",
                 "flowOffsetOverLife", "enableFrameBlend", "frameOverLifeEnabled", "randomFrameOnStart",
                 "enableNoise", "enableMask", "enableVertexAnimation", "enableAlphaRemap",
-                "enableUvScale", "enableUvScroll", "useFresToAlpha", "isLong", "colorRandom",
+                "enableUvScale", "enableUvScroll", "useFresToAlpha", "isLong",
                 "simplifiedForces", "applyGlobalForces", "velocityVariation",
                 "spinOverLife3d", "spinOverLife3ds", "numberDistanceVariation"))):
         return None
@@ -161,7 +178,7 @@ def steady_flow(layer, effect, frames, load_atlas):
         return None
     atlas = load_atlas(path)
     if atlas and atlas[1] == full:
-        return atlas[0]
+        return atlas[0], alpha
     return None
 
 
