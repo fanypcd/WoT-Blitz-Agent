@@ -280,6 +280,39 @@ def uses_pbr_textures(shader: str, defines: set[str]) -> bool:
             or (shader == "speedtree-materials" and "PBR_SPEEDTREE" in defines))
 
 
+def garage_particle_fog(scene: dict, directory: Path) -> dict | None:
+    """Only the default scene's static, distance-only vertex fog."""
+    config = [c for c in scene["#sceneComponentSets"]["Default"]
+              if c.get("comp.typename") == "SceneRenderConfigComponent"]
+    if len(config) != 1:
+        return None
+    row, = config
+    if row.get("VERTEX_FOG") is False:
+        return {"mode": "off"}
+    if (row.get("VERTEX_FOG") is not True or row.get("FOG_ATMOSPHERE", False) is not False
+            or row.get("FOG_HALFSPACE", False) is not False or any(directory.rglob("dynamic_fog.yaml*"))):
+        return None
+
+    def finite(value):
+        return type(value) in (float, int) and math.isfinite(value)
+
+    # vp-fog-props.slh:7 supplies the default limit. The RGB uniform is
+    # the original scene value, without a texture transfer function.
+    color, limit = row.get("fogColor"), row.get("fogLimit", 1.)
+    if (not isinstance(color, list) or len(color) != 4 or not all(map(finite, color))
+            or not finite(limit) or not 0 <= limit <= 1):
+        return None
+    if row.get("FOG_LINEAR") is True:
+        start, end = row.get("fogStart"), row.get("fogEnd")
+        if finite(start) and finite(end) and 0 <= start < end:
+            return dict(mode="linear", color=color[:3], limit=limit, start=start, end=end)
+    elif row.get("FOG_LINEAR", False) is False:
+        density = row.get("fogDensity")
+        if finite(density) and density >= 0:
+            return dict(mode="exponential", color=color[:3], limit=limit, density=density)
+    return None
+
+
 def garage_scene_lighting(glb: GlbBuilder, game: Path, directory: Path, scene: dict,
                           environment_out: Path | None = None) -> dict:
     components = {entry["comp.typename"]: entry for entry in scene["#sceneComponentSets"]["Default"]}
@@ -295,6 +328,9 @@ def garage_scene_lighting(glb: GlbBuilder, game: Path, directory: Path, scene: d
         "intensity": sun["intensity"],
         "shadowRange": shadow["ranges.x"],
     }
+    fog = garage_particle_fog(scene, directory)
+    if fog is not None:
+        lighting["particleFog"] = fog
     if probe["ibl.enableIBL"]:
         reference = probe["ibl.specular"]
         payload = texture_payload(game, directory, reference)
