@@ -252,14 +252,17 @@ def ordered_world_rate(layer, duration, segments, emitter, scale, *, once, detac
     return {**rate, **stack} if bind_rate_tint(rate, layer) else None
 
 
-def detached_billboard(layer, effect):
-    """Birth pose is the only transform inherited by these billboards."""
+def detached_effect(layer, effect):
+    """No transform inheritance after birth and no prewarm or clearing restart."""
     return (effect.get("pe.clearOnRestart") is False and effect.get("pe.stopWhenEmpty") is False
             and effect.get("pe.inheritScale") is False and _finite(effect.get("pe.startFromTime"))
             and effect["pe.startFromTime"] == 0
             and all(layer.get(k) is False for k in (
-                "inheritPosition", "inheritChangesRotation", "inheritChangesScale"))
-            and layer.get("particleOrientation") == (0 if layer.get("isLong") else 1))
+                "inheritPosition", "inheritChangesRotation", "inheritChangesScale")))
+
+
+def detached_billboard(layer, effect):
+    return detached_effect(layer, effect) and layer.get("particleOrientation") == (0 if layer.get("isLong") else 1)
 
 
 def ordered_socket_rate(layer, effect, repeats, segments, emitter, scale):
