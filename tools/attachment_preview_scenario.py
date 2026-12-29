@@ -325,7 +325,8 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             queue[0:0] = links(node, "exit", "exec")
             continue
         kind = function(node)
-        if execution is not None and kind in ("MotionUpdateSpeed", "MotionSetFrame", "TriggerCustomEvent", "RotateAroundAxis"):
+        if execution is not None and kind in (
+                "MotionUpdateSpeed", "MotionSetFrame", "MotionResume", "TriggerCustomEvent", "RotateAroundAxis"):
             target = entity(input_node(node, "self" if kind == "RotateAroundAxis" else "entity"))
             execution.control(kind, target, node, literal)
             queue[0:0] = links(node, "exit", "exec")

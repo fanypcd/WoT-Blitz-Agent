@@ -119,6 +119,9 @@ class Execution:
             return get("a") == get("b")
         if command == ("float32", "=="):
             return get("a", "float32") == get("b", "float32")
+        if self.signed and command in (("float32", ">="), ("float32", "<=")):
+            a, b = get("a", "float32"), get("b", "float32")
+            return a >= b if command[1] == ">=" else a <= b
         if command == ("Entity", "GetVisibility") or (
                 command[0] == "TankComponent" and command[1] in ("GetSpeed", "GetGunAngle", "GetTurretAngle")):
             key = (*self.key, self.node_ids[id(node)])
@@ -129,6 +132,8 @@ class Execution:
                 raise MissingObservation(f"missing host result {command[1]} at {key}", key,
                                          kind="host", function=command[1])
             observed = _checked("bool" if command[0] == "Entity" else "float32", self.session.observations[key])
+            if self.signed and command[1] == "GetTurretAngle" and not -180 <= observed <= 180:
+                raise ValueError("invalid signed turret angle")
             if known is not None and observed != known:
                 raise ValueError(f"conflicting host result GetVisibility at {key}")
             self.observations.add(key)
@@ -156,11 +161,19 @@ class Execution:
     def activate(self, target, value):
         self.pending.append((target["id"], "State Activated", value, 0.))
 
+    @property
+    def signed(self):
+        return self.session.signed is not None and self.owner == self.session.signed.owner
+
     def control(self, name, target, node, literal):
         if name == "TriggerCustomEvent":
             self.pending.append((target["id"], "Custom", literal(node, "event name", "String"), 0.))
             return
-        if name == "RotateAroundAxis":
+        if name == "MotionResume":
+            if not self.signed or target is not self.session.owners[self.owner]:
+                raise ValueError("unproven motion resume")
+            value = 1
+        elif name == "RotateAroundAxis":
             value = [_checked("Vector3", literal(node, "axis", "Vector3")),
                      _checked("float32", literal(node, "angle", "float32"))]
         else:
@@ -168,7 +181,7 @@ class Execution:
                 raise ValueError("missing motion component")
             pin = "speed" if name == "MotionUpdateSpeed" else "timeElapsed"
             value = _checked("float32", literal(node, pin, "float32"))
-            if value < 0:
+            if value < 0 and not (self.signed and pin == "speed" and value == -1):
                 raise ValueError("negative motion parameter")
         self.commands.append((name, target, value))
 
@@ -259,6 +272,8 @@ class ScenarioSession:
         """Bind one stream. All equal-time external inputs precede newly queued callbacks."""
         if len(inputs) > 8192 or hasattr(self, "queue"):
             raise ValueError("invalid budget or already bound Scenario timeline")
+        from camouflage_turret_motion import signed_trace
+        self.signed = signed_trace(self, inputs)
         self.queue, self.events, self.blocked = [], [], []
         self.serial = 0
         self.time = 0.
@@ -315,9 +330,12 @@ class ScenarioSession:
         self.time = until
         unused = sorted(self.draws.keys() - self.used)
         unused_host = sorted(self.observations.keys() - self.readings)
-        return dict(events=deepcopy(self.events), blocked=deepcopy(self.blocked), used=len(self.used),
-                    unused=unused, unusedHost=unused_host,
-                    status="review" if self.blocked or unused or unused_host else "ok")
+        result = dict(events=deepcopy(self.events), blocked=deepcopy(self.blocked), used=len(self.used),
+                      unused=unused, unusedHost=unused_host,
+                      status="review" if self.blocked or unused or unused_host else "ok")
+        if self.signed and len(self.events) >= 2 and result["status"] == "ok":
+            result["signedMotionOwners"] = [self.signed.owner]
+        return result
 
     def _dispatch(self, at, _serial, owner, keys, delta, chain, custom, guard):
         self.time = at
@@ -368,6 +386,8 @@ class ScenarioSession:
                             binding = id(self.owners[target])
                         subscriptions.append((binding, (at + delay, target, entries, None, () if delay else path)))
                 batch.append((tx, commands))
+            if self.signed:
+                self.signed.check(self, batch, custom)
             if self.motion:
                 revisions, clocks, callbacks = self.motion.plan(self, batch, at)
             for binding, item in subscriptions:
@@ -430,7 +450,12 @@ def replay(scene_bytes, trace, *, effects=None):
         if not effects or host.get("effectsSha256") != effects[1]:
             raise ValueError("a host trace requires the matching effects index")
         result["host"] = host
-    return {**result, **session.run(trace["events"], trace["until"])}
+    result.update(session.run(trace["events"], trace["until"]))
+    if "signedMotionOwners" in result:
+        digest = result["effectsSha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            raise ValueError("invalid signed motion effects digest")
+    return result
 
 
 def audit(directory):
