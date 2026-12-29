@@ -17,9 +17,10 @@ from typing import Iterator
 
 import numpy as np
 
-from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
+from export_map_ambient_sprites import (ATTACHMENT_BLENDING, UNIT_SCALE_EPSILON, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
+from attachment_point_gravity import point_gravity
 from attachment_particle_rate import (bind_rate_tint, detached_billboard, finite_rate, ordered_socket_rate,
                                       ordered_world_rate, repeating_drag_rate, steady_wind)
 from attachment_particle_timeline import first_tick, single_sprite_motion, timed_mesh_entries
@@ -2463,16 +2464,21 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
-                rate_map = None
+                rate_map = attractor = None
                 key = ("attachmentParticle", path)
-                if ((layer.get("enableFlow") or layer.get("enableNoise")) and preview
-                        and not preview.once and not preview.cues and repeats is None
+                if (preview and not preview.once and not preview.cues and repeats is None
                         and not socket_bound and joint is None and anchor is None and branch is None
                         and rotated is None and instance.get("emitter.scale") == [1., 1., 1.]):
-                    from export_attachment_flow import steady_rate_map
+                    if layer.get("enableFlow") or layer.get("enableNoise"):
+                        from export_attachment_flow import steady_rate_map
 
-                    rate_map = steady_rate_map(layer, emitter, effect, frames, load_atlas)
-                    if rate_map:
+                        rate_map = steady_rate_map(layer, emitter, effect, frames, load_atlas)
+                    elif (layer.get("forces") and offset == 0 and initial_transform is None and not track_pose
+                          and effect_starts is not None and effect_starts.get(id(entity)) is preview
+                          and math.isclose(scale, 1., rel_tol=0., abs_tol=UNIT_SCALE_EPSILON)):
+                        attractor = point_gravity(scene, entity, instance, layer, emitter, effect, frames,
+                                                  _particle_segments)
+                    if rate_map or attractor:
                         key = ("attachmentParticle", path, layer["spriteSampler"])
                 texture = glb.image(key, image, "image/png")
                 try:
@@ -2779,6 +2785,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["unsupported"] += 1
                     continue
                 rate_layer = _rate_sprite_layer(layer, allow_rotation_jitter=True)
+                if attractor:
+                    # The 3D rotation and native animation keys belong to
+                    # the new clock. Do not also run the scalar approximation.
+                    rate_layer.update(forces=[], spin3d=None, spinVariation3d=None, animSpeedOverLife=None)
                 if rate_map and rate_layer.get("_constantForces"):
                     if rate_map[0] == "noise":
                         rate_layer.update(enableNoise=False, enableNoiseScroll=False)
@@ -2898,7 +2908,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if rate_map and not used_relaxed:
+                if attractor and not used_relaxed:
+                    _native_mesh_sampler(glb, texture, layer["spriteSampler"])
+                    if segments is not None:
+                        # The explicit alpha line replaces the color alpha.
+                        entry["alpha"] = 1.
+                    entry.update(pointGravity=attractor, birthWindow=[0., duration], clearOnRestart=True,
+                                 prewarm=start_from)
+                    stats["requires_point_gravity_inputs"] += 1
+                elif rate_map and not used_relaxed:
                     channel, pixels, settings, color_alpha = rate_map
                     prefix = "flowmap" if channel == "flow" else "noise"
                     reference, sampler = layer[prefix + "Path"], layer[prefix + "Sampler"]
