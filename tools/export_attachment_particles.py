@@ -1971,6 +1971,32 @@ def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
     return True
 
 
+def _retained_wind_window(entry, layer, effect, preview, prewarm):
+    """Preserve short emission windows without clearing a surviving cohort."""
+    period = entry["duration"]
+    start, end = layer.get("startTime", 0.), layer.get("endTime", period)
+    if not all(type(x) in (int, float) and math.isfinite(x) for x in (start, end)) or not 0 <= start < end <= period:
+        return None
+    if start == 0 and end == period:
+        return 1  # The existing continuous schedule has no inactive interval.
+    if (effect.get("pe.clearOnRestart") is not False or effect.get("pe.stopWhenEmpty") is not False
+            or prewarm or (preview and preview.cues) or layer.get("isLooped") is not False
+            or entry.get("countVariation") or entry.get("birthWindow") or entry.get("layerLoop")):
+        return None
+    life = entry["life"] + entry["lifeVariation"]
+    count = (end - start) * entry["count"]
+    if not (end - start <= life and 1 <= count <= 8192 and end + life <= period * 64):
+        return None
+    # One track per concurrently live generation, reused only after its
+    # last possible death. Local reset wraps the wind clock, never a live tail.
+    tracks = max(1, math.ceil((end + life) / period))
+    span = period * tracks
+    if not math.isfinite(span) or span < end + life or tracks > 64 or tracks * count > 65536:
+        return None
+    entry.update(spawnWindow=[start, end], clearOnRestart=True)
+    return tracks
+
+
 def _finite_spawn_windows(entry: dict, *, clear=False) -> list[dict]:
     """Give overlapping finite bursts independent particle lifetimes."""
     window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
@@ -2865,7 +2891,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if repeats is not None and repeats > 1:
                     unsafe_wind = (not entry.get("spawnWindow") or start_from or effect.get("pe.stopWhenEmpty")
                                    or layer.get("isLooped") is not False)
-                if not socket_bound and clearing and unsafe_wind and (entry.get("wind") or entry.get("winds")):
+                tracks = 1
+                plain_wind = not socket_bound and (entry.get("wind") or entry.get("winds"))
+                if plain_wind and not clearing and repeats is None and not (preview and preview.once):
+                    tracks = _retained_wind_window(entry, layer, effect, preview, start_from)
+                if plain_wind and (tracks is None or (clearing and unsafe_wind)):
                     if not relaxed:
                         stats["unsupported"] += 1
                         continue
@@ -2949,6 +2979,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                if socket is not None and joint is None else [])
                     if not outputs:
                         stats["unsupported_particle_socket"] += 1
+                elif tracks and tracks > 1:
+                    outputs = [{**row, "duration": tracks * duration, "offset": offset + i * duration}
+                               for row in outputs for i in range(tracks)]
                 else:
                     outputs = [burst for output in outputs for burst in _finite_spawn_windows(output, clear=clearing)]
                 # Keep the existing scalar draw, but account for any sibling
