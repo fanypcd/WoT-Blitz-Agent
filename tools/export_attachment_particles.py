@@ -2157,6 +2157,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 motion_starts=None,
                                 nested_rate_entries: list[dict] | None = None,
                                 speed_rate_entries: list[dict] | None = None,
+                                detached_rate_entries: list[dict] | None = None,
                                 path_stripe_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
@@ -2464,6 +2465,27 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
+                if (detached_rate_entries is not None and socket is not None and preview and preview.once is True
+                        and type(preview.repeats) is int and not branch_nodes
+                        and preview.repeats == 1 and not preview.cues and repeats == 1 and layer.get("isLooped")
+                        and joint is None and anchor is None and branch is None and not track_pose
+                        and initial_transform is None and effect_starts and effect_starts.get(id(entity)) is preview):
+                    from attachment_detached_rate import burst_socket, detached_rate
+
+                    burst = (detached_rate(layer, emitter, effect, instance, frames, emitter_pose, offset)
+                             if burst_socket(scene, entity, motion_starts) else None)
+                    if burst:
+                        if len(detached_rate_entries) >= 16:
+                            stats["unsupported_detached_burst_budget"] += 1
+                            continue
+                        sampler = layer["spriteSampler"]
+                        texture = glb.image(("attachmentParticle", path, sampler), image, "image/png")
+                        burst["texture"] = _native_mesh_sampler(glb, texture, sampler)
+                        if lod is not None:
+                            burst["lod"] = {"distances": lod, "active": active}
+                        detached_rate_entries.append(burst)
+                        stats["requires_detached_burst_inputs"] += 1
+                        continue
                 rate_map = attractor = None
                 key = ("attachmentParticle", path)
                 if (preview and not preview.once and not preview.cues and repeats is None

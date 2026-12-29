@@ -294,7 +294,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "wotbAttachmentOnce": once}
         joint_nodes = {record["sourceEntity"]: record["joints"] for record in stats.get("attachmentSkins", ())}
         mesh_particles, stripes, rates, speed_rates = [], [], [], []
-        path_stripes = []
+        path_stripes, detached_rates = [], []
         # An unrelated retiring branch is not required to establish a
         # stationary pose. Still demand the independent socket proof below.
         single_clock = direct and not (action_partial or pending or ignored or switch_timelines
@@ -308,14 +308,17 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
             speed_rate_entries=(speed_rates if (switch is None and state is not None)
                                 and not (particle_loop_times or root_hide_times or relay_period) else None),
+            detached_rate_entries=(detached_rates if direct and switch is None and state is not None and not (
+                action_partial or branch or switch_timelines or particle_loop_times or root_hide_times
+                or relay_period or fades) else None),
             nested_rate_entries=rates, path_stripe_entries=path_stripes)
         if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
             action_partial = True
-        if not (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or path_stripes) and state is None:
+        drawable = roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or detached_rates or path_stripes
+        if not drawable and state is None:
             raise ValueError(f"No drawable geometry or supported particle layers: {particle_stats}")
         if (direct and state not in (None, "garage", "battle", "destroyed")
-                and not (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or path_stripes
-                         or action_partial or particle_stats)):
+                and not (drawable or action_partial or particle_stats)):
             # A user event declared only in another switch branch does not
             # create a preview in the current context. Keep failed exports
             # visible through their diagnostics rather than presenting them as
@@ -333,6 +336,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "attachmentStripes": stripes}
         if rates:
             extras = {**(extras or {}), "wotbNestedRates": {"schema": 1, "layers": rates}}
+        if detached_rates:
+            extras = {**(extras or {}), "wotbDetachedRates": {"schema": 1, "layers": detached_rates}}
         if speed_rates:
             extras = {**(extras or {}), "wotbSpeedRates": {"schema": 1, "layers": speed_rates}}
         if path_stripes:
