@@ -2473,7 +2473,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     continue
                 render_layer = _relaxed_layer(layer) if relaxed else layer
                 render_emitter = _relaxed_emitter(emitter) if relaxed else emitter
-                if (mesh_entries is not None and layer.get("enableFlowAnimation") and joint is None
+                # Orientation only decides whether the shader can be represented.
+                # Other bases must not fall back to an ordinary un-eroded mesh.
+                erosion = layer.get("layerType") == "mesh" and "alphaErosionOverLife" in layer
+                if (mesh_entries is not None and layer.get("enableFlowAnimation") and not erosion and joint is None
                         and (anchor is None or track_pose) and effect.get("pe.inheritScale") is False):
                     from export_attachment_flow import native_flow_rows
 
@@ -2523,28 +2526,37 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             stats["rendered_native_flow"] += 1
                             continue
                 if mesh_entries is not None and layer.get("layerType") == "mesh":
-                    entry = _mesh_particle_entry(layer, emitter, m, position, scale, duration, offset)
-                    if entry is None:
+                    if erosion and (not preview or not preview.once or repeats != 1 or preview.cues or start_from
+                                    or effect.get("pe.clearOnRestart") is not False
+                                    or effect.get("pe.stopWhenEmpty") is not False
+                                    or effect.get("pe.inheritScale") is not False
+                                    or joint is not None or socket_bound or anchor is not None or branch is not None
+                                    or rotated is not None or instance.get("emitter.scale") != [1., 1., 1.]):
+                        stats["unsupported_mesh"] += 1
+                        continue
+                    entry = None if erosion else _mesh_particle_entry(layer, emitter, m, position, scale, duration, offset)
+                    if entry is None and not erosion:
                         entry = _stationary_mesh_entry(layer, emitter, m, position, scale, duration, offset)
-                    if entry is None:
+                    if entry is None and not erosion:
                         entry = _flow_mesh_entry(layer, emitter, m, position, scale, duration, offset)
                     has_legacy_flow = entry is not None and "flow" in entry
                     mesh_rows = [entry] if entry is not None else None
                     styled = None
                     if mesh_rows is None:
                         mesh_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
-                        mesh_rows = _styled_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)
+                        if not erosion:
+                            mesh_rows = _styled_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)
                         timed = mesh_rows is None or (len(frames) > 1 and not layer.get("enableVertexAnimation"))
                         if timed:
                             mesh_rows = timed_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset,
-                                                          _particle_segments)
+                                                          _particle_segments, detached=erosion)
                         if mesh_rows is not None:
                             try:
                                 styled = _styled_mesh_material(glb, game_data, layer, path, image, frames, timed=timed)
                             except (OSError, ValueError, UnicodeError):
                                 stats["unsupported_mesh_material"] += 1
                                 continue
-                    if mesh_rows is None and allow_legacy_approximation:
+                    if mesh_rows is None and allow_legacy_approximation and not erosion:
                         # PrepareEmitterParameters rotates spawn position while preserving length.
                         mesh_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
                         mesh_rows = _moving_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)

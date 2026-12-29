@@ -144,12 +144,48 @@ def _spin(layer, clock, segments):
     clock["randomSpin"] = bool(layer.get("randomSpinDirection"))
 
 
-def _stationary(layer, emitter):
+def _erosion(layer, emitter, transform, scale, duration, segments):
+    """Detached, stationary Y-facing point bursts with an authored erosion line."""
+    # WGC 0xb82851 and 0x6f328e enable ALPHA_EROSION by the presence
+    # of the property line, not by a separate enableAlphaErosion flag.
+    last_death = _number(layer["endTime"]) + _number(layer["life"]) + _number(layer.get("lifeVariation", 0.))
+    if (emitter.get("type") != 0 or emitter.get("shockwaveMode") != 0
+            or layer.get("layerType") != "mesh" or layer.get("particleOrientation") != 4
+            or layer.get("blending") != 1 or layer.get("cullMode") != 0
+            or not np.array_equal(transform[:3, :3], np.eye(3)) or scale != 1
+            or any(layer.get(k) is not False for k in (
+                "inheritPosition", "inheritChangesRotation", "inheritChangesScale", "isSingle", "isLooped",
+                "enableFog", "softParticles", "enableFlow", "enableMask", "enableNoise", "enableFrameBlend",
+                "enableUvScroll", "enableUvScale", "useFresToAlpha", "useVertexColor"))
+            or any(layer.get(k) for k in ("numberVariation", "autoFPS", "animSpeedOverLife", "colorRandom"))
+            or _number(layer["startTime"]) != 0 or last_death > duration):
+        raise ValueError("Unbound mesh erosion")
+    # Use only integral birth ticks and a constant acceleration. The client
+    # samples acceleration at zero (0xb9df73) and erosion at age/life
+    # (0xb69ff9). Preserve signed keys; clamp and pack *after* interpolation.
+    rate = _number(layer["number"])
+    acceleration = _number(layer["alphaErosionAcceleration"])
+    raw = layer["alphaErosionOverLife"]
+    limit = float(np.finfo(np.float32).max)
+    if (not 0 < rate <= 60 or 60 % rate or not 0 <= acceleration <= limit
+            or not isinstance(raw, list) or len(raw) != 2 or type(raw[0]) is not int or raw[0] != 2
+            or not isinstance(raw[1], list) or not 1 <= len(raw[1]) <= 64
+            or not all(isinstance(key, list) and key and type(key[0]) is int and key[0] in (0, 1, 2)
+                       and all(type(v) in (int, float) and math.isfinite(v) for v in key) for key in raw[1])):
+        raise ValueError("Invalid mesh erosion parameters")
+    curve = segments(raw)
+    if (not curve or curve["keys"][0][0] != 0 or curve["keys"][-1][0] > 1
+            or any(not abs(v) <= limit for key in curve["keys"] for v in key)):
+        raise ValueError("Invalid mesh erosion curve")
+    return curve, acceleration
+
+
+def _stationary(layer, emitter, *, detached=False):
     return (emitter.get("type") in (0, 1) and not emitter.get("shortEffect")
             and not emitter.get("generateOnSurface") and not emitter.get("emissionVelocityVector")
-            and layer.get("particleOrientation") in (1, 8, 24) and layer.get("cullMode") in (0, 1, 2)
+            and (detached or layer.get("particleOrientation") in (1, 8, 24)) and layer.get("cullMode") in (0, 1, 2)
             and layer.get("blending") in (1, 2, 3, 7)
-            and layer.get("inheritPosition") is True and layer.get("inheritChangesRotation") is True
+            and layer.get("inheritPosition") is (not detached) and layer.get("inheritChangesRotation") is (not detached)
             and not any(layer.get("pivotPoint3d") or ())
             and not any(layer.get(k) for k in (
                 "velocity", "velocityVariation", "velocityOverLife", "forces", "simplifiedForces", "applyGlobalForces",
@@ -160,9 +196,9 @@ def _stationary(layer, emitter):
                 "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife", "flowOffsetOverLife"))))
 
 
-def timed_mesh_entries(layer, emitter, transform, position, scale, duration, offset, segments):
+def timed_mesh_entries(layer, emitter, transform, position, scale, duration, offset, segments, *, detached=False):
     """Fallback for combinations not representable by a short baked pose."""
-    if not _stationary(layer, emitter):
+    if not _stationary(layer, emitter, detached=detached):
         return None
     try:
         start, end, life = (_number(layer.get(k)) for k in ("startTime", "endTime", "life"))
@@ -175,6 +211,12 @@ def timed_mesh_entries(layer, emitter, transform, position, scale, duration, off
         seed = random.Random(str(layer.get("name", ""))).randrange(1 << 20)
         clock = {"schema": 2, "seed": seed, "lifeSpread": spread,
                  "facing": None if orient == 1 else basis.T.ravel().tolist()}
+        if detached:
+            clock["erosion"], clock["erosionAcceleration"] = _erosion(
+                layer, emitter, transform, scale, duration, segments)
+            # 0xb935ca selects index 2. The mesh iterator (0xb64629,
+            # 0xb6949d) reads Z, X, then Z cross X as its column basis.
+            clock["facing"] = basis[:, [2, 0, 1]].T.ravel().tolist()
         ticks = _births(layer, clock, start, end, duration, life)
         if not ticks:
             return None
@@ -198,7 +240,7 @@ def timed_mesh_entries(layer, emitter, transform, position, scale, duration, off
         if layer.get("enableNoise"):
             clock["noise"] = _noise(layer, segments)
         rgba = _color(layer, segments)
-    except (ValueError, TypeError, OverflowError):
+    except (KeyError, ValueError, TypeError, OverflowError):
         return None
     clock["color"] = rgba[:3]
     matrix = np.eye(4)

@@ -21,7 +21,7 @@ class MovingStretchTest(unittest.TestCase):
         self.schedule = {id(self.owner): [{"at": 0., "repeats": 1}]}
         self.layer = dict(layerType="particles", isLooped=False, isSingle=False,
                           inheritPosition=True, inheritChangesRotation=True, inheritChangesScale=False,
-                          particleOrientation=0, isLong=True, startTime=0., endTime=10000.)
+                          particleOrientation=0, isLong=True, startTime=0., endTime=10000., velocity=.0001)
         self.entry = dict(shape="rect", stretchVelocity=[1., 0.], duration=10000., offset=0.,
                           speed=.0001, count=2., life=2.5, lifeVariation=.6)
         local = np.diag([100., -100., -100., 1.])
@@ -53,6 +53,19 @@ class MovingStretchTest(unittest.TestCase):
         self.assertTrue(row["socketStretch"] and row["ignoreWorldScale"] and row["clearOnRestart"])
         self.assertEqual((row["birthWindow"], row["speed"]), ([0., 10000.], .0001))
         self.assertNotIn("birthWindow", self.entry)
+
+    def test_first_velocity_sample_is_not_a_proof_for_later_births(self):
+        for field, first, last in (("velocity", .0001, 4.), ("velocityVariation", 0., 2.)):
+            with self.subTest(field=field):
+                self.layer[field] = first
+                self.assertTrue(moving_stretch_rate(self.glb, *self.args()))
+                for value in ([2, [[1, first, 0.], [1, last, 1.]]], False, float("nan")):
+                    self.layer[field] = value
+                    self.assertFalse(moving_stretch_rate(self.glb, *self.args()))
+                    self.schedule[id(self.owner)] = []
+                    self.assertFalse(fixed_stretch_rate(*self.args()))
+                    self.schedule[id(self.owner)] = [{"at": 0., "repeats": 1}]
+                self.layer[field] = first
 
     def test_incomplete_or_nonuniform_chain_cannot_claim_a_live_billboard(self):
         for scale in ([1., 2., 1.], [-1.] * 3, [0.] * 3):

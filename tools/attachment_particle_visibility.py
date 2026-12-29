@@ -86,6 +86,13 @@ def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joint
 def _stretch_binding(scene, layer, effect, entry, matrix, pose, binding, joints, schedules, *,
                      opening_owner, schedule):
     """A single top-level switch and an unambiguous, exported socket."""
+    # The common sprite decoder samples both lines at t=0. Its scalar
+    # output alone cannot prove that subsequent births have the same
+    # velocity. Only authored scalar inputs fit the recycled instance ring.
+    for key in ("velocity", "velocityVariation"):
+        value = layer.get(key, 0.)
+        if type(value) not in (float, int) or not isfinite(value):
+            return False
     if (binding is None or pose is None or not joints or not schedules
             or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
             or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
