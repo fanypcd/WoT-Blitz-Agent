@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from export_tank_glb import entity_components, matrix_trs
-from attachment_particle_rate import _rate_curve, detached_billboard
+from attachment_particle_rate import _rate_curve, detached_effect
 from attachment_preview_scenario import scenario_parents
 from export_map_ambient_sprites import ATTACHMENT_BLENDING, UNIT_SCALE_EPSILON, _finite, _particle_sprite
 
@@ -49,7 +49,7 @@ def _direction(raw, segments):
     return axes
 
 
-def _window(layer, effect):
+def burst_window(layer, effect):
     finish, end = effect.get("pe.effectDuration"), layer.get("endTime")
     gap, loop_end = layer.get("deltaTime"), layer.get("loopEndTime")
     count, variation = layer.get("number"), layer.get("numberVariation", 0.)
@@ -62,7 +62,7 @@ def _window(layer, effect):
             or any(not _finite(layer.get(k, 0.)) or layer.get(k, 0.) != 0
                    for k in ("deltaVariation", "loopVariation", "numberDistanceVariation"))
             or type(effect.get("pe.repeatsCount")) is not int or effect["pe.repeatsCount"] != 1
-            or effect.get("pe.attachementToJoint") or not detached_billboard(layer, effect)):
+            or effect.get("pe.attachementToJoint") or not detached_effect(layer, effect)):
         return None
     # At least one birth must be guaranteed even with zero variation draws.
     # A restart occupies the first tick past the end and leaves the carry intact.
@@ -147,10 +147,10 @@ def burst_socket(scene, entity, schedules):
     return found
 
 
-def _poses(sample, offset, finish):
+def burst_poses(sample, offset, steps):
     rows = []
     try:
-        for step in range(1, round(finish * 60) + 1):
+        for step in range(1, steps + 1):
             pose = sample(offset + step / 60)
             if (not isinstance(pose, np.ndarray) or pose.shape != (4, 4) or not np.isfinite(pose).all()
                     or not np.array_equal(pose[3], [0., 0., 0., 1.]) or not np.allclose(
@@ -182,8 +182,8 @@ def detached_rate(layer, emitter, effect, instance, frames, sample, offset):
     if not _vector(rotation, 4) or abs(math.hypot(*rotation) - 1.) > UNIT_SCALE_EPSILON:
         return None
     stretch = [layer.get("scaleVelocityBase"), layer.get("scaleVelocityFactor")]
-    window = _window(layer, effect)
-    if (not window or not _vector(stretch, 2) or stretch[0] <= 0 or stretch[1] < 0
+    window = burst_window(layer, effect)
+    if (not window or layer.get("particleOrientation") != 0 or not _vector(stretch, 2) or stretch[0] <= 0 or stretch[1] < 0
             or any(not _finite(layer.get(k, 0.)) or not 0 <= layer.get(k, 0.) <= 1e6
                    for k in ("velocity", "velocityVariation"))
             or not _material(layer, frames, _particle_segments)):
@@ -208,7 +208,7 @@ def detached_rate(layer, emitter, effect, instance, frames, sample, offset):
     if any(not 0 <= value <= 1e6 for name in ("sizeOverLife", "sizeOverLifeY")
            for _, value in row.get(name, ())):
         return None
-    poses = _poses(sample, offset, window["finish"])
+    poses = burst_poses(sample, offset, round(window["finish"] * 60))
     if not poses:
         return None
     duration = window["finish"] + row["life"] + row["lifeVariation"]

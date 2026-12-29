@@ -1021,7 +1021,7 @@ def _native_mesh_sampler(glb, texture, sampler):
     return texture
 
 
-def _styled_mesh_material(glb, game_data, layer, path, image, frames, *, timed=False):
+def _styled_mesh_material(glb, game_data, layer, path, image, frames, *, timed=False, full_frame=False):
     deform = layer.get("enableVertexAnimation") is True
 
     def atlas_channel(path_key, sampler_key, animated=False):
@@ -1029,6 +1029,8 @@ def _styled_mesh_material(glb, game_data, layer, path, image, frames, *, timed=F
         if not isinstance(reference, str):
             raise ValueError(f"Missing particle channel: {path_key}")
         image, rects = _atlas(game_data, reference)
+        if full_frame and rects != frames:
+            raise ValueError("Detached mesh atlas must use a full, untrimmed frame")
         if len(rects) not in (1, len(frames) if animated else 1):
             raise ValueError("Mesh channel atlas must match the color animation")
         sampler = layer.get(sampler_key)
@@ -2158,6 +2160,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 nested_rate_entries: list[dict] | None = None,
                                 speed_rate_entries: list[dict] | None = None,
                                 detached_rate_entries: list[dict] | None = None,
+                                detached_mesh_entries: list[dict] | None = None,
                                 path_stripe_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
@@ -2191,6 +2194,26 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
     geometry_path = source.with_name(source.name.replace(".sc2.dvpl", ".scg.dvpl"))
 
     sprite_seed = 0
+
+    def mesh_index(source_id, *, colors=False, detached=False):
+        nonlocal geometry
+        if geometry is None:
+            if not geometry_path.is_file():
+                stats["missing_mesh_geometry"] += 1
+                return None
+            geometry = Geometry(geometry_path)
+        group = geometry.groups.get(source_id, {})
+        if detached and (group.get("vertexFormat") != 0x0b or group.get("rhi_primitiveType") != 1):
+            stats["unsupported_mesh"] += 1
+            return None
+        if colors and group.get("vertexFormat") != 0x0f:
+            stats["unsupported_mesh_color"] += 1
+            return None
+        if source_id not in mesh_cache:
+            mesh_cache[source_id] = _mesh_particle_geometry(geometry, glb, source_id)
+        if mesh_cache[source_id] is None:
+            stats["unsupported_mesh"] += 1
+        return mesh_cache[source_id]
 
     def load_atlas(reference: str):
         if reference not in atlas_cache:
@@ -2465,15 +2488,42 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
-                if (detached_rate_entries is not None and socket is not None and preview and preview.once is True
+                if ((detached_rate_entries is not None or detached_mesh_entries is not None)
+                        and socket is not None and preview and preview.once is True
                         and type(preview.repeats) is int and not branch_nodes
                         and preview.repeats == 1 and not preview.cues and repeats == 1 and layer.get("isLooped")
                         and joint is None and anchor is None and branch is None and not track_pose
                         and initial_transform is None and effect_starts and effect_starts.get(id(entity)) is preview):
                     from attachment_detached_rate import burst_socket, detached_rate
 
+                    bound = burst_socket(scene, entity, motion_starts)
+                    if bound and detached_mesh_entries is not None and layer.get("layerType") == "mesh":
+                        from attachment_detached_mesh import detached_mesh
+
+                        row = detached_mesh(layer, emitter, effect, instance, frames, emitter_pose, offset, lod)
+                        if row:
+                            if len(detached_mesh_entries) >= 16:
+                                stats["unsupported_detached_mesh_budget"] += 1
+                                continue
+                            mesh = mesh_index(layer["meshGeometryId"], detached=True)
+                            if mesh is None:
+                                continue
+                            try:
+                                material = _styled_mesh_material(glb, game_data, layer, path, image, frames, full_frame=True)
+                            except (OSError, ValueError, UnicodeError):
+                                stats["unsupported_mesh_material"] += 1
+                                continue
+                            del material["fps"], material["loopFrames"]
+                            material["vertexAnimation"]["amplitude"] = layer["vertexAnimationAmplitude"]
+                            material["mask"]["speed"] = layer["maskUvScrollSpeed"]
+                            row.update(material, mesh=mesh, name=str(entity.get("name", "")))
+                            if lod is not None:
+                                row["lod"] = {"distances": lod, "active": active}
+                            detached_mesh_entries.append(row)
+                            stats["requires_detached_mesh_inputs"] += 1
+                            continue
                     burst = (detached_rate(layer, emitter, effect, instance, frames, emitter_pose, offset)
-                             if burst_socket(scene, entity, motion_starts) else None)
+                             if bound and detached_rate_entries is not None else None)
                     if burst:
                         if len(detached_rate_entries) >= 16:
                             stats["unsupported_detached_burst_budget"] += 1
@@ -2603,20 +2653,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             or effect.get("pe.inheritScale") is not False):
                         stats["unsupported_mesh"] += 1
                         continue
-                    if geometry is None:
-                        if not geometry_path.is_file():
-                            stats["missing_mesh_geometry"] += 1
-                            continue
-                        geometry = Geometry(geometry_path)
-                    source_id = layer.get("meshGeometryId")
-                    if styled and styled.get("vertexColors") and geometry.groups.get(source_id, {}).get("vertexFormat") != 0x0F:
-                        stats["unsupported_mesh_color"] += 1
-                        continue
-                    if source_id not in mesh_cache:
-                        mesh_cache[source_id] = _mesh_particle_geometry(geometry, glb, source_id)
-                    mesh = mesh_cache[source_id]
+                    mesh = mesh_index(layer.get("meshGeometryId"), colors=styled and styled.get("vertexColors"))
                     if mesh is None:
-                        stats["unsupported_mesh"] += 1
                         continue
                     if has_legacy_flow:
                         flow_path = layer.get("flowmapPath")

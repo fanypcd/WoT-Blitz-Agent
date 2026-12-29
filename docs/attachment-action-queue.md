@@ -289,3 +289,19 @@ WGC Windows 11.22.0.30 的粒子启动分派在 `0x77b490` 调用 `0x77faa0` 查
 - `birthWindow` 到 `finish` 停发，`repeatCount` 为 1，`duration` 和唯一常量世界重力的生效窗口都保留到最后一粒的最大寿命结束。见 `0xa29cb4`、`0x70e4b0..0x70e50c` 先更新存量再检查停发。不能用单轮回卷截断尾段。60 Hz 是展示用时间步，未恢复原局逐帧时长。
 
 在 tools 目录运行 `python -m unittest test_attachment_detached_rate test_attachment_socket_world_forces` 复验。该路径不处理球形网格、动态顶点动画或多重未确认的骨骼绑定。
+
+## 运动挂点的球形网格发射层
+
+`wotbDetachedMeshes = {schema: 1, layers: [...]}` 在挂件预览场景根上单独保存，不能把同一层再次写入 `ambientMeshParticles`。仅接受上节已证明的单次触发、唯一运动挂点、无继承、无宿主循环和分支的短窗。复用 `detachedBurst` 的 `finish`、`end`、`gap`、跨窗余量及步内初龄规则。每层保留 `requires_detached_mesh_inputs` 及受限状态。预览抽值和采样姿态不能还原原局随机流或实际逐帧时长。
+
+### 出生和当前朝向
+
+- 发射器是非表面球体，使用单位发射向量、径向速度、固定内外半径和恒等实例旋转、缩放。无附加力、初始固定角和自旋。WGC Windows 11.22.0.30 在 `0x6f44e9..0x6f4614` 生成球面方向并按均匀抽值的平方根在内外半径间插值，`0x6f47da..0x6f47df` 和 `0x6f4a36..0x6f4abf` 处理径向速度。出生时先应用 `emissionBasis`，再使用出生步的姿态。之后速度按 `velocityOverLife` 的逐步末端值采样，不再跟随挂点移动。
+- `duration = finish + life + lifeVariation`。`poses[i−1]` 保存第 i 个完整 60 Hz 步的模型空间发射位置（含局部偏移）和效果实体的单位四元数，覆盖到不早于 `duration` 的首个整步。范围按步号除以 60 与时间直接比较。这样最后一次出生在离开发射器后仍能取得所需的当前朝向。不能把其它同名关节或最近的伤害动画作为该挂点。
+- `orientation=8` 在 `0xb935e3..0xb935fa` 选取索引 3。网格分支 `0xb64629`、`0xb795b7`、`0xb69489..0xb694de` 结合 `0xb9395e..0xb93cfa` 的当前归一化基底，依次使用 Y、X 和 Y 叉乘 X。渲染时可对相邻姿态旋转进行插值。出生角按 `angleVariation` 的三轴弧度分别抽取，见 `0x6f3dc2`、`0x6f3deb`、`0x6f3e14`。只接受各自三轴一致的 `size`、`sizeVariation` 和线性 `sizeOverLife`，未推广到非均匀缩放。
+
+### 材质和限制
+
+- 三角网格保留位置、法线和第一套 UV。仅接入双面加色、雾、软深度、分段透明度和三张不同的完整单帧图，使用线性重复采样。主纹理与顶点动画纹理的缩放为单位值，遮罩支持独立的固定正缩放。三组 UV 速度只接受整数常量，使出生时的整图偏移在重复采样下等价。关闭帧动画时不消费素材保留的 FPS 数值。
+- `mesh-particle-materials-vp.sl` 第 185–194 行按顶点动画纹理的红通道计算 `(2R−1) × amplitude`，沿局部法线位移，再乘世界矩阵。`mesh-particle-materials-fp.sl` 第 240–242 行乘独立遮罩 RGBA。不接受顶点颜色遮罩、混帧、流图、其它噪声、侵蚀或动态 UV 调制。
+- 每场景至多 16 层，每层最多 2400 次出生。以覆盖最大寿命的整步数乘每秒最大速率再除以 60，向上取整作为同时保留的实例数，最大 64。步号、余量和姿态范围均独立于当前相机。可在 tools 目录运行 `python -m unittest test_attachment_detached_mesh test_attachment_detached_rate` 复验时钟、刚体姿态、采样器、尾段和预算边界。

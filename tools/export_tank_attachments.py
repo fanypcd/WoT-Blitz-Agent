@@ -294,12 +294,14 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "wotbAttachmentOnce": once}
         joint_nodes = {record["sourceEntity"]: record["joints"] for record in stats.get("attachmentSkins", ())}
         mesh_particles, stripes, rates, speed_rates = [], [], [], []
-        path_stripes, detached_rates = [], []
+        path_stripes, detached_rates, detached_meshes = [], [], []
         # An unrelated retiring branch is not required to establish a
         # stationary pose. Still demand the independent socket proof below.
         single_clock = direct and not (action_partial or pending or ignored or switch_timelines
                                       or relay_period or particle_loop_times or root_hide_times or fades)
         stationary = single_clock and static_preview(scene, motion_starts)
+        detached = direct and switch is None and state is not None and not (
+            action_partial or branch or switch_timelines or particle_loop_times or root_hide_times or relay_period or fades)
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
             motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring, opening_branch=opening,
@@ -308,13 +310,13 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
             speed_rate_entries=(speed_rates if (switch is None and state is not None)
                                 and not (particle_loop_times or root_hide_times or relay_period) else None),
-            detached_rate_entries=(detached_rates if direct and switch is None and state is not None and not (
-                action_partial or branch or switch_timelines or particle_loop_times or root_hide_times
-                or relay_period or fades) else None),
+            detached_rate_entries=detached_rates if detached else None,
+            detached_mesh_entries=detached_meshes if detached else None,
             nested_rate_entries=rates, path_stripe_entries=path_stripes)
         if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
             action_partial = True
-        drawable = roots or particles or sprites or mesh_particles or stripes or rates or speed_rates or detached_rates or path_stripes
+        drawable = (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates
+                    or detached_rates or detached_meshes or path_stripes)
         if not drawable and state is None:
             raise ValueError(f"No drawable geometry or supported particle layers: {particle_stats}")
         if (direct and state not in (None, "garage", "battle", "destroyed")
@@ -336,6 +338,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "attachmentStripes": stripes}
         if rates:
             extras = {**(extras or {}), "wotbNestedRates": {"schema": 1, "layers": rates}}
+        if detached_meshes:
+            extras = {**(extras or {}), "wotbDetachedMeshes": {"schema": 1, "layers": detached_meshes}}
         if detached_rates:
             extras = {**(extras or {}), "wotbDetachedRates": {"schema": 1, "layers": detached_rates}}
         if speed_rates:
