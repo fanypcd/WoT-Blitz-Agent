@@ -8,8 +8,9 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from math import isfinite
+from typing import NamedTuple
 
-from attachment_preview_actions import attachment_actions
+from attachment_preview_actions import apply_attachment_preview, attachment_actions
 from attachment_preview_scenario import unique_script_ids
 from attachment_relay import _bound_clip
 from attachment_scenario_trace import ScenarioSession
@@ -177,6 +178,71 @@ def turret_motion(scene, actions, events, pending):
         _require(type(motion["motion.playbackRate"]) is float and motion["motion.playbackRate"] == 1
                  and motion["simpleMotion.rewindOnFinish"] is False)
         return id(owner), motion["motion.filepath"], driver
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError):
+        return None
+
+
+class SignedTurret(NamedTuple):
+    owner: int
+    parent: int
+    state: int
+
+    def check(self, session, batch, custom):
+        # A single actor, one activation, and no completion listeners:
+        # the only subsequent events can be the actor's own alarm.
+        (tx, commands), = batch
+        if session.blocked or tx.draws or tx.ignored or tx.delayed:
+            raise ValueError("incomplete signed motion history")
+        if not session.events:
+            clocks = {row[0] for row in session.motion.clocks(session)}
+            targets = {target for _, target, _ in commands[1:]}
+            if (not custom or tx.owner != self.parent or commands[:1] != [(8, self.parent, self.state)]
+                    or len(targets) != len(commands) - 1 or targets.intersection((self.owner, self.parent))
+                    or not targets <= clocks or any(kind != 6 or not count or count >= 2**53
+                                                    for kind, _, count in commands[1:])):
+                raise ValueError("unproven signed motion selector")
+        elif len(session.events) == 1:
+            if (custom != session.events[0]["custom"] or not tx.signed
+                    or commands != [("MotionUpdateSpeed", self.owner, -1), (6, self.owner, 1)]):
+                raise ValueError("invalid signed motion start")
+        elif (custom is not None or not tx.signed or len(tx.observations) != 1 or not commands
+              or commands[0] not in (("MotionUpdateSpeed", self.owner, 1), ("MotionUpdateSpeed", self.owner, -1))
+              or commands[1:] != [("MotionResume", self.owner, 1)]):
+            raise ValueError("invalid signed motion alarm")
+
+
+def signed_trace(session, inputs):
+    """Prove one selector/actor activation; subsequent alarms are internal only."""
+    if (len(inputs) != 2 or not session.motion or session.motion.invalid
+            or any(session.motion.callbacks.values())):
+        return None
+    first, second = inputs
+    signal = first.get("custom")
+    if (not signal or signal != second.get("custom") or first.get("at") != second.get("at")
+            or any(type(row.get("owner")) is not int or not 0 < row["owner"] < 2**53 for row in inputs)):
+        return None
+    try:
+        actor = session.owners[second["owner"]]
+        parent = session.parents[id(actor)]
+        _require(parent["id"] == first["owner"] and parent is not actor)
+        _require(all((row["owner"], "Custom", signal) not in session.motion.bound.requests for row in inputs))
+        ancestor = parent
+        while id(ancestor) in session.parents:
+            ancestor = session.parents[id(ancestor)]
+            _require("StateSwitcherComponent" not in entity_components(ancestor))
+        # The preview proof expects the selected state. Apply only this
+        # signal to a private copy, never changing the trace's initial pose.
+        memo = {}
+        scene = deepcopy(session.scene, memo)
+        actions, pending = attachment_actions(scene, report_unsupported=True)
+        _, limited = apply_attachment_preview(scene, actions, (signal,), motion_starts={})
+        _require(not limited)
+        proof = turret_motion(scene, actions, (signal,), pending)
+        _require(proof and proof[0] == id(memo[id(actor)]))
+        duration = session.motion.clips[proof[1]]
+        _require(type(duration) in (int, float) and isfinite(duration) and duration > 0)
+        switch = entity_components(memo[id(parent)])["StateSwitcherComponent"]
+        return SignedTurret(actor["id"], parent["id"], switch["ssc.activeState"])
     except (KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError):
         return None
 
