@@ -1970,7 +1970,7 @@ def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
     return True
 
 
-def _finite_spawn_windows(entry: dict) -> list[dict]:
+def _finite_spawn_windows(entry: dict, *, clear=False) -> list[dict]:
     """Give overlapping finite bursts independent particle lifetimes."""
     window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
     # A one-shot curved rate has explicit birth times, but the same tail
@@ -1984,6 +1984,12 @@ def _finite_spawn_windows(entry: dict) -> list[dict]:
     last_death = window[1] + entry["life"] + entry["lifeVariation"]
     if last_death <= period:
         return [entry]
+    if clear and repeats > 1:
+        # A real restart kills every previous birth. Only the last pass
+        # has no successor, so only that pass may outlive its period.
+        return [{**entry, "repeatCount": repeats - 1},
+                {**entry, "duration": last_death, "repeatCount": 1,
+                 "offset": entry["offset"] + (repeats - 1) * period}]
     # Reuse a burst track only once all its live particles have expired.
     # Interleaving the tracks keeps the original cadence across the effect.
     tracks = min(repeats, math.ceil(last_death / period))
@@ -2034,7 +2040,7 @@ def _owns_joint(nodes, branch, joint):
     return False
 
 
-def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
+def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale, *, clear=False):
     """Bake object-space pose deltas for the explicit births of a finite rate layer."""
     window = entry.get("spawnWindow") or entry.get("birthWindow")
     repeats = entry.get("repeatCount")
@@ -2087,7 +2093,8 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
             if rotation is None:
                 return []
             poses.append([*(pose[:3, 3] - entry["position"]).tolist(), *rotation])
-        row = {**entry, "duration": duration, "offset": offset, "repeatCount": 1}
+        cutoff = period if clear and cycle + 1 < repeats else duration
+        row = {**entry, "duration": cutoff, "offset": offset, "repeatCount": 1}
         if forces is not None:
             row["socketForces"] = forces
         if steady and cycle == repeats - 1:
@@ -2122,7 +2129,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
                                 stripe_entries: list[dict] | None = None,
-                                live_socket_rates=False, retiring_switch=False, opening_branch=None,
+                                live_socket_rates=False, retiring_switch=False, opening_branch=None, stationary_preview=False,
                                 ) -> tuple[list[dict], list[dict], dict]:
     """Return normalized particle entries and diagnostics for one attachment SC2."""
     emitters = {}
@@ -2841,9 +2848,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 # A plain wind can still pass the old scalar decoder after
                 # steady_wind declines a window. Its wind cutoff limits the
                 # force, not births. Check the actual emission clock as well.
-                if (not socket_bound and repeats is None and not (preview and preview.once)
-                        and effect.get("pe.clearOnRestart") is True and (entry.get("wind") or entry.get("winds"))
-                        and not (entry.get("clearOnRestart") and entry.get("spawnWindow"))):
+                clearing = effect.get("pe.clearOnRestart") is True
+                unsafe_wind = (repeats is None and not (preview and preview.once)
+                               and not (entry.get("clearOnRestart") and entry.get("spawnWindow")))
+                if repeats is not None and repeats > 1:
+                    unsafe_wind = (not entry.get("spawnWindow") or start_from or effect.get("pe.stopWhenEmpty")
+                                   or layer.get("isLooped") is not False)
+                if not socket_bound and clearing and unsafe_wind and (entry.get("wind") or entry.get("winds")):
                     if not relaxed:
                         stats["unsupported"] += 1
                         continue
@@ -2882,13 +2893,25 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             outputs.append(clone)
                 opening_socket = (opening_branch and branch == opening_branch[1] and id(entity) in live_sockets
                                   and _owns_joint(glb.nodes, branch, live_sockets[id(entity)][0]))
-                fixed_socket = (socket_bound and ((retiring_switch and branch is None) or opening_socket)
+                unbranched = branch is None and (retiring_switch or (
+                    stationary_preview and preview and not preview.delay and not preview.once
+                    and preview.repeats is None and not preview.cues))
+                fixed_socket = (socket_bound and (unbranched or opening_socket)
                                 and joint is None and anchor is None
                                 and not used_relaxed and rotated is None and len(outputs) == 1
                                 and sockets.settled.get(id(entity)) == 0.
                                 and fixed_stretch_rate(scene, layer, effect, entry, m, socket,
                                                        live_sockets.get(id(entity)), joint_nodes, motion_starts,
                                                        opening_owner=opening_branch[0] if opening_socket else None))
+                if fixed_socket and clearing:
+                    # Full-window stationary stretches still retire every live
+                    # slot at an effect restart. Do not bake thousands of poses.
+                    if (not preview or preview.once or preview.cues or effect.get("pe.stopWhenEmpty") is not False
+                            or entry["count"] * entry["duration"] < 1
+                            or not 0 < entry["count"] * (entry["life"] + entry["lifeVariation"]) <= 8192):
+                        stats["unsupported_particle_socket"] += 1
+                        continue
+                    entry.update(birthWindow=[0., entry["duration"]], clearOnRestart=True)
                 if socket_bound and not fixed_socket:
                     inherited = (_inherited_socket_rate(entry, layer, effect, live_sockets.get(id(entity)),
                                                         rotated, spawn_offset, scale)
@@ -2899,12 +2922,12 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         _mark_environment_fog(layer, [row], stats, "rate")
                         stats["rendered_inherited_socket"] += 1
                         continue
-                    outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale)]
+                    outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale, clear=clearing)]
                                if socket is not None and joint is None else [])
                     if not outputs:
                         stats["unsupported_particle_socket"] += 1
                 else:
-                    outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
+                    outputs = [burst for output in outputs for burst in _finite_spawn_windows(output, clear=clearing)]
                 # Keep the existing scalar draw, but account for any sibling
                 # force bypassed by the constant stack, once per source layer.
                 if outputs and entry.get("constantForces") and not entry.get("orderedWorldForces") and any(

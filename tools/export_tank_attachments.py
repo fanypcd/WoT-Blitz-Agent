@@ -25,7 +25,7 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
-from attachment_particle_visibility import retiring_branch
+from attachment_particle_visibility import retiring_branch, static_preview
 from attachment_particle_exchange import particle_exchange
 from attachment_particle_target import ignored_added_particle
 from attachment_relay import motion_relay, relay_exported
@@ -292,9 +292,15 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         joint_nodes = {record["sourceEntity"]: record["joints"] for record in stats.get("attachmentSkins", ())}
         mesh_particles, stripes, rates = [], [], []
         path_stripes = []
+        # An unrelated retiring branch is not required to establish a
+        # stationary pose. Still demand the independent socket proof below.
+        stationary = (direct and not (action_partial or pending or ignored or switch_timelines
+                                      or relay_period or particle_loop_times or root_hide_times or fades)
+                      and static_preview(scene, motion_starts))
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
             motion_starts=motion_starts, live_socket_rates=True, retiring_switch=retiring, opening_branch=opening,
+            stationary_preview=stationary,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
             nested_rate_entries=rates, path_stripe_entries=path_stripes)

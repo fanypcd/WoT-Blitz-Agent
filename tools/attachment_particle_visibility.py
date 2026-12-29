@@ -59,6 +59,24 @@ def retiring_branch(entity, timeline, starts, stats, nodes):
     return id(child), index
 
 
+def static_preview(scene, schedules):
+    """Every motion owner must have a deliberate empty playback schedule."""
+    if not schedules or any(track != [] for track in schedules.values()):
+        return False
+    actors = set()
+    queue = list(nested(scene))
+    while queue:
+        entity = queue.pop()
+        motions = [part for part in entity.get("components", {}).values()
+                   if isinstance(part, dict) and part.get("comp.typename") == "MotionComponent"]
+        if len(motions) > 1:
+            return False
+        if motions:
+            actors.add(id(entity))
+        queue.extend(nested(entity))
+    return schedules.keys() == actors
+
+
 def fixed_stretch_rate(scene, layer, effect, entry, matrix, pose, binding, joints, schedules, *, opening_owner=None):
     """An explicit empty clip schedule leaves the joint in its authored bind pose.
 

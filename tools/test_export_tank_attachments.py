@@ -72,6 +72,11 @@ class AttachmentSlotsTests(unittest.TestCase):
             self.assertAlmostEqual(row["duration"], 1.5 + 1 / 24)
             np.testing.assert_allclose([pose[0] for pose in row["socketStepPoses"]],
                                        np.array([1 / 60, 2 / 60, 1 / 24]) + .1 + cycle)
+        for variation in (0., 60.):
+            cleared = _socket_rate_windows({**entry, "countVariation": variation}, sample, np.eye(4), 1., clear=True)
+            self.assertEqual(cleared[0]["duration"], 1.)
+            self.assertAlmostEqual(cleared[1]["duration"], 1.5 + 1 / 24)
+            self.assertEqual([r["offset"] for r in cleared], [.1, 1.1])
         fixed = bake(countVariation=0.)[0]
         self.assertEqual(len(fixed["socketBirthPoses"]), 5)
         self.assertNotIn("socketStepPoses", fixed)

@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 import export_tank_attachments  # Initialize the exporter tool paths.
-from attachment_particle_visibility import fixed_stretch_rate, retiring_branch
+from attachment_particle_visibility import fixed_stretch_rate, retiring_branch, static_preview
 from export_attachment_particles import EffectStart, _active_particle_entities
 
 
@@ -100,6 +100,18 @@ class FixedSocketTest(unittest.TestCase):
     def accepts(self):
         return fixed_stretch_rate(self.scene, self.layer, self.effect, self.entry, self.matrix,
                                   lambda _: np.eye(4), self.binding, self.joints, self.schedules)
+
+    def test_static_preview_requires_explicit_schedules_for_all_owners(self):
+        actor = node("joint", MotionComponent={})
+        sibling = node("second", MotionComponent={})
+        scene = node("scene", switch(actor), sibling)
+        schedules = {id(actor): [], id(sibling): []}
+        self.assertTrue(static_preview(scene, schedules))
+        for other in ({}, {id(actor): []}, {**schedules, id(sibling): None},
+                      {**schedules, id(actor): [{"at": 3., "repeats": 1}]}, {**schedules, 0: []}):
+            self.assertFalse(static_preview(scene, other))
+        actor["components"]["second"] = dict(actor["components"]["MotionComponent"])
+        self.assertFalse(static_preview(scene, schedules))
 
     def test_unplayed_pose_only_keeps_velocity(self):
         self.assertTrue(self.accepts())
