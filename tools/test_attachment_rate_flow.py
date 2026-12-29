@@ -105,6 +105,15 @@ class AttachmentRateFlowTest(unittest.TestCase):
         for color in ([2, *rgb, []], [2, [[2, 1., 0., 1., 2.]], *rgb]):
             self.assertEqual(export({"colorOverLife": color})[:2], ([], {"unsupported": 1}))
 
+    def test_sampler_bitfields_require_actual_integers(self):
+        for key, bits in (("spriteSampler", 0x201155), ("flowmapSampler", 0x201150)):
+            for value in (float(bits), True, None, "invalid"):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(export({key: value})[:2], ([], {"unsupported": 1}))
+                    rows, stats, _ = export({key: value}, relaxed=True)
+                    self.assertEqual(stats["approximate_sprite_layer"], 1)
+                    self.assertNotIn("flow", rows[0])
+
     def test_legacy_approximation_cannot_claim_flow(self):
         rows, stats, _ = export({"usePerspectiveMapping": True}, relaxed=True)
         self.assertEqual(stats["approximate_sprite_layer"], 1)

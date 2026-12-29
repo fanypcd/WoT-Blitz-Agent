@@ -133,8 +133,9 @@ def steady_flow(layer, emitter, effect, frames, load_atlas):
                 return None
     full = [[0., 0., 1., 1., 0., 0., 1., 1.]]
     path = layer.get("flowmapPath")
-    if (frames != full or not isinstance(path, str) or layer.get("spriteSampler") != 0x201155
-            or layer.get("flowmapSampler") != 0x201150 or layer.get("particleOrientation") != 1
+    if (frames != full or not isinstance(path, str) or layer.get("particleOrientation") != 1
+            or type(layer.get("spriteSampler")) is not int or layer["spriteSampler"] != 0x201155
+            or type(layer.get("flowmapSampler")) is not int or layer["flowmapSampler"] != 0x201150
             or layer.get("blending") not in (1, 3) or layer.get("enableFlow") is not True
             or layer.get("alphaErosionOverLife") is not None or layer.get("animSpeedOverLife") is not None
             or not _finite(layer.get("velocity", 0.)) or layer.get("velocityOverLife") is not None
