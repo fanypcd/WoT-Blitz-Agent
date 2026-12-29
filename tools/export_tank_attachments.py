@@ -30,6 +30,7 @@ from attachment_particle_exchange import particle_exchange
 from attachment_particle_target import ignored_added_particle, resolve_added_leaves
 from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
+from attachment_initial_speed import apply_initial_speed
 from attachment_visibility_preview import visibility_previews
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
@@ -214,6 +215,11 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                     particle_loop_times=particle_loop_times, switch_timelines=switch_timelines, source=source,
                     material_fades=fades)
                 action_partial |= preview_partial
+                if (action_partial and not preview_partial and pending.intersection(events)
+                        and switch is None and not (branch or relay_period or ignored or switch_timelines
+                                                   or particle_loop_times or root_hide_times or fades)
+                        and not any(a.finish_owner in motion_starts and motion_starts[a.finish_owner] for a in actions)):
+                    apply_initial_speed(scene, events, motion_starts)
                 if (branch and not (preview_partial or root_hide_times or particle_loop_times or relay_period or ignored)
                         and scene == base_scene and branch.bind(scene, effect_starts, motion_starts, switch_timelines, fades)):
                     action_partial = False

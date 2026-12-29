@@ -22,6 +22,19 @@ def read_scene_clips(scene_path, index_path):
     return clips, hashlib.sha256(raw).hexdigest()
 
 
+def effective_rate(entity, multiplier):
+    # WGC 0x6f07ca and 0x6f07dd multiply the immutable component rate by
+    # the latest motion speed. This value is local to the callback clock.
+    motion = entity_components(entity)["MotionComponent"]
+    base = motion.get("motion.playbackRate", 1.)
+    if type(base) not in (float, int) or not isfinite(base) or base <= 0:
+        raise ValueError("invalid component playback rate")
+    rate = base * multiplier
+    if not isfinite(rate) or (multiplier != 0 and rate == 0):
+        raise ValueError("invalid effective motion rate")
+    return rate
+
+
 def action_loop(components):
     """One self-start on Added followed by a frame-set and a single restart."""
     actions = components.get("ActionComponent", {})
@@ -292,6 +305,10 @@ class MotionCallbacks:
                         # Changing the clock replaces its finish deadline, not
                         # particle requests already armed by this clip start.
                         revisions[id(obj)] = revisions.get(id(obj), 0) + 1
+                    # Validate also when this clip has no finish listener.
+                    # Preserve the original multiplier in the trace commands.
+                    if kind == "MotionUpdateSpeed":
+                        value = effective_rate(obj, value)
                     if self.callbacks.get(owner):
                         events[owner].append((kind, value))
         following = []
