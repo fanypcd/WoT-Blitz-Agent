@@ -9,9 +9,9 @@ from attachment_particle_rate import steady_wind
 from export_attachment_particles import EffectStart, export_attachment_particles
 
 
-def export(layer, *, start=EffectStart(.25, True), prewarm=0., duration=2., relaxed=True):
+def export(layer, *, start=EffectStart(.25, True), prewarm=0., duration=2., relaxed=True, clear=True):
     effect = {"comp.typename": "ParticleEffectComponent", "pe.effectDuration": duration,
-              "pe.repeatsCount": 0xffffffff, "pe.startFromTime": prewarm, "pe.clearOnRestart": True,
+              "pe.repeatsCount": 0xffffffff, "pe.startFromTime": prewarm, "pe.clearOnRestart": clear, "pe.stopWhenEmpty": False,
               "pe.emitters": [{"emitter.position": [0, 0, 0]}]}
     owner = {"name": "emitter", "components": {"0": effect}}
     defaults = {
