@@ -306,6 +306,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     from copy import deepcopy
 
     from attachment_preview_scenario import PresetScope
+    from camouflage_alarm_scope import unreachable_motion_alarm
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
                                             attachment_actions, preview_events, preview_states,
                                             unmapped_action_targets)
@@ -395,7 +396,12 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             actions, pending = attachment_actions(scene_obj, report_unsupported=True, preset=scope)
             events = preview_events(state_name, actions) if state_name is not None else ()
             fallback = unmapped_action_targets(actions)
-            extra = bool(pending.intersection(("", *events)) or pending.difference(exported_events) or fallback)
+            # A fresh preview starts only the supplied event group. Keep
+            # the original action plan and scope only provably unreachable diagnostics.
+            limited = bool(pending.intersection(("", *events)) or pending.difference(exported_events))
+            if limited and scope is None and not fallback:
+                limited = not unreachable_motion_alarm(scene_obj, actions, events, pending)
+            extra = limited or bool(fallback)
             starts, motion_starts = None, None
             hide_times, loop_times, switch_timelines, fades = [], [], {}, {}
             if actions or state_name is not None:
