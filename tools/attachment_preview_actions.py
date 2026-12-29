@@ -229,14 +229,18 @@ def component_actions(scene: dict, *, report_unsupported: bool = False, restarts
                                       fade=fade, start_owner=start_owner))
             elif kind in (6, 7):
                 if "MotionComponent" in entity_components(target):
-                    actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
+                    positioned = frames and frames.positioned_loop and id(action) in frames.offsets
+                    actions.append(Action((target,), kind, event, delay, 1 if positioned else repeats, owner=id(owner),
                                           activation=activation, start_owner=start_owner,
-                                          frame_offset=frames.offsets.get(id(action)) if frames else None))
+                                          frame_offset=frames.offsets.get(id(action)) if frames else None,
+                                          restart_frame=0. if positioned else None))
                 else:
                     pending.add(event)
             elif kind == 10:
                 relay = action.get("act.eventToTrigger")
-                if target is owner and isinstance(relay, str) and relay and repeats == 1:
+                # WGC 0x77bb7b dispatches one event. The -1 default is not
+                # a request for infinite dispatches (the clip handler reads it).
+                if target is owner and isinstance(relay, str) and relay and repeats in (1, -1):
                     actions.append(Action((), kind, event, delay, repeats, owner=id(owner), relay=relay))
                 else:
                     pending.add(event)
@@ -385,6 +389,12 @@ def _effect_action(previous, target, time, action):
     if not isinstance(previous, EffectStart) or previous == start:
         return start
     effect = entity_components(target).get("ParticleEffectComponent", {})
+    # ActionComponent sets the repeat count, stops, then starts. Before
+    # the first emission only the last ordered start matters. Do not fold
+    # script starts or finite source limits into this one-window contract.
+    if (action.owner is not None and time == previous.delay and not previous.cues
+            and effect.get("pe.repeatsCount") == 0xFFFFFFFF):
+        return start
     if effect.get("pe.clearOnRestart") is not True or previous.repeats != start.repeats:
         raise ValueError("Restart requires particle history or a different repeat count")
     return previous.cue(time, True)

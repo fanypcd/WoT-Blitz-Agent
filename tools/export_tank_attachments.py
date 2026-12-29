@@ -25,6 +25,7 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
+from attachment_relay import motion_relay, relay_exported
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
 from export_tank_camouflage import (
@@ -184,11 +185,13 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         motion_starts = {}
         root_hide_times = []
         particle_loop_times = []
+        relay_period = None
         switch_timelines = {}
         fades = {}
         if direct:
             scene = deepcopy(base_scene)
             actions, pending = attachment_actions(scene, report_unsupported=True)
+            actions, relay_period = motion_relay(scene, actions, pending, exported_events)
             events = preview_events(state, actions)
             action_partial = bool(pending.intersection(("", *events)) or pending.difference(exported_events)
                                   or unmapped_action_targets(actions))
@@ -237,6 +240,12 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                                or motion_data.get("attachment_unbound_skins"))
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
+        if relay_period is not None:
+            if action_partial or not relay_exported(actions, relay_period, motion_data.get("attachmentSkins", ()),
+                                                    glb.animations[first_animation:], extras):
+                action_partial = True
+            else:
+                extras = {**extras, "wotbAttachmentRelayPeriod": relay_period}
         if particle_loop_times:
             extras = {**(extras or {}), "wotbAttachmentParticleLoop": particle_loop_times[0]}
         if path == TESLA:

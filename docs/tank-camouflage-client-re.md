@@ -170,6 +170,8 @@ python tools/export_tank_camouflage.py --runtime-from <full-out-dir> --out <runt
 用 11.22.0_1 冻结输入对照重导，T21（25889）的车体和 GSOR the TANK（25169）的炮盾雷达
 均补写了 `at=0`、`repeats=-1` 的调度。T21 与 Achilles FR（19265）的已导出粒子层数量与修复前一致。
 
+动效预览的[启动、定位与自转发](attachment-action-queue.md#一次启动持续播放与自转发)及[粒子速率与风场](attachment-action-queue.md#有限发射曲线与风场)由离线工具编译。旧包没有这些扩展时，消费端继续使用原时间表。先升级消费端，按同一输入和预设复验后才能切包。
+
 挂件与涂装共用 Scenario 动作解析。按 `ScenarioComponent.scenario.scriptId` 绑定脚本，沿事件与执行引脚
 读取 `FindChildByName`、`stateSwitcherVisibility`、`ActivateState` 和 `StartAnimation`。预览可以单独
 重放默认待机（`idle`）与闹钟唯一的动画分支（`alarm-clock`）。持续随机闹钟与无法确定的脚本行为仍标记为

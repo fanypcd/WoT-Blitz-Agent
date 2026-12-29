@@ -20,6 +20,7 @@ import numpy as np
 from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
+from attachment_particle_rate import bind_rate_tint, finite_rate, steady_wind
 from attachment_particle_timeline import single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
 from export_tank_glb import (
@@ -561,10 +562,16 @@ def _sprite_alpha_ramp(value):
 
 
 def _sprite_size_curve(value):
-    if not (isinstance(value, list) and len(value) == 4 and value[0] == 2):
+    if not isinstance(value, list):
         return None
-    ramps = [_native_curve(axis, max_keys=64) for axis in value[1:3]]
-    return [ramp[0] for ramp in ramps] if all(ramp is not None for ramp in ramps) else None
+    if len(value) == 3 and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in value):
+        return [[[0., float(v), 0., 0.]] for v in value[:2]]
+    if len(value) != 4 or value[0] != 2:
+        return None
+    # The terminal key has no outgoing interval. Interior holds cannot
+    # be represented by the size shader's continuous cubic evaluator.
+    ramps = [_native_curve(axis, max_keys=64, allow_steps=True) for axis in value[1:3]]
+    return [ramp[0] for ramp in ramps] if all(ramp and not ramp[1] for ramp in ramps) else None
 
 
 def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, offset):
@@ -1913,15 +1920,52 @@ def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
     return True
 
 
-def _finite_spawn_windows(entry: dict) -> list[dict]:
+def _retained_wind_window(entry, layer, effect, preview, prewarm):
+    """Preserve short emission windows without clearing a surviving cohort."""
+    period = entry["duration"]
+    start, end = layer.get("startTime", 0.), layer.get("endTime", period)
+    if not all(type(x) in (int, float) and math.isfinite(x) for x in (start, end)) or not 0 <= start < end <= period:
+        return None
+    if start == 0 and end == period:
+        return 1  # The existing continuous schedule has no inactive interval.
+    if (effect.get("pe.clearOnRestart") is not False or effect.get("pe.stopWhenEmpty") is not False
+            or prewarm or (preview and preview.cues) or layer.get("isLooped") is not False
+            or entry.get("countVariation") or entry.get("birthWindow") or entry.get("layerLoop")):
+        return None
+    life = entry["life"] + entry["lifeVariation"]
+    count = (end - start) * entry["count"]
+    if not (end - start <= life and 1 <= count <= 8192 and end + life <= period * 64):
+        return None
+    # One track per concurrently live generation, reused only after its
+    # last possible death. Local reset wraps the wind clock, never a live tail.
+    tracks = max(1, math.ceil((end + life) / period))
+    span = period * tracks
+    if not math.isfinite(span) or span < end + life or tracks > 64 or tracks * count > 65536:
+        return None
+    entry.update(spawnWindow=[start, end], clearOnRestart=True)
+    return tracks
+
+
+def _finite_spawn_windows(entry: dict, *, clear=False) -> list[dict]:
     """Give overlapping finite bursts independent particle lifetimes."""
     window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
+    # A one-shot curved rate has explicit birth times, but the same tail
+    # as a constant burst. Keep the birth cutoff fixed and extend only
+    # the playback deadline. Other birthWindow schedules own their clocks.
+    if window is None and repeats == 1 and "countSegments" in entry and "countVariationSegments" in entry:
+        window = entry.get("birthWindow")
     if window is None or repeats is None or entry.get("prewarm"):
         return [entry]
     period = entry["duration"]
     last_death = window[1] + entry["life"] + entry["lifeVariation"]
     if last_death <= period:
         return [entry]
+    if clear and repeats > 1:
+        # A real restart kills every previous birth. Only the last pass
+        # has no successor, so only that pass may outlive its period.
+        return [{**entry, "repeatCount": repeats - 1},
+                {**entry, "duration": last_death, "repeatCount": 1,
+                 "offset": entry["offset"] + (repeats - 1) * period}]
     # Reuse a burst track only once all its live particles have expired.
     # Interleaving the tracks keeps the original cadence across the effect.
     tracks = min(repeats, math.ceil(last_death / period))
@@ -1972,7 +2016,7 @@ def _owns_joint(nodes, branch, joint):
     return False
 
 
-def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
+def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale, *, clear=False):
     """Bake object-space pose deltas for the explicit births of a finite rate layer."""
     window = entry.get("spawnWindow") or entry.get("birthWindow")
     repeats = entry.get("repeatCount")
@@ -2022,7 +2066,8 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
             if rotation is None:
                 return []
             poses.append([*(pose[:3, 3] - entry["position"]).tolist(), *rotation])
-        row = {**entry, "duration": duration, "offset": offset, "repeatCount": 1}
+        cutoff = period if clear and cycle + 1 < repeats else duration
+        row = {**entry, "duration": cutoff, "offset": offset, "repeatCount": 1}
         if forces is not None:
             row["socketForces"] = forces
         if steady and cycle == repeats - 1:
@@ -2642,7 +2687,27 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if (not segments and isinstance(opacity, list) and len(opacity) == 2 and opacity[0] == 2
                         and isinstance(opacity[1], list) and any(k and k[0] != 1 for k in opacity[1])):
                     segments = _particle_segments(opacity)
+                forces = layer.get("forces")
+                if forces is not None and not (isinstance(forces, list) and all(isinstance(f, dict) for f in forces)):
+                    stats["unsupported"] += 1
+                    continue
                 rate_layer = _rate_sprite_layer(layer)
+                rate = None
+                if any(isinstance(layer.get(k), list) for k in ("number", "numberVariation")):
+                    if (not start_from and not socket_bound and joint is None
+                            and (repeats == 1 or (repeats is None and preview and preview.once))):
+                        rate = finite_rate(layer, duration, _particle_segments, rate_layer.get("_constantForces", ()))
+                    if rate is None:
+                        stats["unsupported"] += 1
+                        continue
+                    rate_layer.update(number=rate["count"], numberVariation=rate["countVariation"])
+                elif (not socket_bound and joint is None and repeats is None and not (preview and preview.once)
+                      and effect.get("pe.clearOnRestart") is True and layer.get("forces")):
+                    if wind := steady_wind(rate_layer, duration, start_from):
+                        rate_layer, rate = wind
+                if rate is not None and not bind_rate_tint(rate, layer):
+                    stats["unsupported"] += 1
+                    continue
                 # The effect's restart clears these layers. Arbitrary force
                 # windows and moving sockets require a separate local clock.
                 loop = None
@@ -2664,7 +2729,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                          blend_map=ATTACHMENT_BLENDING, allow_client_shockwave=True,
                                          attachment_curves=True)
                 used_relaxed = False
-                if entry is None and relaxed:
+                if entry is None and relaxed and rate is None:
                     rate_layer = {**render_layer, "alphaOverLife": None} if segments is not None else render_layer
                     entry = _particle_sprite(rate_layer, render_emitter, allow_inherit=True,
                                              allow_spin_curve=True, blend_map=ATTACHMENT_BLENDING,
@@ -2713,13 +2778,33 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if loop and not used_relaxed:
+                if rate is not None:
+                    entry.update(rate)
+                elif loop and not used_relaxed:
                     if loop["finish"] * (entry["count"] + entry["countVariation"]) >= 8193:
                         stats["unsupported"] += 1
                         continue
                     entry.update(layerLoop=loop, birthWindow=[layer["startTime"], layer["endTime"]])
                 else:
                     _rate_window(entry, layer, repeats, segments is not None, clear=effect.get("pe.clearOnRestart"))
+                # A plain wind can still pass the old scalar decoder after
+                # steady_wind declines a window. Its wind cutoff limits the
+                # force, not births. Check the actual emission clock as well.
+                clearing = effect.get("pe.clearOnRestart") is True
+                unsafe_wind = (repeats is None and not (preview and preview.once)
+                               and not (entry.get("clearOnRestart") and entry.get("spawnWindow")))
+                if repeats is not None and repeats > 1:
+                    unsafe_wind = (not entry.get("spawnWindow") or start_from or effect.get("pe.stopWhenEmpty")
+                                   or layer.get("isLooped") is not False)
+                tracks = 1
+                plain_wind = not socket_bound and (entry.get("wind") or entry.get("winds"))
+                if plain_wind and not clearing and repeats is None and not (preview and preview.once):
+                    tracks = _retained_wind_window(entry, layer, effect, preview, start_from)
+                if plain_wind and (tracks is None or (clearing and unsafe_wind)):
+                    if not relaxed:
+                        stats["unsupported"] += 1
+                        continue
+                    stats["approximate_wind_window"] += 1
                 if (socket is not None and repeats is None and effect.get("pe.clearOnRestart") is True
                         and layer.get("inheritPosition") is False and layer.get("isLooped") is False
                         and not entry.get("countVariation") and not start_from):
@@ -2761,12 +2846,21 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         glb.nodes[target].setdefault("extras", {}).setdefault("ambientParticles", []).append(row)
                         stats["rendered_inherited_socket"] += 1
                         continue
-                    outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale)]
+                    outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale, clear=clearing)]
                                if socket is not None and joint is None else [])
                     if not outputs:
                         stats["unsupported_particle_socket"] += 1
+                elif tracks and tracks > 1:
+                    outputs = [{**row, "duration": tracks * duration, "offset": offset + i * duration}
+                               for row in outputs for i in range(tracks)]
                 else:
-                    outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
+                    outputs = [burst for output in outputs for burst in _finite_spawn_windows(output, clear=clearing)]
+                # Keep the existing scalar draw, but account for any sibling
+                # force bypassed by the constant stack, once per source layer.
+                if outputs and entry.get("constantForces") and any(
+                        f.get("forceIsActive") is not False and f.get("forceType") not in ("drag", "grav")
+                        for f in forces):
+                    stats["approximate_particle_forces"] += 1
                 for output in outputs:
                     _bind_effect_cues(output, preview)
                 if joint is None:

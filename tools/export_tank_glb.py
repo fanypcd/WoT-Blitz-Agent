@@ -296,6 +296,13 @@ def nested(container: dict) -> list[dict]:
     return [e for e in (container.get("#hierarchy") or []) if isinstance(e, dict)]
 
 
+def switch_placeholder(entity: dict) -> bool:
+    components = entity.get("components")
+    return (entity.get("##name") == "Entity" and not entity.get("#hierarchy")
+            and isinstance(components, dict) and components.get("count") == 1
+            and len(components) == 2 and set(entity_components(entity)) == {"TransformComponent"})
+
+
 # 顶点布局：SCG 交错顶点的 vertexFormat 位掩码 → 各功能位的字节数（7 种格式实测反推，
 # bit 求和 == stride）。positions/normal 恒在 floats 0:6；**UV0 的偏移随格式变化**——
 # bits{0,1} → 24B（UV 在 float 6:8，如 E-100）；bits{0,1,2} → 28B（UV 在 float 7:9，
@@ -1593,6 +1600,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
             stats["attachmentSkins"].remove(skin_record)
             stats["attachment_skin_joints"] -= len(joint_nodes)
         kids = []
+        placeholders = []
         for k in nested(e):
             kn = k.get("name")
             if keep_names is not None and kn not in keep_names:
@@ -1618,7 +1626,19 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                         stats.setdefault("attachmentParticleBranches", {})[id(k)] = c
                 kids.append(c)
             elif kn in dynamic_branches:
-                stats["unresolved_attachment_switch"] = True
+                if switch_placeholder(k):
+                    placeholders.append(kn)
+                else:
+                    stats["unresolved_attachment_switch"] = True
+        # A transform-only selection hides the other branches. Preserve its
+        # timeline without making an otherwise empty scene appear drawable.
+        if placeholders and not kids:
+            stats["unresolved_attachment_switch"] = True
+        elif placeholders:
+            for branch in placeholders:
+                child = glb.node(branch)
+                glb.nodes[child]["extras"] = {"wotbAttachmentVisibility": dynamic_branches[branch]}
+                kids.append(child)
         if not mesh_nodes and not kids:
             return None
         stats["nodes"] += 1

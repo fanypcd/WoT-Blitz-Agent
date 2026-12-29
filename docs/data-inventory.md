@@ -149,7 +149,7 @@ TX1 的 `https://wotbtools.com/cloud` 已使用同一快照索引分流。阿里
 | `sound/wpn/**` | 77 | §1b 炮声资产（75 OGG ≈ 3.8 MB + `index.json` + `gun_class.json`；重打包自动暂存回放；[game-data-sources.md](game-data-sources.md) §2.8） |
 | `gun-effects/**` | 20 | 3D 回放炮口射击粒子与逐炮后坐索引（`index.json` + 19 个 GLB，49.4 MB；738 车 / 1,557 配置 / 1,667 炮口 / 709 车 1,345 后坐 / 105 粒子层；[game-data-sources.md](game-data-sources.md#回放坦克射击和炮管后坐) · [差异报告](replay-effects-diff-11.22.0.md)） |
 | `camouflage/**` | 7,933（基础） / 7,938（`_1`/`_2`） | 涂装 runtime 资产（`native-flow1`：421/441 GLB 含原生动画流、网格/流图/噪声粒子与定时可见性、`index.json`/`inventory.json`/`patterns.json`/图案/遮罩；[tank-camouflage-client-re.md](tank-camouflage-client-re.md)） |
-| `attachments/**` | ~1,052–1,136 | 挂件资产（56 套挂件、`index.json`/`inventory.json`/`effects/**` 与状态 GLB；[game-data-sources.md](game-data-sources.md) §5.6c） |
+| `attachments/**` | ~1,052–1,136 | 挂件资产（[受限状态和发射曲线契约](attachment-action-queue.md)，56 套挂件、`index.json`/`inventory.json`/`effects/**` 与状态 GLB；[game-data-sources.md](game-data-sources.md) §5.6c） |
 | `garage/**` | 17（5 车库） / 20（`_1` 6 车库） | 车库 GLB、光照、`environment.webp` 与预览（[tank-garage-client-re.md](tank-garage-client-re.md)） |
 | `index.json` / `manifest.json` | 1 / — | 打包器生成（`index.json` 记 map_id → `key`/`display`/`variantKey`/`variant`；`manifest.json` 记全量 sha256，不登记自身） |
 
