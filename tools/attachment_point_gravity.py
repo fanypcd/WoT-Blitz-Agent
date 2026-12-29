@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import math
 
+# Initialize the SC2 reader path before the shared map particle decoder.
+from export_tank_glb import entity_components, nested
 from attachment_particle_rate import _rate_curve
 from export_map_ambient_sprites import _finite
-from export_tank_glb import entity_components, nested
 
 
 def _vector(v):
