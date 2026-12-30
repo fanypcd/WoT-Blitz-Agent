@@ -22,6 +22,16 @@ from export_tank_camouflage import visit
 from export_tank_glb import entity_components
 
 
+def _trace_float(token):
+    # json.loads normally turns e.g. 1e-400 into a valid explicit zero.
+    # Mark the reading invalid so dispatch can reject it without consuming
+    # earlier observations. Exponent digits do not make a zero nonzero.
+    value = float(token)
+    if value == 0 and any(d in "123456789" for d in token.lower().partition("e")[0]):
+        return None
+    return value
+
+
 def _number(x):
     try:
         return type(x) in (int, float) and isfinite(x)
@@ -559,7 +569,10 @@ if __name__ == "__main__":
     if args.audit and args.effects:
         parser.error("--effects requires a single scene")
     metadata = read_scene_clips(args.scene, args.effects) if args.effects else None
-    report = audit(args.scene) if args.audit else replay(args.scene.read_bytes(), json.loads(args.trace.read_bytes()),
-                                                       effects=metadata)
+    if args.audit:
+        report = audit(args.scene)
+    else:
+        trace = json.loads(args.trace.read_bytes(), parse_float=_trace_float)
+        report = replay(args.scene.read_bytes(), trace, effects=metadata)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     raise SystemExit(0 if report["status"] == "ok" else 2)

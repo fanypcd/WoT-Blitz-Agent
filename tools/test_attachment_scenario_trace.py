@@ -2,6 +2,9 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -70,12 +73,14 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(result["events"][0]["commands"], [(8, 2, 1)])
         self.assertEqual(result["events"][0]["ignored"][0]["target"], 5)
 
-    def test_tank_readings_must_survive_float32_without_turning_into_zero(self):
+    @staticmethod
+    def tank_scene(method):
         nodes = commands(
             ("enter", "Event", event("Added")),
             ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
             ("switch", "Function", fn("ActivateState", state=literal("int64", 1))),
-            ("read", "Function", {"scenarioFunctionNode.className": "TankComponent"}),
+            ("read", "Function", {"scenarioFunctionNode.className": "TankComponent",
+                                  "scenarioFunctionNode.functionName": method}),
             ("zero", "Function", {"scenarioFunctionNode.className": "float32",
                                   "scenarioFunctionNode.functionName": "==",
                                   "defaults": {"b": literal("float32", 0.)}}),
@@ -86,10 +91,39 @@ class TraceTests(unittest.TestCase):
                      ("zero", "result", "branch", "condition"), ("branch", "true", "hide", "exec"),
                      ("self", "entity", "hide", "entity")]:
             connect(nodes, *edge)
-        scene = scene_for(nodes)
+        return scene_for(nodes)
+
+    def test_json_trace_does_not_turn_underflow_into_explicit_zero(self):
+        script = Path(__file__).with_name("attachment_scenario_trace.py")
+        with TemporaryDirectory() as tmp:
+            scene, trace = Path(tmp) / "scene.json", Path(tmp) / "trace.json"
+            for method in ("GetGunAngle", "GetTurretAngle", "GetSpeed"):
+                data = json.dumps(self.tank_scene(method)).encode()
+                scene.write_bytes(data)
+                for ok, tokens in [(False, ["1e-400", "-1e-400", "1e-323", "-2.0E-999"]),
+                                   (True, ["0", "-0.0", "0e-400", "-0.00E-400"])]:
+                    events = [dict(at=i, owner=2, entry="enter") for i in range(len(tokens))]
+                    readings = [dict(owner=2, entry="enter", node="read", ordinal=i, value=f"raw{i}")
+                                for i in range(len(tokens))]
+                    raw = json.dumps(dict(schema=1, sceneSha256=hashlib.sha256(data).hexdigest(),
+                                          events=events, observations=readings, until=len(tokens)))
+                    for i, number in enumerate(tokens):
+                        raw = raw.replace(f'"raw{i}"', number)
+                    trace.write_text(raw, encoding="utf8")
+                    result = subprocess.run([sys.executable, script, scene, trace], capture_output=True, timeout=30)
+                    with self.subTest(method=method, ok=ok):
+                        self.assertEqual(result.returncode, 0 if ok else 2, result.stderr)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report["status"], "ok" if ok else "review")
+                        self.assertEqual(len(report["unusedHost"]), 0 if ok else len(tokens))
+                        self.assertEqual(len(report["blocked"]), 0 if ok else len(tokens))
+                        self.assertEqual([event["commands"] for event in report["events"]],
+                                         [[[8, 2, 1], [8, 2, 0]]] * len(tokens) if ok else [])
+
+    def test_tank_readings_must_survive_float32_without_turning_into_zero(self):
         events = [dict(at=.5, owner=2, entry="enter")]
         for method in ("GetGunAngle", "GetTurretAngle", "GetSpeed"):
-            nodes["read"]["node"]["scenarioFunctionNode.functionName"] = method
+            scene = self.tank_scene(method)
             for value in (1e100, -1e100, 1e-100, -1e-100, 10**500, 2.**-150, True, float("inf")):
                 with self.subTest(method=method, value=value):
                     observed = [dict(owner=2, entry="enter", ordinal=0, node="read", value=value)]
