@@ -146,6 +146,40 @@ def _skin_owner(glb: Glb, record: dict) -> int | None:
     return index
 
 
+def _motion_data(glb, source, record, decoded):
+    motion = record["motion"]
+    path = (source.parent / (motion + ".dvpl")).resolve()
+    skin = _skin_owner(glb, record)
+    scope = frozenset(record["joints"]) if skin is not None else None
+    decode_key = (path, scope)
+    if decode_key not in decoded:
+        decoded[decode_key] = read_attachment_clip(path, joint_uids=scope)
+        uids = [track["uid"] for track in decoded[decode_key][1]]
+        if not all(isinstance(uid, str) and uid for uid in uids) or len(set(uids)) != len(uids):
+            raise ValueError(f"Missing or duplicate DVAF track UID: {path.name}")
+    duration, tracks = decoded[decode_key]
+    return path, skin, duration, tracks
+
+
+def _delay_group_bound(glb, source, records, decoded):
+    # Even a fixed sibling must animate. A non-empty UID inventory alone
+    # does not imply that a single channel in the actual DVAF binds to it.
+    for record in records:
+        _, skin, _, tracks = _motion_data(glb, source, record, decoded)
+        if skin is None or not any(t["channels"] and record["joints"].get(t["uid"]) is not None for t in tracks):
+            return False
+    return True
+
+
+def _original_schedule(record):
+    if "previewDelay" not in record:
+        return record
+    # Only an unscheduled owner was eligible for a display delay.
+    original = dict(record, schedule=None)
+    del original["previewDelay"]
+    return original
+
+
 def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_clip_pose: bool = False) -> dict | None:
     """Export active MotionComponent clips and optionally apply the authored resting pose."""
     records = stats.get("attachmentSkins", [])
@@ -157,21 +191,15 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
     names = set()
     missing = 0
     empty_skins = 0
+    if any("previewDelay" in r for r in records) and not _delay_group_bound(glb, source, records, decoded):
+        records = [_original_schedule(r) for r in records]
+        stats["attachmentSkins"] = records
     for record in records:
         motion = record.get("motion")
         if not isinstance(motion, str) or not motion:
             continue
-        path = (source.parent / (motion + ".dvpl")).resolve()
         schedule = record.get("schedule")
-        skin = _skin_owner(glb, record)
-        scope = frozenset(record["joints"]) if skin is not None else None
-        decode_key = (path, scope)
-        if decode_key not in decoded:
-            decoded[decode_key] = read_attachment_clip(path, joint_uids=scope)
-            uids = [track["uid"] for track in decoded[decode_key][1]]
-            if not all(isinstance(uid, str) and uid for uid in uids) or len(set(uids)) != len(uids):
-                raise ValueError(f"Missing or duplicate DVAF track UID: {path.name}")
-        duration, tracks = decoded[decode_key]
+        path, skin, duration, tracks = _motion_data(glb, source, record, decoded)
         clock = playback_clock(duration, record.get("playbackRate", 1.), record.get("rewindOnFinish", False))
         period = duration / clock["playbackRate"]
         if initial_clip_pose:
@@ -194,7 +222,9 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                 schedule or [], duration, clock["playbackRate"])
         if schedule == []:
             continue
+        preview_delay = record.get("previewDelay")
         key = (path, clock["playbackRate"], clock["rewindOnFinish"],
+               preview_delay["owner"] if preview_delay else None,
                None if schedule is None else tuple(cue_key(e, duration) for e in schedule))
         if key not in clips:
             name = path.stem
@@ -208,6 +238,7 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             clips[key] = {"name": name, "channels": [], "samplers": [], "schedule": schedule,
                           "binding": {"schema": 1, "owners": 0, "unboundOwners": 0, "tracks": bindings}}
             clips[key]["clock"] = clock
+            clips[key]["previewDelay"] = preview_delay
             durations[key] = period
         clip = clips[key]
         binding = clip["binding"]
@@ -266,9 +297,13 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             missing += unused
         if not clip["channels"]:
             continue
+        extras = {"wotbMotionBinding": binding, "wotbMotionClock": clip["clock"]}
+        if delay := clip["previewDelay"]:
+            if binding["schema"] != 2 or binding["skins"] != [delay["skin"]]:
+                raise ValueError("Unverified delay binding")
+            extras["wotbPreviewDelay"] = delay
         glb.animations.append({"name": clip["name"], "channels": clip["channels"],
-                               "samplers": clip["samplers"], "extras": {"wotbMotionBinding": binding,
-                                                                      "wotbMotionClock": clip["clock"]}})
+                               "samplers": clip["samplers"], "extras": extras})
         out.append({"name": clip["name"], "schedule": clip["schedule"],
                     "duration": durations[key], "channels": len(clip["channels"])})
     if missing:

@@ -336,3 +336,11 @@ WGC Windows 11.22.0.30 的粒子启动分派在 `0x77b490` 调用 `0x77faa0` 查
 - WGC 11.22.0.30 在 `0x70f15c..0x70f191` 分别积分两个自旋轴。在 `0xb69ad0..0xb69e71` 构造沿速度的拉伸基和横向基，在 `0xb6510d..0xb65254` 及 `0xb65432..0xb6544c` 将自旋矩阵与拉伸基组合，随后在 `0xb65623..0xb65748` 应用支点。只旋转平面内的贴图坐标会丢失 Y 轴产生的法向分量。平行相机的退化情况及原局随机序列没有还原。
 
 在 tools 目录运行 `python -m unittest test_attachment_joint_burst test_attachment_sparse_mesh`，核对有符号变化量、局部旋转、缺失绑定和预算拒绝。
+
+## 独立实体的预览启动延迟
+
+WGC 11.22.0.30 的动作启动路径（`0x778a19`、`0x778abc`、`0x79a38a..0x79a3bd`）在触发时根据 `act.delay`、`act.delayVariation` 和一次抽值计算单精度延迟。重复播放片段不等于重复触发动作。
+
+只为无层级交互、无其他动作或脚本的独立根实体编译这一预览。必须是 Added 触发、以自身为目标的无限循环片段，且每个实体都对应唯一建成的蒙皮和时钟。片段名称相同甚至模拟时刻相同也不能合并有独立变化量的实体。沿用 `wotbAttachmentMotion` 的延迟启动，零变化量保留原排程。 写入前逐根核对 DVAF 通道与蒙皮关节 UID。即使没有变化量的实体也必须命中通道。任一根没有绑定时，整组还原原排程，保留缺失诊断，不输出模拟延迟或延迟输入计数。
+
+`wotbPreviewDelay` 记录实体 ID、蒙皮序号、原始延迟与变化量以及明确的 `previewFraction`。展示输入取正的 24 位实体 ID 经位反转后除以 2²⁴，分别对乘法和加法取 float32。它仅用于独立预览。缺少原局抽值的数量记入 `wotbPreviewSupport.requiresDelayInputs`，保留 `actionPartial` 与 `partial`，不改原始动作或回放。运行 `python tools/test_attachment_preview_delay.py` 复验。
