@@ -378,7 +378,9 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         if particle_proof:
             extras["wotbPreviewSupport"]["particleTargetProof"] = particle_proof
         if delays:
-            extras["wotbPreviewSupport"]["requiresDelayInputs"] = sum("previewDelay" in r for r in delays)
+            count = sum("wotbPreviewDelay" in clip["extras"] for clip in glb.animations[first_animation:])
+            if count:
+                extras["wotbPreviewSupport"]["requiresDelayInputs"] = count
         if ignored:
             extras["wotbPreviewSupport"].update(rawPending=sorted(pending), ignoredActions=[ignored])
         variants.append({"scene": len(scenes), "partial": partial,

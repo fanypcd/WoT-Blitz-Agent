@@ -47,6 +47,25 @@ class PreviewDelayTest(unittest.TestCase):
             self.assertEqual(data["wotbAttachmentMotion"][anim["name"]], rows[skin]["schedule"])
             self.assertEqual(anim["extras"].get("wotbPreviewDelay"), rows[skin].get("previewDelay"))
 
+    def test_unmatched_variable_or_fixed_skin_rolls_back_the_entire_group(self):
+        for missing in (0, 1, 2):
+            with self.subTest(missing=missing):
+                scene, roots, records, glb = example()
+                glb.skins[missing]["extras"]["wotbJointUids"] = ["other"]
+                records[missing]["joints"] = {"other": roots[missing]}
+                rows = preview_delay_records(scene, roots, records)
+                self.assertEqual(sum("previewDelay" in row for row in rows), 2)
+                stats = {"attachmentSkins": rows}
+                with patch.object(Path, "read_bytes", return_value=wrap(clip(1, track("bind", [1.])))):
+                    extras = add_attachment_animation(glb, Path("test.sc2"), stats)
+                self.assertEqual(stats["attachment_unbound_skins"], 1)
+                self.assertEqual(stats["attachmentSkins"], records)
+                for animation in glb.animations:
+                    self.assertNotIn("wotbPreviewDelay", animation["extras"])
+                schedules = extras.get("wotbAttachmentMotion", {})
+                expected = [] if missing == 2 else [[{"at": 0., "repeats": -1}]]
+                self.assertEqual(list(schedules.values()), expected)
+
     def test_single_precision_and_independent_start(self):
         s, roots, records, _ = example()
         a = s["#hierarchy"][0]["components"]["0"]["0000"]
