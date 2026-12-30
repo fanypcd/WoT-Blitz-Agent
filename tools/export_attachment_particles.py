@@ -2029,17 +2029,7 @@ def _finite_spawn_windows(entry: dict, *, clear=False) -> list[dict]:
             for i in range(tracks)]
 
 
-def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scale, *, stretch=False):
-    """Continuously emitted billboards inheriting the live joint frame."""
-    if (binding is None or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
-            or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
-            or layer.get("inheritChangesScale") is not False or layer.get("particleOrientation") != (0 if stretch else 1)
-            or layer.get("startTime") != 0 or layer.get("endTime") != entry["duration"]
-            or any(layer.get(k) for k in ("isLooped", "forces", "simplifiedForces", "applyGlobalForces"))
-            or (not stretch and entry.get("speed"))
-            or any(entry.get(k) for k in ("speedVariation", "prewarm", "repeatCount", "countVariation"))
-            or not math.isclose(scale, 1., abs_tol=1e-6)):
-        return None
+def _socket_frame(binding, rotation, offset):
     joint, local = binding
     if rotation is not None:
         local = local @ rotation
@@ -2055,6 +2045,24 @@ def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scal
     basis = _matrix_quat(axes)
     if basis is None or not np.isfinite(center).all():
         return None
+    return joint, center, basis
+
+
+def _inherited_socket_rate(entry, layer, effect, binding, rotation, offset, scale, *, stretch=False):
+    """Continuously emitted billboards inheriting the live joint frame."""
+    if (binding is None or effect.get("pe.inheritScale") is not False or layer.get("layerType") != "particles"
+            or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
+            or layer.get("inheritChangesScale") is not False or layer.get("particleOrientation") != (0 if stretch else 1)
+            or layer.get("startTime") != 0 or layer.get("endTime") != entry["duration"]
+            or any(layer.get(k) for k in ("isLooped", "forces", "simplifiedForces", "applyGlobalForces"))
+            or (not stretch and entry.get("speed"))
+            or any(entry.get(k) for k in ("speedVariation", "prewarm", "repeatCount", "countVariation"))
+            or not math.isclose(scale, 1., abs_tol=1e-6)):
+        return None
+    pose = _socket_frame(binding, rotation, offset)
+    if not pose:
+        return None
+    joint, center, basis = pose
     if stretch:
         entry = {**entry, "socketStretch": True, "clearOnRestart": True,
                  "birthWindow": [0., entry["duration"]]}
@@ -2489,6 +2497,29 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     stats["missing_atlas"] += 1
                     continue
                 image, frames = loaded
+                if (sparse_mesh_joints and preview and socket is not None and joint is None and anchor is None
+                        and not track_pose and initial_transform is None and rotated is None
+                        and layer.get("isLong") and repeats == 1 and offset == 0 and math.isclose(scale, 1., abs_tol=1e-6)
+                        and effect_starts and effect_starts.get(id(entity)) is preview
+                        and (live := live_sockets.get(id(entity))) and live[0] in sparse_mesh_joints
+                        and _owns_joint(glb.nodes, branch, live[0])):
+                    from attachment_joint_burst import joint_burst
+
+                    row = joint_burst(layer, emitter, effect, instance, preview, frames, lod, _particle_segments)
+                    pose = _socket_frame(live, None, spawn_offset) if row else None
+                    if pose and np.isfinite(pose[1]).all() and max(map(abs, pose[1])) <= 1e6:
+                        node, center, basis = pose
+                        plan = glb.nodes[node].setdefault("extras", {}).setdefault("wotbJointBursts", {
+                            "schema": 1, "jointUid": sparse_mesh_joints[node], "layers": []})
+                        if len(plan["layers"]) >= 16:
+                            stats["unsupported_joint_burst_budget"] += 1
+                            continue
+                        sampler = layer["spriteSampler"]
+                        texture = glb.image(("attachmentParticle", path, sampler), image, "image/png")
+                        row.update(position=center.tolist(), basis=basis, texture=_native_mesh_sampler(glb, texture, sampler))
+                        plan["layers"].append(row)
+                        stats["requires_joint_burst_inputs"] += 1
+                        continue
                 if (sparse_mesh_joints and preview and socket is not None and joint is None and anchor is None
                         and not track_pose and initial_transform is None and rotated is None
                         and layer.get("layerType") == "mesh" and layer.get("number") == 0
