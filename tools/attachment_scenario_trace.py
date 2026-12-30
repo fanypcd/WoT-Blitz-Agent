@@ -14,7 +14,7 @@ import json
 from math import isfinite
 from pathlib import Path
 
-from attachment_preview_scenario import _commands, scenario_parents
+from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents
 from attachment_scenario_motion import MotionCallbacks, read_scene_clips
 from attachment_scenario_visibility import switch_visibility
 from export_tank_camouflage import visit
@@ -401,6 +401,12 @@ class ScenarioSession:
             item = dict(at=at, owner=owner, entry=key, ordinal=ordinal, reason=str(exc))
             if isinstance(exc, MissingObservation):
                 item["required"] = exc.request
+            elif isinstance(exc, ChildLookupError):
+                # An explicit parent can resolve to the scene container. Do
+                # not alias it to entity 0 or silently search from the owner.
+                root = None if exc.root is self.scene else self.targets[id(exc.root)]
+                item["lookup"] = dict(node=tx.node_ids[id(exc.node)], method=exc.method, root=root,
+                                      name=exc.name, matches=exc.count)
             self.blocked.append(item)
             return
         if self.motion:

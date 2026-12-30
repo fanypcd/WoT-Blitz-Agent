@@ -206,7 +206,37 @@ class ScenarioSchedulingTests(unittest.TestCase):
         scene["#hierarchy"].append(item)
         self.assertEqual(ScenarioSession(scene, []).run(inputs, 1.)["events"][0]["commands"], [(6, 8, 1)])
         scene["#hierarchy"].append({**item, "id": 9})
-        self.assertEqual(ScenarioSession(scene, []).run(inputs, 1.)["status"], "review")
+        result = ScenarioSession(scene, []).run(inputs, 1.)
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(result["events"], [])
+        self.assertEqual(result["blocked"][0]["lookup"],
+                         dict(node="find", method="FindChildByName", root=None, name="sibling", matches=2))
+
+    def test_shared_script_does_not_borrow_the_root_or_siblings(self):
+        for method, pin in [("FindChildByName", "name"), ("FindChildByPath", "path")]:
+            nodes = commands(
+                ("go", "Event", event("Added")),
+                ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+                ("find", "Function", fn(method, **{pin: literal("String", "part")})),
+                ("start", "Function", fn("StartAnimation", repeats=literal("int64", 1))))
+            for edge in [("self", "entity", "find", "entity"), ("find", "result", "start", "entity"),
+                         ("go", "event", "start", "exec")]:
+                connect(nodes, *edge)
+            scene = scene_for(nodes)
+            root = scene["#hierarchy"][0]
+            actor = {"id": 8, "name": "part", "components": {"0": root["components"]["0"],
+                     "1": {"comp.typename": "MotionComponent"}}}
+            root["#hierarchy"] = [actor, {**actor, "id": 9, "name": "other"}]
+            session = ScenarioSession(scene, [])
+            inputs = [dict(at=i, owner=owner, entry="go") for i, owner in enumerate([2, 8, 9])]
+            result = session.run(inputs, 3.)
+            self.assertEqual([event["commands"] for event in result["events"]], [[(6, 8, 1)]])
+            self.assertEqual([b["lookup"] for b in result["blocked"]], [
+                dict(node="find", method=method, root=owner, name="part", matches=0) for owner in [8, 9]])
+            self.assertTrue(all("required" not in b for b in result["blocked"]))
+            result["blocked"][0]["lookup"]["matches"] = 99
+            session.seek(0.)
+            self.assertEqual(session.seek(3.)["blocked"][0]["lookup"]["matches"], 0)
 
     def test_zero_delay_runs_after_queued_input_and_synchronous_cycle_is_bounded(self):
         scene = random_graph()
@@ -298,7 +328,10 @@ class ScenarioSchedulingTests(unittest.TestCase):
         self.assertEqual(ScenarioSession(scene, []).run(inputs, 1.)["events"][0]["commands"], [(8, 2, 1)])
         root["#hierarchy"][0]["#hierarchy"].remove(second)
         root["#hierarchy"][1]["#hierarchy"] = [second]
-        self.assertEqual(ScenarioSession(scene, []).run(inputs, 1.)["status"], "review")
+        result = ScenarioSession(scene, []).run(inputs, 1.)
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(result["blocked"][0]["lookup"], dict(
+            node="find", method="FindChildByName", root=2, name="same", matches=2))
 
     def test_custom_alarm_is_compiled_at_source_time_only_once(self):
         nodes = commands(
