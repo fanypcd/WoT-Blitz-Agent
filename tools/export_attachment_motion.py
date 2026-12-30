@@ -194,7 +194,9 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                 schedule or [], duration, clock["playbackRate"])
         if schedule == []:
             continue
+        preview_delay = record.get("previewDelay")
         key = (path, clock["playbackRate"], clock["rewindOnFinish"],
+               preview_delay["owner"] if preview_delay else None,
                None if schedule is None else tuple(cue_key(e, duration) for e in schedule))
         if key not in clips:
             name = path.stem
@@ -208,6 +210,7 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             clips[key] = {"name": name, "channels": [], "samplers": [], "schedule": schedule,
                           "binding": {"schema": 1, "owners": 0, "unboundOwners": 0, "tracks": bindings}}
             clips[key]["clock"] = clock
+            clips[key]["previewDelay"] = preview_delay
             durations[key] = period
         clip = clips[key]
         binding = clip["binding"]
@@ -266,9 +269,13 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             missing += unused
         if not clip["channels"]:
             continue
+        extras = {"wotbMotionBinding": binding, "wotbMotionClock": clip["clock"]}
+        if delay := clip["previewDelay"]:
+            if binding["schema"] != 2 or binding["skins"] != [delay["skin"]]:
+                raise ValueError("Unverified delay binding")
+            extras["wotbPreviewDelay"] = delay
         glb.animations.append({"name": clip["name"], "channels": clip["channels"],
-                               "samplers": clip["samplers"], "extras": {"wotbMotionBinding": binding,
-                                                                      "wotbMotionClock": clip["clock"]}})
+                               "samplers": clip["samplers"], "extras": extras})
         out.append({"name": clip["name"], "schedule": clip["schedule"],
                     "duration": durations[key], "channels": len(clip["channels"])})
     if missing:

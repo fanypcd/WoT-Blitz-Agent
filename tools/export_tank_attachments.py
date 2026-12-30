@@ -275,6 +275,14 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                 records.append({**record, "schedule": schedule,
                                 "showDuringMotion": path == EMO_BOX and record["entity"] != "Box_base"})
             motion_data = {**stats, "attachmentSkins": records}
+        delays = None
+        if direct and state is None and action_partial and pending == {""} and not (
+                switch or branch or relay_period or root_hide_times or particle_loop_times or switch_timelines or fades):
+            from attachment_preview_delay import preview_delay_records
+
+            delays = preview_delay_records(scene, roots, motion_data.get("attachmentSkins", []))
+            if delays:
+                motion_data = {**motion_data, "attachmentSkins": delays}
         extras = (add_holiday_magic_motion(glb, scene, source, first_node=first_node) if holiday
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
         action_partial |= bool(motion_data.get("attachment_animation_unbound")
@@ -369,6 +377,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         }}
         if particle_proof:
             extras["wotbPreviewSupport"]["particleTargetProof"] = particle_proof
+        if delays:
+            extras["wotbPreviewSupport"]["requiresDelayInputs"] = sum("previewDelay" in r for r in delays)
         if ignored:
             extras["wotbPreviewSupport"].update(rawPending=sorted(pending), ignoredActions=[ignored])
         variants.append({"scene": len(scenes), "partial": partial,
