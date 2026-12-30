@@ -429,6 +429,45 @@ class ScenarioSession:
             self._enqueue(*item)
 
 
+def _check_host_events(session, host, events, until):
+    # Every source occurrence is expanded contiguously, preserving the caller's
+    # explicit order. Never infer listeners from names or broadcast implicitly.
+    owners = [host["owner"]]
+    multiple = "additionalOwners" in host
+    if multiple:
+        extra = host["additionalOwners"]
+        if not isinstance(extra, list) or not 1 <= len(extra) < 32:
+            raise ValueError("invalid additional owners")
+        owners.extend(extra)
+        if (not all(type(n) is int and abs(n) < 2**53 and n in session.bindings for n in owners)
+                or len(set(owners)) != len(owners)):
+            raise ValueError("missing or duplicate receiver")
+        for owner in owners:
+            for signal in host["signals"]:
+                session.resolve(owner, "Custom", signal, 0.)
+    if not isinstance(events, list) or len(events) > 8192 or len(events) % len(owners):
+        raise ValueError("incomplete host delivery")
+    last = -1.
+    started = False
+    for i, row in enumerate(events):
+        slot = i % len(owners)
+        if (not isinstance(row, dict) or type(row.get("owner")) is not int or row["owner"] != owners[slot]
+                or row.get("custom") not in host["signals"] or not _number(row.get("at"))
+                or not 0 <= row["at"] <= until):
+            raise ValueError("invalid replay host event")
+        if not multiple:
+            continue
+        first = events[i - slot]
+        if (set(row) != {"at", "owner", "custom"} or row["at"] < last or row["at"] != first["at"]
+                or row["custom"] != first["custom"]):
+            raise ValueError("inconsistent host delivery")
+        if not slot and row["custom"] == "onBattleStart":
+            if started:
+                raise ValueError("duplicate battle start")
+            started = True
+        last = row["at"]
+
+
 def replay(scene_bytes, trace, *, effects=None):
     session = ScenarioSession.from_trace(scene_bytes, trace, clips=effects[0] if effects else None)
     result = {"schema": 1, "sceneSha256": trace["sceneSha256"], "until": trace["until"]}
@@ -443,12 +482,11 @@ def replay(scene_bytes, trace, *, effects=None):
                 or any(ch not in "0123456789abcdef" for ch in host["replaySha256"])
                 or not isinstance(host.get("signals"), list) or not all(type(s) is str and s for s in host["signals"])
                 or len(set(host["signals"])) != len(host["signals"]) or not trace["events"]
-                or not _number(trace["until"])
-                or any(row.get("owner") != host["owner"] or row.get("custom") not in host["signals"]
-                       or not _number(row.get("at")) or row["at"] > trace["until"] for row in trace["events"])):
+                or not _number(trace["until"])):
             raise ValueError("invalid replay host binding")
         if not effects or host.get("effectsSha256") != effects[1]:
             raise ValueError("a host trace requires the matching effects index")
+        _check_host_events(session, host, trace["events"], trace["until"])
         result["host"] = host
     result.update(session.run(trace["events"], trace["until"]))
     if "signedMotionOwners" in result:
