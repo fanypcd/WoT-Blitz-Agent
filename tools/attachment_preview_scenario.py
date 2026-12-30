@@ -7,6 +7,17 @@ from export_tank_camouflage import visit
 from export_tank_glb import entity_components, nested, state_keep_children
 
 
+class ChildLookupError(ValueError):
+    """Keep a failed query separate from a missing external observation."""
+    def __init__(self, node, method, root, name, count):
+        super().__init__(f"{'ambiguous' if count else 'missing'} child {name}")
+        self.node = node
+        self.root = root
+        self.method = method
+        self.name = name
+        self.count = count
+
+
 @dataclass
 class PresetScope:
     """Only supplied on the body of the configured preview vehicle."""
@@ -196,7 +207,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
                 if len(values) == 1:
                     return values.pop()
             if len(matches) != 1:
-                raise ValueError(f"missing or ambiguous child {name}")
+                raise ChildLookupError(node, function(node), root, name, len(matches))
             return matches[0]
         raise ValueError("Unsupported Scenario entity reference")
 
