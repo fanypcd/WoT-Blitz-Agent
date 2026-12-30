@@ -13,6 +13,7 @@ from heapq import heappop, heappush
 import json
 from math import isfinite
 from pathlib import Path
+import struct
 
 from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents
 from attachment_scenario_motion import MotionCallbacks, read_scene_clips
@@ -22,7 +23,24 @@ from export_tank_glb import entity_components
 
 
 def _number(x):
-    return type(x) in (int, float) and isfinite(x)
+    try:
+        return type(x) in (int, float) and isfinite(x)
+    except OverflowError:
+        # JSON integers need not fit even in a Python float.
+        return False
+
+
+def _tank_observation(value):
+    value = _checked("float32", value)
+    # Reject impossible external readings rather than manufacturing zero
+    # for an equality branch. Leave accepted inputs and angle limits intact.
+    try:
+        scalar = struct.unpack("<f", struct.pack("<f", value))[0]
+    except (OverflowError, struct.error) as exc:
+        raise ValueError("invalid float32 host result") from exc
+    if not isfinite(scalar) or (value != 0 and scalar == 0):
+        raise ValueError("invalid float32 host result")
+    return value
 
 
 def _checked(kind, value):
@@ -131,7 +149,8 @@ class Execution:
                     return known
                 raise MissingObservation(f"missing host result {command[1]} at {key}", key,
                                          kind="host", function=command[1])
-            observed = _checked("bool" if command[0] == "Entity" else "float32", self.session.observations[key])
+            raw = self.session.observations[key]
+            observed = _checked("bool", raw) if command[0] == "Entity" else _tank_observation(raw)
             if self.signed and command[1] == "GetTurretAngle" and not -180 <= observed <= 180:
                 raise ValueError("invalid signed turret angle")
             if known is not None and observed != known:

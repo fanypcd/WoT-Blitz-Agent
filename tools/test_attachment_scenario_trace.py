@@ -70,6 +70,43 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(result["events"][0]["commands"], [(8, 2, 1)])
         self.assertEqual(result["events"][0]["ignored"][0]["target"], 5)
 
+    def test_tank_readings_must_survive_float32_without_turning_into_zero(self):
+        nodes = commands(
+            ("enter", "Event", event("Added")),
+            ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+            ("switch", "Function", fn("ActivateState", state=literal("int64", 1))),
+            ("read", "Function", {"scenarioFunctionNode.className": "TankComponent"}),
+            ("zero", "Function", {"scenarioFunctionNode.className": "float32",
+                                  "scenarioFunctionNode.functionName": "==",
+                                  "defaults": {"b": literal("float32", 0.)}}),
+            ("branch", "Branch", {}),
+            ("hide", "Function", fn("ActivateState", state=literal("int64", 0))))
+        for edge in [("enter", "event", "switch", "exec"), ("self", "entity", "switch", "entity"),
+                     ("switch", "exit", "branch", "exec"), ("read", "result", "zero", "a"),
+                     ("zero", "result", "branch", "condition"), ("branch", "true", "hide", "exec"),
+                     ("self", "entity", "hide", "entity")]:
+            connect(nodes, *edge)
+        scene = scene_for(nodes)
+        events = [dict(at=.5, owner=2, entry="enter")]
+        for method in ("GetGunAngle", "GetTurretAngle", "GetSpeed"):
+            nodes["read"]["node"]["scenarioFunctionNode.functionName"] = method
+            for value in (1e100, -1e100, 1e-100, -1e-100, 10**500, 2.**-150, True, float("inf")):
+                with self.subTest(method=method, value=value):
+                    observed = [dict(owner=2, entry="enter", ordinal=0, node="read", value=value)]
+                    host = ScenarioSession(scene, [], observed)
+                    result = host.run(events, 1.)
+                    self.assertEqual(result["status"], "review")
+                    self.assertEqual(result["events"], [])
+                    self.assertIn("float32", result["blocked"][0]["reason"])
+                    self.assertEqual(len(result["unusedHost"]), 1)
+                    self.assertEqual(host.seek(0.)["blocked"], [])
+                    self.assertEqual(host.seek(1.), result)
+            for value in (0., -0., 2.**-149, -2.**-149, .1, (2**24-1) * 2**104):
+                observed = [dict(owner=2, entry="enter", ordinal=0, node="read", value=value)]
+                result = ScenarioSession(scene, [], observed).run(events, 1.)
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["events"][0]["commands"], [(8, 2, 1)] + ([(8, 2, 0)] if not value else []))
+
     def test_two_finish_receivers_commit_one_equal_switch_or_reject_at_the_boundary(self):
         nodes = commands(
             ("enter", "Event", event("Added")), ("end", "Event", event("Motion Fragment Stop")),
