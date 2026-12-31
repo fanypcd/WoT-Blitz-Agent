@@ -307,6 +307,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
 
     from attachment_preview_scenario import PresetScope
     from camouflage_alarm_scope import unreachable_motion_alarm
+    from camouflage_destroyed_idle import apply_destroyed_idle, bind_destroyed_idle, destroyed_idle, mounted_actions
     from camouflage_turret_motion import bind_turret_motion, turret_motion
     from camouflage_static_scenario import mounted_preview_scene
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
@@ -319,7 +320,8 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     if not any(cfg.get("configName") == preset for node in scene["#dataNodes"]
                for key, cfg in node.items() if key.startswith("configArchive_")):
         raise ValueError(f"No material preset {preset} in {model.name}")
-    entities = dict(flatten_entities(look.get("customEntities", {})))
+    declarations = list(flatten_entities(look.get("customEntities", {})))
+    entities = dict(declarations)
     anchors = dict(pose_anchors(scene))
     slots: dict[str, list] = {}
     holders = {}
@@ -383,7 +385,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     glb = Glb(share_payloads=True)
     textures = {path: TexStore(path.parent, 0) for path in {model, *(entry['path'] for entry in plan)}}
 
-    def build(state: str | None):
+    def build(state: str | None, choice=None):
         first_animation = len(glb.animations)
         attachment_roots: list[int] = []
         required_textures: list[str] = []
@@ -436,21 +438,22 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             model_stats = model_stats or {}
             joints = {record["sourceEntity"]: record["joints"]
                       for record in model_stats.get("attachmentSkins", ())}
-            meshes, stripes, rates, paths = [], [], [], []
+            meshes, stripes, rates, paths, gradients = [], [], [], [], []
             particles, sprites, diagnostics = export_attachment_particles(
                 source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose,
-                effect_starts=effect_starts, joint_nodes=joints, mesh_entries=meshes,
+                effect_starts=effect_starts, joint_nodes=joints, mesh_entries=meshes, gradient_entries=gradients,
                 motion_starts=motion_starts, nested_rate_entries=rates, path_stripe_entries=paths,
                 branch_nodes=model_stats.get("attachmentParticleBranches"), stripe_entries=stripes,
                 static_preview=state is None and effect_starts is not None)
             by_anchor = {}
             for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites),
                                  ("ambientMeshParticles", meshes), ("attachmentStripes", stripes),
-                                 ("wotbNestedRates", rates), ("wotbPathStripes", paths)):
+                                 ("wotbNestedRates", rates), ("wotbPathStripes", paths),
+                                 ("wotbGradientSprites", gradients)):
                 for entry in entries:
                     name = entry.pop("poseAnchor", anchor)
                     layer = by_anchor.setdefault(name, {})
-                    if key in ("wotbNestedRates", "wotbPathStripes"):
+                    if key in ("wotbNestedRates", "wotbPathStripes", "wotbGradientSprites"):
                         layer.setdefault(key, {"schema": 1, "layers": []})["layers"].append(entry)
                     else:
                         layer.setdefault(key, []).append(entry)
@@ -516,6 +519,11 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             part_scene = deepcopy(entry["scene"])
             starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial, turret = evaluate(
                 part_scene, state, entry["path"])
+            roles = None
+            if choice and entry is choice[0]:
+                if not part_partial or hide_times or loop_times or fades or turret:
+                    raise ValueError("Incompatible destroyed preview")
+                roles = apply_destroyed_idle(part_scene, choice[1], starts, motion_starts, switch_timelines)
             action_partial |= part_partial or bool(loop_times)
             for binding in entry["ignored"]:
                 ignored_bindings.append({**binding, "slot": entry["slot"],
@@ -542,7 +550,13 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                                           effect_starts=starts, model_stats=stats, motion_starts=motion_starts)
                 if not roots and not any(count for key, count in effects.items() if key.startswith("rendered")):
                     continue
+                before = len(glb.animations)
                 add_motion(entry["path"], stats, motion_starts, turret)
+                if roles:
+                    if effects or stats.get("unresolved_attachment_switch"):
+                        raise ValueError("Unresolved destroyed branch")
+                    bind_destroyed_idle(choice[1], roles, glb, stats, glb.animations[before:], extras)
+                    extras["wotbMountedActions"] = mounted_actions(root, entry, choice[1])
                 if anchor is not None:
                     for index in roots:
                         glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor
@@ -631,6 +645,25 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         if states:
             preview[state] = {"scene": len(scenes), "partial": meta["partial"]}
         scenes.append(exported_scene)
+
+    # Append an explicit input, never replace the existing destroyed state.
+    # All other parts and the tank still receive the ordinary destroyed events
+    # in their own scopes. Restore the original payload on a late binding error.
+    if ("destroyed" in preview and preview["destroyed"]["partial"] and not shared_partial
+            and len(entities) == len(declarations) and (choice := destroyed_idle(root, plan))):
+        original = deepcopy(glb)
+        try:
+            extra, _ = build("destroyed", choice)
+            support = extra["extras"]["wotbPreviewSupport"]
+            if ("wotbDestroyedIdle" not in extra["extras"] or not support["actionPartial"]
+                    or support["unboundChannels"] or support["particles"]
+                    or len(extra["extras"]["wotbPreviewAnimations"]) != 1):
+                raise ValueError("Incomplete mounted idle preview")
+        except (KeyError, ValueError, OSError, TypeError, IndexError):
+            glb = original
+        else:
+            preview["destroyed-idle"] = {"scene": len(scenes), "partial": True}
+            scenes.append(extra)
     (out / "model.glb").write_bytes(glb.finish([], "wotb camouflage inspection", preview_scenes=scenes))
     result = {**metas[0], "partial": any(meta["partial"] for meta in metas)}
     result["source"] = model.relative_to(root).as_posix()

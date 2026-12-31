@@ -2205,6 +2205,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 detached_rate_entries: list[dict] | None = None,
                                 detached_mesh_entries: list[dict] | None = None,
                                 sparse_mesh_joints: dict[int, str] | None = None,
+                                gradient_entries: list[dict] | None = None,
                                 path_stripe_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
@@ -2234,8 +2235,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
     stripe_sockets = _stripe_sockets(scene, joint_nodes or {}) if path_stripe_entries is not None else {}
     bindings = _particle_joint_bindings(scene, joint_nodes) if joint_nodes is not None else {}
     live_sockets = {}
+    gradient_sockets = live_sockets if live_socket_rates else ({} if gradient_entries is not None else None)
     sockets = particle_socket_poses(scene, source, motion_starts, initial_transform,
-                                    joint_nodes=joint_nodes, live=live_sockets if live_socket_rates else None)
+                                    joint_nodes=joint_nodes, live=gradient_sockets)
     geometry = None
     mesh_cache = {}
     geometry_path = source.with_name(source.name.replace(".sc2.dvpl", ".scg.dvpl"))
@@ -2660,6 +2662,50 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         detached_rate_entries.append(burst)
                         stats["requires_detached_burst_inputs"] += 1
                         continue
+                if (layer.get("layerType") == "particles" and layer.get("isSingle") is True
+                        and layer.get("useThreePointGradient")):
+                    # A legacy sprite would sample the raw grayscale texture.
+                    # Keep the material in an opt-in camouflage-only envelope.
+                    from attachment_gradient_sprite import fixed_gradient, gradient_frame
+
+                    material = None
+                    if (gradient_entries is not None and not relaxed and not track_pose and anchor is None
+                            and socket_bound and joint is None and rotated is None and rest_sources is None
+                            and preview and effect_starts.get(id(entity)) is preview):
+                        material = fixed_gradient(layer, emitter, effect, instance, preview, frames, lod)
+                    binding = (gradient_frame(scene, entity, m, socket, gradient_sockets.get(id(entity)),
+                                              motion_starts, source, sockets.clips)
+                               if material else None)
+                    pose = _socket_frame(binding, None, np.zeros(3)) if binding else None
+                    if (not pose or (pose[0] is not None and not _owns_joint(glb.nodes, branch, pose[0]))):
+                        stats["unsupported"] += 1
+                        continue
+                    bone, center, basis = pose
+                    planes = [_sprite_entry({**layer, "useThreePointGradient": False, "particleOrientation": bit},
+                                            emitter, center, basis, 0, frames, duration, offset, native_life=True)
+                              for bit in (2, 8)]
+                    if any(row is None for row in planes):
+                        stats["unsupported"] += 1
+                        continue
+                    target = glb.nodes[bone].setdefault("extras", {}) if bone is not None else extras
+                    rows = (target.setdefault("wotbGradientSprites", {"schema": 1, "layers": []})["layers"]
+                            if target is not None else gradient_entries)
+                    if len(rows) + len(planes) > 64:
+                        stats["unsupported_gradient_sprite_budget"] += 1
+                        continue
+                    sampler = layer["spriteSampler"]
+                    image_id = glb.image(("gradientSprite", path, sampler), image, "image/png")
+                    tex = _native_mesh_sampler(glb, image_id, sampler)
+                    for row in planes:
+                        row.update(gradient=material, texture=tex,
+                                   ignoreWorldScale=True, emitterOffset=spawn_offset.tolist(),
+                                   sortOrigin=center.tolist(), prewarm=start_from, softDepthSlope=layer["depthDifferenceSlope"],
+                                   lod={"distances": lod, "active": active})
+                        if preview.once:
+                            row.update(playOnce=True, repeatCount=1)
+                    rows.extend(planes)
+                    stats["rendered_gradient_sprite"] += len(planes)
+                    continue
                 rate_map = attractor = None
                 key = ("attachmentParticle", path)
                 if (preview and not preview.once and not preview.cues and repeats is None

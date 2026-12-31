@@ -25,6 +25,7 @@ class SocketPoses(dict):
     def __init__(self):
         super().__init__()
         self.settled = {}
+        self.clips = {}
 
 
 def _sample_channel(channel, time):
@@ -98,7 +99,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform, *, jo
     if motion_starts is None:
         return {}
     bindings = SocketPoses()
-    clips = {}
+    clips = bindings.clips
 
     def collect(socket, base, relative=None, joint=None):
         for child in nested(socket):
