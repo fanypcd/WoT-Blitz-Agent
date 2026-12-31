@@ -352,7 +352,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
                                 and not (particle_loop_times or root_hide_times or relay_period) else None),
             detached_rate_entries=detached_rates if detached else None,
             detached_mesh_entries=detached_meshes if detached else None, sparse_mesh_joints=sparse,
-            nested_rate_entries=rates, path_stripe_entries=path_stripes)
+            nested_rate_entries=rates, path_stripe_entries=path_stripes,
+            rest_sources={id(e): e['id'] for e, _, _ in visit(scene)} if rest_proof else None)
         if opening and not glb.nodes[opening[1]]["extras"].get("ambientParticles"):
             action_partial = True
         drawable = (roots or particles or sprites or mesh_particles or stripes or rates or speed_rates
