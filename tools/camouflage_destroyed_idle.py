@@ -24,11 +24,60 @@ def _require(ok):
         raise ValueError("unproved destroyed idle preview")
 
 
-def _events(script):
-    nodes = script["nodes"]
+def _ports(row):
+    """Only the wired inputs and outputs of this proved script family."""
+    kind, node = row["type"], row["node"]
+    action = {"exec": "exec", "entity": "entity"}
+    if kind == "ScenarioEventNode":
+        return {}, {"event": "exec"}
+    if kind == "ScenarioBranchNode":
+        return {"exec": "exec", "condition": "bool"}, {"true": "exec", "false": "exec"}
+    if kind == "ScenarioSetAlarmClockNode":
+        return action, {}
+    if kind == "ScenarioSceneInfoNode":
+        _require(node["scenarioSceneInfoNode.infoKind"] == "GetCurrentEntity")
+        return {}, {"entity": "entity"}
+    if kind == "ScenarioGetMemberNode":
+        _require(node["scenarioGetMemberNode.className"] == "Entity")
+        field = node["scenarioGetMemberNode.fieldName"]
+        return {"object": "entity"}, {field: {"parent": "entity", "stateSwitcherVisibility": "bool"}[field]}
+    _require(kind == "ScenarioFunctionNode")
+    return {
+        ("Random", "Random"): ({}, {"result": "int64"}),
+        ("int64", "=="): ({"a": "int64"}, {"result": "bool"}),
+        ("Entity", "FindChildByName"): ({"entity": "entity"}, {"result": "entity"}),
+        ("Entity", "ActivateState"): (action, {"exit": "exec"}),
+        ("Entity", "StartAnimation"): (action, {"exit": "exec"}),
+    }[node["scenarioFunctionNode.className"], node["scenarioFunctionNode.functionName"]]
+
+
+def _check_edges(nodes):
+    # pinIn names the local pin in both archive directions. A reciprocal
+    # record alone says nothing about whether that pin exists or can drive
+    # the opposite input. Literal-only parameters must stay disconnected.
+    ports = {key: _ports(row) for key, row in nodes.items()}
     edges = Counter((k, edge["pinIn"], edge["pinOut"], edge["target"])
                     for k, row in nodes.items() for edge in row["connections"].values())
-    _require(all(count == edges[b, v, u, a] == 1 for (a, u, v, b), count in edges.items()))
+    counts = Counter()
+    for (a, u, v, b), count in edges.items():
+        _require(a != b and count == edges[b, v, u, a] == 1)
+        inputs, outputs = ports[a]
+        if u in inputs:
+            _require(ports[b][1].get(v) == inputs[u])
+        else:
+            _require(ports[b][0].get(v) == outputs[u])
+        counts[a, u] += 1
+    for key, (inputs, outputs) in ports.items():
+        for pin, kind in inputs.items():
+            _require(counts[key, pin] >= 1 if kind == "exec" else counts[key, pin] == 1)
+        for pin, kind in outputs.items():
+            if kind == "exec":
+                _require(counts[key, pin] <= 1)
+
+
+def _events(script):
+    nodes = script["nodes"]
+    _check_edges(nodes)
     result = {}
     for key, row in nodes.items():
         if row["type"] != "ScenarioEventNode":

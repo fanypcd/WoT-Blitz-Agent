@@ -197,6 +197,41 @@ class DestroyedIdleTests(unittest.TestCase):
             self.assertEqual(clean.get("animations", []), doc["animations"][:-1])
             self.assertEqual(clean["nodes"], doc["nodes"][:len(clean["nodes"])])
 
+    def test_symmetric_bad_pins_cannot_prove_a_destroyed_branch(self):
+        for script, source, pin, target, wrong in [
+                ("1", "draw", "result", "test", "NOT_A_PIN"),
+                ("1", "test", "result", "choice", "a"),
+                ("1", "choice", "condition", "test", "exec"),
+                ("1", "test", "a", "draw", "b"),
+                ("1", "rest", "result", "visible", "entity"),
+                ("1", "visible", "stateSwitcherVisibility", "visibleGate", "parent"),
+                ("1", "actor", "result", "play", "exit"),
+                ("1", "self", "entity", "switch", "result"),
+                ("1", "wait", "entity", "self", "delay"),
+                ("1", "switch", "exit", "play", "result"),
+                ("2", "parent", "parent", "stop", "stateSwitcherVisibility"),
+                ("3", "self", "entity", "animate", "bogus")]:
+            with self.subTest(script=script, source=source, pin=pin, target=target):
+                entry = _entry()
+                nodes = entry["scene"]["#sceneComponents"]["0000"]["ssc.scripts"][script]["nodes"]
+                forward, = [e for e in nodes[source]["connections"].values()
+                            if e["target"] == target and e["pinIn"] == pin]
+                reverse, = [e for e in nodes[target]["connections"].values()
+                            if e["target"] == source and e["pinOut"] == pin]
+                forward["pinIn"] = reverse["pinOut"] = wrong
+                self.assertIsNone(destroyed_idle(Path("."), [entry]))
+                with patch("test_camouflage_destroyed_idle._entry", return_value=entry):
+                    states, doc = _export()
+                self.assertIn("destroyed", states)
+                self.assertNotIn("destroyed-idle", states)
+                self.assertTrue(all("wotbDestroyedIdle" not in scene.get("extras", {}) for scene in doc["scenes"]))
+
+    def test_inputs_must_have_a_single_typed_driver(self):
+        entry = _entry()
+        nodes = entry["scene"]["#sceneComponents"]["0000"]["ssc.scripts"]["1"]["nodes"]
+        connect(nodes, "visible", "stateSwitcherVisibility", "choice", "condition")
+        self.assertIsNone(destroyed_idle(Path("."), [entry]))
+
     def test_root_gradients_follow_sprite_anchors(self):
         _, doc = _export(gradients=True)
         groups = [n["extras"] for n in doc["nodes"] if n["name"] == "Native cosmetic effects"]
