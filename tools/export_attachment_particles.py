@@ -2161,10 +2161,45 @@ def _mark_environment_fog(layer, rows, stats, kind):
         stats[f"unsupported_{kind}_fog"] += 1
 
 
+def _rest_markers(entity_id, emitter_index, instance, layer_index, layer):
+    # _emitter resolves this quality before following any clone chain.
+    # Keep the original instance and layer indices, including disabled gaps.
+    levels = [row.get("emitter.quality") for row in instance["emitter.data"]]
+    high = "Quality: [HIGH,HIGHEST]"
+    quality = high if high in levels else "Default"
+    if levels.count(quality) != 1:
+        return []
+    marker = dict(entity=entity_id, emitter=emitter_index, quality=quality, layer=layer_index)
+    if layer.get("layerType") == "particles":
+        # Animated flow can expand into several native meshes before the
+        # ordinary sprite/rate bindings. It has no one-to-one source proof.
+        if layer.get("enableFlowAnimation"):
+            return []
+        if (type(layer.get("isSingle")) is bool and not layer.get("isLong")
+                and layer.get("particleOrientation") in (1, 2, 4, 8)):
+            return [marker]
+    elif layer.get("layerType") == "superEmitter":
+        children = (layer.get("innerEmitter") or {}).get("layers", ())
+        active = [(i, child) for i, child in enumerate(children) if child.get("isDisabled") is not True]
+        if all(child.get("layerType") == "particlesStripe" for _, child in active):
+            return [dict(marker, inner=i) for i, _ in active]
+    return []
+
+
+def _bind_rest_rows(rows, markers):
+    if markers is None:
+        return True
+    if len(rows) != len(markers):
+        return False
+    for row, marker in zip(rows, markers, strict=True):
+        row["restSource"] = marker
+    return True
+
+
 def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 *, initial_transform=None, track_pose=False, effect_starts=None,
                                 allow_legacy_approximation=False, static_preview=False,
-                                motion_starts=None,
+                                motion_starts=None, rest_sources: dict[int, int] | None = None,
                                 nested_rate_entries: list[dict] | None = None,
                                 speed_rate_entries: list[dict] | None = None,
                                 detached_rate_entries: list[dict] | None = None,
@@ -2184,7 +2219,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
         if node.get("##name") == "ParticleEmitterNode":
             raw = decode_bytes(node.get("#id"))
             if raw is not None and len(raw) == 8:
-                emitters[int.from_bytes(raw, "little")] = node
+                key = int.from_bytes(raw, "little")
+                # A reference into a duplicated table cannot prove a rest
+                # source. Let the existing missing-emitter diagnostic fire.
+                emitters[key] = None if rest_sources is not None and key in emitters else node
     entries = []
     sprites = []
     stats = Counter()
@@ -2246,6 +2284,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
         data, rects = result
         return glb.image(("attachmentParticle", reference), data, "image/png"), rects
 
+    pending_rest = ({key for key, value in (effect_starts or {}).items() if value is not None}
+                    if rest_sources is not None else set())
     for entity, comps, m, anchor, preview_delay, branch in _active_particle_entities(
             scene, initial_transform, preview_starts=preview_starts, branch_nodes=branch_nodes,
             opening_branch=opening_branch):
@@ -2294,7 +2334,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 stats["unsupported_sprite_lod"] += 1
                 continue
         effect_transform = m
-        for instance in effect.get("pe.emitters", []):
+        rest_id = None
+        if rest_sources is not None:
+            rest_id = rest_sources.get(id(entity))
+            pending_rest.discard(id(entity))
+            if (type(rest_id) is not int or rest_id != entity.get("id") or not effect.get("pe.emitters")
+                    or not preview or not preview.once or repeats != 1 or preview.cues or branch is None):
+                stats["unsupported_rest_source"] += 1
+                continue
+        for emitter_index, instance in enumerate(effect.get("pe.emitters", [])):
             emitter = _emitter(emitters, instance)
             if not emitter:
                 stats["skipped_emitter"] += 1
@@ -2327,9 +2375,17 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 return pose
 
             offset = preview.delay if preview is not None else preview_delay
-            for layer in emitter.get("layers", []):
+            if rest_id is not None and not emitter.get("layers"):
+                stats["unsupported_rest_layer"] += 1
+            for layer_index, layer in enumerate(emitter.get("layers", [])):
                 if layer.get("isDisabled") is True:
                     continue
+                markers = None
+                if rest_id is not None:
+                    markers = _rest_markers(rest_id, emitter_index, instance, layer_index, layer)
+                    if not markers:
+                        stats["unsupported_rest_layer"] += 1
+                        continue
                 active = layer.get("activeLODS")
                 if not (isinstance(active, list) and len(active) == 4 and any(active)):
                     stats["skipped_lod"] += 1
@@ -2338,7 +2394,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     # Detached paths need an independent socket history per activation.
                     stats["unsupported_particle_restart"] += 1
                     continue
-                if stripe_entries is not None and layer.get("layerType") in ("particlesStripe", "superEmitter"):
+                if (markers is None and stripe_entries is not None
+                        and layer.get("layerType") in ("particlesStripe", "superEmitter")):
                     parent = None
                     if layer["layerType"] == "superEmitter":
                         parent = _stripe_parent(layer, emitter)
@@ -2391,13 +2448,18 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                                      offset, lod, repeats, stripe_atlas)
                         except (TypeError, OSError, ValueError, KeyError):
                             follow = []
-                        if follow:
+                        if follow and _bind_rest_rows(follow, markers):
                             target = glb.nodes[binding[0]].setdefault("extras", {})
                             target.setdefault("wotbPathStripes", {"schema": 1, "layers": []})["layers"].extend(follow)
                             stats["rendered_socket_stripe"] += len(follow)
                             if any(f.get("world") for f in (follow[0]["parent"] or {}).get("forces", [])):
                                 stats["approximate_socket_wind"] += 1
                             continue
+                    if markers is not None:
+                        # A rest stripe must follow its proven socket, never a
+                        # different parent path with an unrelated birth clock.
+                        stats["unsupported_nested_emitter"] += 1
+                        continue
                     rates = [] if nested_rate_entries is not None and repeats is not None and 0 < repeats <= 64 else None
                     paths = [] if rates is not None and path_stripe_entries is not None else None
                     if joint is None and anchor is None and not start_from:
@@ -2883,6 +2945,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             entry["ignoreWorldScale"] = True
                             if any(local):
                                 entry["emitterOffset"] = spawn_offset.tolist()
+                    if not _bind_rest_rows(fixed, markers):
+                        stats["unsupported_rest_layer"] += 1
+                        continue
                     if joint is not None:
                         glb.nodes[joint].setdefault("extras", {}).setdefault("ambientSprites", []).extend(fixed)
                     elif extras is not None:
@@ -3100,6 +3165,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if lod is not None:
                     entry["lod"] = {"distances": lod, "active": active}
                 if "speedModifier" in entry:
+                    if markers is not None:
+                        stats["unsupported_rest_layer"] += 1
+                        continue
                     # Separate envelope: older viewers must not play the upper
                     # bounds as a constant rate without a sampled host channel.
                     archive_speed_rate(entry, speed_rate_entries, stats)
@@ -3153,6 +3221,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                  if joint is None and anchor is None else None)
                     if inherited is not None and _owns_joint(glb.nodes, branch, inherited[0]):
                         target, row = inherited
+                        if markers is not None:
+                            row["restSource"], = markers
                         glb.nodes[target].setdefault("extras", {}).setdefault("ambientParticles", []).append(row)
                         _mark_environment_fog(layer, [row], stats, "rate")
                         stats["rendered_inherited_socket"] += 1
@@ -3172,6 +3242,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         f.get("forceIsActive") is not False and f.get("forceType") not in ("drag", "grav")
                         for f in forces):
                     stats["approximate_particle_forces"] += 1
+                if not _bind_rest_rows(outputs, markers):
+                    stats["unsupported_rest_layer"] += 1
+                    continue
                 _mark_environment_fog(layer, outputs, stats, "rate")
                 for output in outputs:
                     _bind_effect_cues(output, preview)
@@ -3190,4 +3263,6 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             output["emitterOffset"] = (orient @ spawn_offset).tolist()
                         glb.nodes[joint].setdefault("extras", {}).setdefault("ambientParticles", []).append(output)
                 stats["rendered"] += len(outputs)
+    if pending_rest:
+        stats["unsupported_rest_source"] += len(pending_rest)
     return entries, sprites, dict(stats)
