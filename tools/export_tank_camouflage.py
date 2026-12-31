@@ -307,7 +307,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
 
     from attachment_preview_scenario import PresetScope
     from camouflage_alarm_scope import unreachable_motion_alarm
-    from camouflage_destroyed_idle import apply_destroyed_idle, bind_destroyed_idle, destroyed_idle
+    from camouflage_destroyed_idle import apply_destroyed_idle, bind_destroyed_idle, destroyed_idle, mounted_actions
     from camouflage_turret_motion import bind_turret_motion, turret_motion
     from camouflage_static_scenario import mounted_preview_scene
     from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview,
@@ -556,6 +556,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     if effects or stats.get("unresolved_attachment_switch"):
                         raise ValueError("Unresolved destroyed branch")
                     bind_destroyed_idle(choice[1], roles, glb, stats, glb.animations[before:], extras)
+                    extras["wotbMountedActions"] = mounted_actions(root, entry, choice[1])
                 if anchor is not None:
                     for index in roots:
                         glb.nodes[index].setdefault("extras", {}).setdefault("wotb", {})["poseAnchor"] = anchor

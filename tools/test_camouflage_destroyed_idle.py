@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from test_attachment_action_queue import commands, connect, fn, literal
-from camouflage_destroyed_idle import apply_destroyed_idle, destroyed_idle
+from camouflage_destroyed_idle import apply_destroyed_idle, destroyed_idle, mounted_actions
 from export_tank_camouflage import export_preset, visit
 from export_tank_glb import entity_components
 
@@ -140,6 +140,67 @@ class DestroyedIdleTests(unittest.TestCase):
         self.assertIsNone(destroyed_idle(Path("."), [entry, deepcopy(entry)]))
         self.assertIsNotNone(destroyed_idle(Path("."), [entry, {**entry, "garage": True}]))
 
+    def test_mount_tree_is_an_independent_copy_of_the_original_slots(self):
+        entry = _entry()
+        other = entry["scene"]["#hierarchy"][1]
+        children = other["#hierarchy"]
+        other["#hierarchy"] = [{"id": 70, "name": "socket", "components": {"count": 0},
+                                 "#hierarchy": children}]
+        table = other["components"]["0000"]
+        rows = [table[f"{i:04d}"] for i in range(3)]
+        for row in rows:
+            row.update({"act.entityName": "socket->emitter", "act.motionFrameTime": 0.,
+                        "act.motionSpeed": 1., "act.switchIndex": -1})
+        other["components"]["0000"] = dict(reversed(list(table.items())))
+        _, doc = _export(entry=entry)
+        self.assertTrue(all("wotbMountedActions" not in s["extras"] for s in doc["scenes"][:-1]))
+        demo = doc["scenes"][-1]["extras"]
+        proof = demo["wotbDestroyedIdle"]
+        mounted = demo["wotbMountedActions"]
+        self.assertEqual(mounted, mounted_actions(Path("."), entry, {**proof, "stops": []}))
+        self.assertEqual(mounted["schema"], 1)
+        for key in ("source", "slot", "item"):
+            self.assertEqual(mounted[key], proof[key])
+            with self.assertRaises(ValueError):
+                mounted_actions(Path("."), entry, {**proof, key: "another"})
+        switch, actor = mounted["roots"]
+        self.assertEqual([switch["id"], actor["id"]], [10, 5])
+        self.assertNotIn("actions", switch)
+        self.assertEqual(actor["actions"], rows)
+        self.assertEqual(actor["children"], [dict(id=70, name="socket", particle=False, children=[
+            dict(id=105, name="emitter", particle=True, children=[])])])
+        self.assertEqual([child["id"] for child in switch["children"]], [8, 7, 6])
+        self.assertEqual([row["act.userEventId"] for row in switch["children"][1]["actions"]], ["OnShoot"])
+        self.assertEqual([row["act.userEventId"] for row in actor["actions"]],
+                         ["", "TankDeadInBattle", "TankDeadInHangar"])
+
+    def test_invalid_source_rows_do_not_publish_partial_evidence(self):
+        for index, change in [
+                ("0000", {"act.stopAfterNRepeats": 1}), ("0000", {"act.userEventId": "OnShoot"}),
+                ("0001", {"act.stopAfterNRepeats": -1}), ("0002", {"act.stopAfterNRepeats": True}),
+                ("0001", {"act.delay": False}), ("0001", {"act.delayVariation": None}),
+                ("0002", {"act.eventToTrigger": None}), ("0002", {"act.stateActivated": -1.}),
+                ("0002", {"act.stopWhenEmpty": 0}), ("0002", {"act.type": 4.})]:
+            with self.subTest(index=index, change=change):
+                entry = _entry()
+                entry["scene"]["#hierarchy"][1]["components"]["0000"][index].update(change)
+                self.assertIsNone(destroyed_idle(Path("."), [entry]))
+        entry = _entry()
+        entry["scene"]["#hierarchy"][1]["components"]["0000"]["0001"]["act.stopAfterNRepeats"] = -1
+        states, doc = _export(entry=entry)
+        self.assertIn("destroyed", states)
+        self.assertNotIn("destroyed-idle", states)
+        self.assertTrue(all("wotbMountedActions" not in s["extras"] for s in doc["scenes"]))
+
+    def test_every_emitter_is_a_leaf_with_one_identity(self):
+        entry = _entry()
+        leaf = entry["scene"]["#hierarchy"][1]["#hierarchy"][0]
+        leaf["#hierarchy"] = [{"id": 999, "name": "extra", "components": {"count": 0}}]
+        self.assertIsNone(destroyed_idle(Path("."), [entry]))
+        leaf.pop("#hierarchy")
+        leaf["id"] = 106
+        self.assertIsNone(destroyed_idle(Path("."), [entry]))
+
     def test_every_death_signal_must_stop_each_started_emitter(self):
         for slot in ("0001", "0002"):
             for change in ({"act.stopWhenEmpty": True}, {"act.entityName": "other"}, {"act.delay": .5},
@@ -220,8 +281,7 @@ class DestroyedIdleTests(unittest.TestCase):
                             if e["target"] == source and e["pinOut"] == pin]
                 forward["pinIn"] = reverse["pinOut"] = wrong
                 self.assertIsNone(destroyed_idle(Path("."), [entry]))
-                with patch("test_camouflage_destroyed_idle._entry", return_value=entry):
-                    states, doc = _export()
+                states, doc = _export(entry=entry)
                 self.assertIn("destroyed", states)
                 self.assertNotIn("destroyed-idle", states)
                 self.assertTrue(all("wotbDestroyedIdle" not in scene.get("extras", {}) for scene in doc["scenes"]))
@@ -251,8 +311,9 @@ class _Memory:
         self.doc = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])
 
 
-def _export(broken_skin=False, duplicate=False, gradients=False):
-    entry = _entry()
+def _export(broken_skin=False, duplicate=False, gradients=False, entry=None):
+    if entry is None:
+        entry = _entry()
     slot = {"name": "slot", "transform": {"position": [0, 0, 0], "quaternion": [0, 0, 0, 1],
                                          "scale": [1, 1, 1]}}
     body = {"#dataNodes": [{"configArchive_0": {"configName": "paint"}}],

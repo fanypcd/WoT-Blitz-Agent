@@ -143,30 +143,69 @@ def _actors(session):
     return events, draw, period, initial, states.index(session.owners[branch]["name"]), idle, branch, shot, other
 
 
+def _action_rows(node):
+    """Read the actual numbered slots, including stops and dormant shot starts."""
+    raw = entity_components(node)["ActionComponent"]
+    keys = _slots(raw, "ac.actionCount")
+    _require(keys and raw.keys() == keys | {"comp.typename", "ac.actionCount"})
+    rows = []
+    for key in sorted(keys):
+        row = raw[key]
+        _require(isinstance(row, dict) and all(k.startswith("act.") for k in row))
+        _require(all(type(row[k]) is int for k in ("act.event", "act.type", "act.stopAfterNRepeats",
+                                                   "act.stateActivated")))
+        _require(all(type(row[k]) in (int, float) and row[k] == 0 for k in ("act.delay", "act.delayVariation")))
+        signal = row["act.userEventId"]
+        _require(signal in ("", "OnShoot", *_DEAD)
+                 and row["act.event"] == (2 if signal else 1)
+                 and row["act.type"] == (4 if signal in _DEAD else 1)
+                 and row["act.stopAfterNRepeats"] == (1 if signal else -1)
+                 and row["act.stateActivated"] == -1 and row["act.stopWhenEmpty"] is False
+                 and row["act.eventToTrigger"] == "")
+        path = row["act.entityName"].split("->")
+        _require(1 <= len(path) <= 2)
+        target = node
+        for name in path:
+            target, = [child for child in nested(target) if name and child.get("name") == name]
+        _require("ParticleEffectComponent" in entity_components(target) and not target.get("#hierarchy"))
+        rows.append(row.copy())
+    return rows
+
+
+def mounted_actions(root, entry, proof):
+    """Capture the source mount, independently of the compiled stop groups."""
+    identity = dict(source=entry["path"].relative_to(root).as_posix(), item=entry["item"], slot=entry["slot"])
+    _require(all(isinstance(value, str) and value and proof[k] == value for k, value in identity.items()))
+    seen = set()
+
+    def capture(node):
+        key, name = node["id"], node["name"]
+        _require(type(key) is int and 0 < key < 2**53 and key not in seen and isinstance(name, str) and name)
+        seen.add(key)
+        components = entity_components(node)
+        result = dict(id=key, name=name, particle="ParticleEffectComponent" in components,
+                      children=[capture(child) for child in node.get("#hierarchy", [])])
+        if "ActionComponent" in components:
+            result["actions"] = _action_rows(node)
+        return result
+
+    return dict(schema=1, **identity, roots=[capture(node) for node in entry["scene"]["#hierarchy"]])
+
+
 def _particles(session, owners, shot):
     """Each Added emitter must be stopped independently by both death signals."""
     bound = session.motion.bound
     _require(not session.motion.invalid and not bound.unsupported
              and not component_actions(session.scene, report_unsupported=True)[1])
+    _require({key for key, node in session.owners.items() if "ActionComponent" in entity_components(node)}
+             == {*owners, shot})
     groups = {(shot, "Custom", "OnShoot")}
     particles = {key for key, entity in session.owners.items() if "ParticleEffectComponent" in entity_components(entity)}
     expected = {}
     stops = []
     for owner in (*owners, shot):
         node = session.owners[owner]
-        raw = entity_components(node)["ActionComponent"]
-        keys = _slots(raw, "ac.actionCount")
-        _require(raw.keys() == keys | {"comp.typename", "ac.actionCount"})
-        for key in keys:
-            row = raw[key]
-            target = node
-            for name in row["act.entityName"].split("->"):
-                target, = [child for child in nested(target) if name and child.get("name") == name]
-            _require("ParticleEffectComponent" in entity_components(target))
-            _require(type(row["act.event"]) is int and type(row["act.type"]) is int
-                     and row["act.type"] in (1, 4) and row["act.event"] in (1, 2)
-                     and row["act.stateActivated"] == -1 and row["act.stopWhenEmpty"] is False
-                     and not row["act.eventToTrigger"] and not row["act.delayVariation"])
+        _action_rows(node)
         targets = {child["id"] for child, c, _ in visit(node) if "ParticleEffectComponent" in c}
         _require(targets and targets <= particles)
         particles -= targets
