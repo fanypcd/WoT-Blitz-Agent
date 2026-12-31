@@ -2171,7 +2171,10 @@ def _rest_markers(entity_id, emitter_index, instance, layer_index, layer):
         return []
     marker = dict(entity=entity_id, emitter=emitter_index, quality=quality, layer=layer_index)
     if layer.get("layerType") == "particles":
-        # Only one draw per source layer is proven for this preview.
+        # Animated flow can expand into several native meshes before the
+        # ordinary sprite/rate bindings. It has no one-to-one source proof.
+        if layer.get("enableFlowAnimation"):
+            return []
         if (type(layer.get("isSingle")) is bool and not layer.get("isLong")
                 and layer.get("particleOrientation") in (1, 2, 4, 8)):
             return [marker]

@@ -45,12 +45,13 @@ def run_export(scene, node, *, rest=True, value=72, socket=False):
     glb.nodes[parent]["children"] = [joint]
     frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
     with (patch("export_attachment_particles._atlas", return_value=(b"sprite", frames)),
+          patch("export_attachment_flow._atlas", return_value=(b"sprite", frames)),
           patch("export_attachment_particles._stripe_sockets", return_value={id(node): (joint, np.eye(4))}),
           patch("export_attachment_particles.particle_socket_poses",
                 return_value={id(node): lambda t: np.eye(4)} if socket else {})):
         rates, sprites, stats = export_attachment_particles(
             scene, Path("scene.sc2.dvpl"), glb, Path("."), effect_starts={id(node): EffectStart(.25, True, 1)},
-            branch_nodes={id(node): parent}, stripe_entries=[], path_stripe_entries=[],
+            branch_nodes={id(node): parent}, mesh_entries=[], stripe_entries=[], path_stripe_entries=[],
             rest_sources={id(node): value} if rest else None)
     assert not rates and not sprites
     return glb.nodes[parent].get("extras", {}), glb.nodes[joint].get("extras", {}), stats
@@ -70,6 +71,22 @@ class RestSourcesTest(unittest.TestCase):
                          [dict(entity=72, emitter=0, quality="Default", layer=i) for i in (0, 2)])
         self.assertEqual(regular, tagged)
         self.assertEqual(scene, original)
+
+    def test_native_flow_expansion_cannot_bypass_rest_source_validation(self):
+        scene, node, fx = sample()
+        fx["pe.emitters"] = fx["pe.emitters"][1:]
+        emitter = scene["#dataNodes"][0]
+        emitter.update(type=1, size=[1., 1., 1.], emissionVector=[0., 0., 1.])
+        layer = emitter["layers"][1]
+        layer.update(enableFlow=True, enableFlowAnimation=True, frameOverLifeEnabled=True,
+                     loopSpriteAnimation=True, inheritPosition=False, frameOverLifeFPS=10,
+                     spriteSampler=0x201150, flowmapSampler=0x201150, flowmapPath="b")
+        legacy, _, stats = run_export(scene, node, rest=False)
+        self.assertEqual(stats["rendered_native_flow"], 1)
+        self.assertEqual(len(legacy["ambientMeshParticles"]), 6)
+        tagged, _, stats = run_export(scene, node)
+        self.assertNotIn("ambientMeshParticles", tagged)
+        self.assertEqual(stats, {"unsupported_rest_layer": 1})
 
     def test_each_socket_strip_keeps_its_original_inner_layer_index(self):
         scene, node, effect = sample()
