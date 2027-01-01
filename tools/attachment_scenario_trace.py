@@ -15,7 +15,7 @@ from math import isfinite
 from pathlib import Path
 import struct
 
-from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents
+from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents, unique_script_ids
 from attachment_scenario_motion import MotionCallbacks, read_scene_clips
 from attachment_scenario_visibility import switch_visibility
 from export_tank_camouflage import visit
@@ -269,7 +269,10 @@ class ScenarioSession:
         # The independent preview compilers do not own this session's history.
         if trace.get("schema") != 1 or trace.get("sceneSha256") != hashlib.sha256(scene_bytes).hexdigest():
             raise ValueError("trace schema or scene digest mismatch")
-        session = cls(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()), clips=clips)
+        scene = json.loads(scene_bytes)
+        if "host" in trace:
+            _check_host_scripts(scene)
+        session = cls(scene, trace.get("draws", ()), trace.get("observations", ()), clips=clips)
         session.bound_visibility = True
         return session
 
@@ -280,6 +283,11 @@ class ScenarioSession:
                 continue
             pin = {"Custom": "Event Name", "State Activated": "State"}.get(event)
             defaults = row["node"].get("defaults", {})
+            if event == "Custom":
+                name = defaults.get(pin)
+                if (not isinstance(name, dict) or name.get("any.type") != "String"
+                        or not isinstance(name.get("any.value"), str)):
+                    raise ValueError("invalid Custom event name")
             if pin and defaults[pin]["any.value"] != arg:
                 continue
             if event == "Alarm Clock" and defaults:
@@ -465,13 +473,20 @@ class ScenarioSession:
             self._enqueue(*item)
 
 
-def _check_action_receiver(session, owner, host):
-    """A scriptless receiver needs an exact source binding for every declared signal."""
-    digest = host.get("effectsSha256")
-    if (session.motion is None or not isinstance(digest, str) or len(digest) != 64
-            or any(ch not in "0123456789abcdef" for ch in digest)):
-        raise ValueError("invalid component effects binding")
+def _check_host_scripts(scene):
+    # Both dictionaries are flattened during session creation. Check their
+    # source identities first, including actors reached only by a callback.
+    if not unique_script_ids(scene):
+        raise ValueError("ambiguous host script definition")
+    for entity, _, _ in visit(scene):
+        kinds = Counter(c.get("comp.typename") for c in entity.get("components", {}).values()
+                        if isinstance(c, dict))
+        if kinds["ScenarioComponent"] > 1 or kinds["ActionComponent"] > 1:
+            raise ValueError("ambiguous host receiver component")
 
+
+def _check_action_receiver(session, owner, host):
+    """A script must not mask an incomplete action binding for the same signal."""
     def slots(table, field, *metadata):
         count = table.get(field) if isinstance(table, dict) else None
         if type(count) is not int or count <= 0 or count != len(table) - len(metadata) - 1:
@@ -483,14 +498,26 @@ def _check_action_receiver(session, owner, host):
 
     entity = session.owners[owner]
     components = entity.get("components")
+    # Legacy script-only inputs can lack a count. Always check a declared
+    # table before deciding whether the actor has an action receiver.
+    legacy = "count" not in components and owner in session.bindings
+    records = components.values() if legacy else slots(components, "count")
     kinds = set()
-    for component in slots(components, "count"):
+    table = None
+    for component in records:
         kind = component.get("comp.typename") if isinstance(component, dict) else None
         if not isinstance(kind, str) or not kind or kind in kinds:
             raise ValueError("invalid or duplicate receiver component")
         kinds.add(kind)
+        if kind == "ActionComponent":
+            if legacy:
+                raise ValueError("missing receiver component count")
+            table = component
+        elif "ac.actionCount" in component:
+            raise ValueError("misidentified action component")
+    if table is None and owner in session.bindings:
+        return
 
-    table = entity_components(entity).get("ActionComponent")
     counts = Counter()
     for row in slots(table, "ac.actionCount", "comp.typename"):
         if not isinstance(row, dict) or type(row.get("act.event")) is not int or type(row.get("act.type")) is not int:
@@ -504,6 +531,8 @@ def _check_action_receiver(session, owner, host):
     # A request can exist even if ambiguous targets prevented compilation.
     bound = session.motion.bound
     for signal in host["signals"]:
+        if not counts[signal] and owner in session.bindings:
+            continue  # resolve() still requires the script entry.
         key = owner, "Custom", signal
         if (not counts[signal] or key not in bound.requests or key in bound.unsupported
                 or len(bound.groups.get(key, ())) != counts[signal]):
@@ -520,14 +549,13 @@ def _check_host_events(session, host, events, until):
         if not isinstance(extra, list) or not 1 <= len(extra) < 32:
             raise ValueError("invalid additional owners")
         owners.extend(extra)
-        if (not all(type(n) is int and abs(n) < 2**53 and n in session.owners for n in owners)
-                or len(set(owners)) != len(owners)):
-            raise ValueError("missing or duplicate receiver")
-        for owner in owners:
-            if owner not in session.bindings:
-                _check_action_receiver(session, owner, host)
-            for signal in host["signals"]:
-                session.resolve(owner, "Custom", signal, 0.)
+    if (not all(type(n) is int and abs(n) < 2**53 and n in session.owners for n in owners)
+            or len(set(owners)) != len(owners)):
+        raise ValueError("missing or duplicate receiver")
+    for owner in owners:
+        _check_action_receiver(session, owner, host)
+        for signal in host["signals"]:
+            session.resolve(owner, "Custom", signal, 0.)
     if not isinstance(events, list) or len(events) > 8192 or len(events) % len(owners):
         raise ValueError("incomplete host delivery")
     last = -1.
@@ -538,10 +566,14 @@ def _check_host_events(session, host, events, until):
                 or row.get("custom") not in host["signals"] or not _number(row.get("at"))
                 or not 0 <= row["at"] <= until):
             raise ValueError("invalid replay host event")
-        if not multiple:
-            continue
+        # Only the single-receiver observation format carries an explicit tick.
+        fields = {"at", "owner", "custom"}
+        if not multiple and "delta" in row:
+            if not _number(row["delta"]) or row["delta"] < 0:
+                raise ValueError("invalid host tick delta")
+            fields.add("delta")
         first = events[i - slot]
-        if (set(row) != {"at", "owner", "custom"} or row["at"] < last or row["at"] != first["at"]
+        if (row.keys() != fields or row["at"] < last or row["at"] != first["at"]
                 or row["custom"] != first["custom"]):
             raise ValueError("inconsistent host delivery")
         if not slot and row["custom"] == "onBattleStart":
@@ -567,7 +599,9 @@ def replay(scene_bytes, trace, *, effects=None):
                 or len(set(host["signals"])) != len(host["signals"]) or not trace["events"]
                 or not _number(trace["until"])):
             raise ValueError("invalid replay host binding")
-        if not effects or host.get("effectsSha256") != effects[1]:
+        digest = host.get("effectsSha256")
+        if (session.motion is None or not effects or not isinstance(digest, str) or len(digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in digest) or digest != effects[1]):
             raise ValueError("a host trace requires the matching effects index")
         _check_host_events(session, host, trace["events"], trace["until"])
         result["host"] = host

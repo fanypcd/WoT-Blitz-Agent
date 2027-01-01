@@ -45,7 +45,9 @@ def mixed():
     scene["#hierarchy"] = [parent]
     parent["#hierarchy"] = [child]
     signals = trace["host"]["signals"]
-    parent["components"]["2"] = group(*(action(signal, "sibling") for signal in signals))
+    components = parent["components"]
+    parent["components"] = {"count": 3, "0000": components["0"], "0001": components["1"],
+                            "0002": group(*(action(signal, "sibling") for signal in signals))}
     child["components"] = {"count": 2, "0000": group(*(action(signal) for signal in signals)),
                            "0001": {"comp.typename": "ParticleEffectComponent"}}
     return scene, trace
@@ -102,7 +104,7 @@ class DeliveryTest(unittest.TestCase):
         expected = deliver(scene, trace)
         self.assertEqual(expected["status"], "ok")
         parent = scene["#hierarchy"][0]
-        for actor, slot in ((parent["#hierarchy"][0], "0000"), (parent, "2")):
+        for actor, slot in ((parent["#hierarchy"][0], "0000"), (parent, "0002")):
             table = actor["components"][slot]
             actor["components"][slot] = dict(reversed(list(table.items())))
             result = deliver(scene, trace)
@@ -174,6 +176,160 @@ class DeliveryTest(unittest.TestCase):
                 trace["host"]["effectsSha256"] = "invalid"
             with self.subTest(effects=effects), self.assertRaises(ValueError):
                 replay(raw, trace, effects=effects)
+
+    def test_single_receiver_preserves_ticks_and_same_time_shots_but_not_duplicate_starts(self):
+        raw, trace = example()
+        del trace["host"]["additionalOwners"]
+        start, shot = trace["events"][::2]
+        result = run(raw, dict(trace, events=[dict(start, delta=1 / 60), shot, shot]))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([e["ordinal"] for e in result["events"]], [0, 0, 1])
+        for rows in ([shot, start], [start, start], [shot, dict(shot, added=False)],
+                     [dict(shot, delta=-1)], [dict(shot, delta=True)], [dict(shot, delta=float("nan"))],
+                     [dict(shot, delta=None)], [dict(shot, extra=True)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                run(raw, dict(trace, events=rows))
+
+    def test_single_receiver_requires_unused_signals(self):
+        for owner in (2, 5):
+            scene, trace = mixed()
+            trace["host"].pop("additionalOwners")
+            trace["host"]["owner"] = owner
+            trace["events"] = [dict(owner=owner, at=1., custom="OnShoot")]
+            with self.subTest(owner=owner):
+                self.assertEqual(deliver(scene, trace)["status"], "ok")
+                trace["host"]["signals"].append("Missing")
+                with self.assertRaises(ValueError):
+                    deliver(scene, trace)
+
+    def test_single_component_receiver_checks_the_declared_count(self):
+        scene, trace = mixed()
+        trace["host"].pop("additionalOwners")
+        trace["host"]["owner"] = 5
+        trace["events"] = [dict(owner=5, at=1., custom="OnShoot")]
+        child = scene["#hierarchy"][0]["#hierarchy"][0]
+        child["components"]["0000"]["ac.actionCount"] = 1
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+
+    def test_single_script_cannot_use_an_invalid_matching_effects_digest(self):
+        raw, trace = example()
+        del trace["host"]["additionalOwners"]
+        trace["events"] = trace["events"][::2]
+        for digest in ("bad", "x"*64, None):
+            trace["host"]["effectsSha256"] = digest
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                replay(raw, trace, effects=({}, digest))
+
+    def test_script_cannot_hide_malformed_action_inventory_or_unbound_declared_actions(self):
+        for multiple in (False, True):
+            for defect in ("count", "component", "partial"):
+                with self.subTest(multiple=multiple, defect=defect):
+                    scene, trace = mixed()
+                    trace["events"] = trace["events"][2:]
+                    if not multiple:
+                        del trace["host"]["additionalOwners"]
+                        trace["events"] = trace["events"][:1]
+                    self.assertEqual(deliver(scene, trace)["status"], "ok")
+                    components = scene["#hierarchy"][0]["components"]
+                    table = components["0002"]
+                    if defect == "count":
+                        table["ac.actionCount"] += 1
+                    elif defect == "component":
+                        components["count"] += 1
+                    else:
+                        table["0000"]["act.type"] = 99
+                    with self.assertRaises(ValueError):
+                        deliver(scene, trace)
+
+    def test_mixed_owner_can_have_a_script_only_signal(self):
+        scene, trace = mixed()
+        scene["#hierarchy"][0]["components"]["0002"] = group(action("OnShoot", "sibling"))
+        result = deliver(scene, trace)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([row["owner"] for row in result["events"] if row["commands"]], [5, 2, 5])
+
+    def test_host_rejects_ambiguous_script_definitions_and_bindings_in_either_order(self):
+        for duplicate in ("script", "component"):
+            for reverse in (False, True):
+                for joint in (False, True):
+                    with self.subTest(duplicate=duplicate, reverse=reverse, joint=joint):
+                        raw, trace = example()
+                        scene = json.loads(raw)
+                        if not joint:
+                            del trace["host"]["additionalOwners"]
+                            trace["events"] = trace["events"][::2]
+                        definitions = scene["#sceneComponents"]
+                        scripts = definitions["0"]["ssc.scripts"]
+                        other = deepcopy(scripts["x"])
+                        other["nodes"]["alternative"] = other["nodes"].pop("OnShoot")
+                        if duplicate == "script":
+                            definitions["1"] = {"ssc.scripts": {"x": other}}
+                            if reverse:
+                                scene["#sceneComponents"] = dict(reversed(list(definitions.items())))
+                        else:
+                            scripts["y"] = other
+                            target = scene["#hierarchy"][-1 if joint else 0]
+                            table = {"count": 2, "0000": target["components"]["0"],
+                                     "0001": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "y"}}
+                            target["components"] = dict(reversed(list(table.items()))) if reverse else table
+                        with self.assertRaises(ValueError):
+                            deliver(scene, trace)
+
+    def test_duplicate_action_components_cannot_hide_on_a_callback_target(self):
+        scene, trace = mixed()
+        del trace["host"]["additionalOwners"]
+        trace["events"] = trace["events"][::2]
+        target = scene["#hierarchy"][0]["#hierarchy"][0]
+        target["components"]["0002"] = group(action("OnShoot"))
+        target["components"]["count"] += 1
+        with self.assertRaisesRegex(ValueError, "ambiguous host receiver"):
+            deliver(scene, trace)
+
+    def test_host_custom_name_requires_a_string_discriminator(self):
+        raw, trace = example()
+        scene = json.loads(raw)
+        nodes = scene["#sceneComponents"]["0"]["ssc.scripts"]["x"]["nodes"]
+        name = nodes["OnShoot"]["node"]["defaults"]["Event Name"]
+        name["any.type"] = "int64"
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+
+    def test_malformed_component_cannot_turn_a_mixed_receiver_into_a_script_only_one(self):
+        for joint in (False, True):
+            for defect in ("missing", "untyped", "renumbered", "wrong-kind"):
+                with self.subTest(joint=joint, defect=defect):
+                    scene, trace = mixed()
+                    if not joint:
+                        del trace["host"]["additionalOwners"]
+                        trace["events"] = trace["events"][::2]
+                    components = scene["#hierarchy"][0]["components"]
+                    valid = deliver(scene, trace)
+                    self.assertEqual(valid["status"], "ok")
+                    self.assertEqual(sum(len(e["commands"]) for e in valid["events"]), 4 if joint else 2)
+                    if defect == "missing":
+                        del components["0002"]
+                    elif defect == "untyped":
+                        del components["0002"]["comp.typename"]
+                    elif defect == "renumbered":
+                        components["0004"] = components.pop("0002")
+                    else:
+                        components["0002"]["comp.typename"] = "TransformComponent"
+                    with self.assertRaises(ValueError):
+                        deliver(scene, trace)
+
+    def test_numbered_and_legacy_script_only_receivers(self):
+        raw, trace = example()
+        scene = json.loads(raw)
+        reference = deliver(scene, trace)
+        self.assertEqual(reference["status"], "ok")
+        for actor in scene["#hierarchy"]:
+            rows = actor["components"]
+            actor["components"] = {"count": 2, "0000": rows["0"], "0001": rows["1"]}
+        self.assertEqual(deliver(scene, trace)["events"], reference["events"])
+        scene["#hierarchy"][0]["components"]["count"] = 3
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
 
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
