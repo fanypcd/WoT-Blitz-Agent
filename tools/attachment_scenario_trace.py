@@ -465,7 +465,7 @@ class ScenarioSession:
 
 
 def _check_action_receiver(session, owner, host):
-    """A scriptless receiver needs an exact source binding for every declared signal."""
+    """A script must not mask an incomplete action binding for the same signal."""
     def slots(table, field, *metadata):
         count = table.get(field) if isinstance(table, dict) else None
         if type(count) is not int or count <= 0 or count != len(table) - len(metadata) - 1:
@@ -477,6 +477,9 @@ def _check_action_receiver(session, owner, host):
 
     entity = session.owners[owner]
     components = entity.get("components")
+    table = entity_components(entity).get("ActionComponent")
+    if table is None and owner in session.bindings:
+        return
     kinds = set()
     for component in slots(components, "count"):
         kind = component.get("comp.typename") if isinstance(component, dict) else None
@@ -484,7 +487,6 @@ def _check_action_receiver(session, owner, host):
             raise ValueError("invalid or duplicate receiver component")
         kinds.add(kind)
 
-    table = entity_components(entity).get("ActionComponent")
     counts = Counter()
     for row in slots(table, "ac.actionCount", "comp.typename"):
         if not isinstance(row, dict) or type(row.get("act.event")) is not int or type(row.get("act.type")) is not int:
@@ -498,6 +500,8 @@ def _check_action_receiver(session, owner, host):
     # A request can exist even if ambiguous targets prevented compilation.
     bound = session.motion.bound
     for signal in host["signals"]:
+        if not counts[signal] and owner in session.bindings:
+            continue  # resolve() still requires the script entry.
         key = owner, "Custom", signal
         if (not counts[signal] or key not in bound.requests or key in bound.unsupported
                 or len(bound.groups.get(key, ())) != counts[signal]):
@@ -518,8 +522,7 @@ def _check_host_events(session, host, events, until):
             or len(set(owners)) != len(owners)):
         raise ValueError("missing or duplicate receiver")
     for owner in owners:
-        if owner not in session.bindings:
-            _check_action_receiver(session, owner, host)
+        _check_action_receiver(session, owner, host)
         for signal in host["signals"]:
             session.resolve(owner, "Custom", signal, 0.)
     if not isinstance(events, list) or len(events) > 8192 or len(events) % len(owners):

@@ -45,7 +45,9 @@ def mixed():
     scene["#hierarchy"] = [parent]
     parent["#hierarchy"] = [child]
     signals = trace["host"]["signals"]
-    parent["components"]["2"] = group(*(action(signal, "sibling") for signal in signals))
+    components = parent["components"]
+    parent["components"] = {"count": 3, "0000": components["0"], "0001": components["1"],
+                            "0002": group(*(action(signal, "sibling") for signal in signals))}
     child["components"] = {"count": 2, "0000": group(*(action(signal) for signal in signals)),
                            "0001": {"comp.typename": "ParticleEffectComponent"}}
     return scene, trace
@@ -102,7 +104,7 @@ class DeliveryTest(unittest.TestCase):
         expected = deliver(scene, trace)
         self.assertEqual(expected["status"], "ok")
         parent = scene["#hierarchy"][0]
-        for actor, slot in ((parent["#hierarchy"][0], "0000"), (parent, "2")):
+        for actor, slot in ((parent["#hierarchy"][0], "0000"), (parent, "0002")):
             table = actor["components"][slot]
             actor["components"][slot] = dict(reversed(list(table.items())))
             result = deliver(scene, trace)
@@ -218,6 +220,34 @@ class DeliveryTest(unittest.TestCase):
             trace["host"]["effectsSha256"] = digest
             with self.subTest(digest=digest), self.assertRaises(ValueError):
                 replay(raw, trace, effects=({}, digest))
+
+    def test_script_cannot_hide_malformed_action_inventory_or_unbound_declared_actions(self):
+        for multiple in (False, True):
+            for defect in ("count", "component", "partial"):
+                with self.subTest(multiple=multiple, defect=defect):
+                    scene, trace = mixed()
+                    trace["events"] = trace["events"][2:]
+                    if not multiple:
+                        del trace["host"]["additionalOwners"]
+                        trace["events"] = trace["events"][:1]
+                    self.assertEqual(deliver(scene, trace)["status"], "ok")
+                    components = scene["#hierarchy"][0]["components"]
+                    table = components["0002"]
+                    if defect == "count":
+                        table["ac.actionCount"] += 1
+                    elif defect == "component":
+                        components["count"] += 1
+                    else:
+                        table["0000"]["act.type"] = 99
+                    with self.assertRaises(ValueError):
+                        deliver(scene, trace)
+
+    def test_mixed_owner_can_have_a_script_only_signal(self):
+        scene, trace = mixed()
+        scene["#hierarchy"][0]["components"]["0002"] = group(action("OnShoot", "sibling"))
+        result = deliver(scene, trace)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([row["owner"] for row in result["events"] if row["commands"]], [5, 2, 5])
 
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
