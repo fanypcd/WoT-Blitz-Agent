@@ -175,6 +175,50 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(effects=effects), self.assertRaises(ValueError):
                 replay(raw, trace, effects=effects)
 
+    def test_single_receiver_preserves_ticks_and_same_time_shots_but_not_duplicate_starts(self):
+        raw, trace = example()
+        del trace["host"]["additionalOwners"]
+        start, shot = trace["events"][::2]
+        result = run(raw, dict(trace, events=[dict(start, delta=1 / 60), shot, shot]))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([e["ordinal"] for e in result["events"]], [0, 0, 1])
+        for rows in ([shot, start], [start, start], [shot, dict(shot, added=False)],
+                     [dict(shot, delta=-1)], [dict(shot, delta=True)], [dict(shot, delta=float("nan"))],
+                     [dict(shot, delta=None)], [dict(shot, extra=True)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                run(raw, dict(trace, events=rows))
+
+    def test_single_receiver_requires_unused_signals(self):
+        for owner in (2, 5):
+            scene, trace = mixed()
+            trace["host"].pop("additionalOwners")
+            trace["host"]["owner"] = owner
+            trace["events"] = [dict(owner=owner, at=1., custom="OnShoot")]
+            with self.subTest(owner=owner):
+                self.assertEqual(deliver(scene, trace)["status"], "ok")
+                trace["host"]["signals"].append("Missing")
+                with self.assertRaises(ValueError):
+                    deliver(scene, trace)
+
+    def test_single_component_receiver_checks_the_declared_count(self):
+        scene, trace = mixed()
+        trace["host"].pop("additionalOwners")
+        trace["host"]["owner"] = 5
+        trace["events"] = [dict(owner=5, at=1., custom="OnShoot")]
+        child = scene["#hierarchy"][0]["#hierarchy"][0]
+        child["components"]["0000"]["ac.actionCount"] = 1
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+
+    def test_single_script_cannot_use_an_invalid_matching_effects_digest(self):
+        raw, trace = example()
+        del trace["host"]["additionalOwners"]
+        trace["events"] = trace["events"][::2]
+        for digest in ("bad", "x"*64, None):
+            trace["host"]["effectsSha256"] = digest
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                replay(raw, trace, effects=({}, digest))
+
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
         trace["events"].extend(deepcopy(trace["events"][2:]))
