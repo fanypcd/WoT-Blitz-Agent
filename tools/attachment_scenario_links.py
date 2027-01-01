@@ -66,13 +66,27 @@ def index_links(nodes):
     ports = {key: _ports(row) for key, row in nodes.items()}
     by_pin = defaultdict(list)
     counts = Counter()
+    invalid = set()
     for key, node in nodes.items():
-        for edge in node.get("connections", {}).values():
-            local, target, remote = edge["pinIn"], edge["target"], edge["pinOut"]
+        # An unrelated event must remain runnable even if an unused
+        # connection is malformed. Keep all identifiable endpoints tainted.
+        edges = node.get("connections", {})
+        if not isinstance(edges, dict):
+            invalid.add(id(node))
+            continue
+        for edge in edges.values():
+            if not isinstance(edge, dict):
+                invalid.add(id(node))
+                continue
+            local, target, remote = edge.get("pinIn"), edge.get("target"), edge.get("pinOut")
+            if not all(isinstance(v, str) and v for v in (local, target, remote)):
+                invalid.add(id(node))
+                if isinstance(target, str) and target in nodes:
+                    invalid.add(id(nodes[target]))
+                continue
             by_pin[id(node), local].append((target, remote))
             counts[key, local, target, remote] += 1
 
-    invalid = set()
     for (key, local, target, remote), count in counts.items():
         if count != 1 or counts[target, remote, key, local] != 1:
             invalid.add(id(nodes[key]))
