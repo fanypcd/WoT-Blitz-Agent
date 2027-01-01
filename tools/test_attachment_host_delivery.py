@@ -71,6 +71,43 @@ class DeliveryTest(unittest.TestCase):
         result = deliver(scene, trace)
         self.assertEqual([row["owner"] for row in result["events"] if row["commands"]], [5, 2, 5, 2])
 
+    def test_numbered_slots_fix_command_order_across_json_key_permutations(self):
+        scene, trace = mixed()
+        child = scene["#hierarchy"][0]["#hierarchy"][0]
+        start = action("OnShoot")
+        table = group(action("onBattleStart"), start, {**start, "act.type": 4})
+        child["components"]["0000"] = table
+        for owners in ([2, 5], [5, 2], [5]):
+            sample = deepcopy(trace)
+            sample["host"]["owner"] = owners[0]
+            if len(owners) == 1:
+                del sample["host"]["additionalOwners"]
+            else:
+                sample["host"]["additionalOwners"] = owners[1:]
+            sample["events"] = [dict(owner=who, at=3., custom="OnShoot") for who in owners]
+            reference = None
+            for reverse in (False, True):
+                with self.subTest(owners=owners, reverse=reverse):
+                    child["components"]["0000"] = dict(reversed(list(table.items()))) if reverse else table
+                    result = deliver(scene, sample)
+                    self.assertEqual(result["status"], "ok")
+                    event, = [row for row in result["events"] if row["owner"] == 5]
+                    self.assertEqual(event["commands"], [(1, 5, 1), (4, 5, 0)])
+                    if reference is not None:
+                        self.assertEqual(result["events"], reference)
+                    reference = result["events"]
+
+    def test_reordering_different_signals_preserves_their_receipt_ids(self):
+        scene, trace = mixed()
+        expected = deliver(scene, trace)
+        self.assertEqual(expected["status"], "ok")
+        parent = scene["#hierarchy"][0]
+        for actor, slot in ((parent["#hierarchy"][0], "0000"), (parent, "2")):
+            table = actor["components"][slot]
+            actor["components"][slot] = dict(reversed(list(table.items())))
+            result = deliver(scene, trace)
+            self.assertEqual(result["events"], expected["events"])
+
     def test_component_delay_is_queued_once_per_source_occurrence(self):
         scene, trace = mixed()
         row = scene["#hierarchy"][0]["#hierarchy"][0]["components"]["0000"]["0001"]

@@ -28,6 +28,19 @@ def _pair(edges, *, positioned_loop=False):
     return frame
 
 
+def ordered_action_rows(components):
+    """Use the archive slot number, never JSON insertion order, for actions and receipt IDs."""
+    table = components.get("ActionComponent") or {}
+
+    def order(key):
+        name = str(key)
+        return (0, int(name), name) if name.isascii() and name.isdecimal() else (1, 0, name)
+
+    for key in sorted(table, key=order):
+        if isinstance(table[key], dict):
+            yield table[key]
+
+
 def preview_frames(components):
     """Fold isolated, ordered seek and start instructions into preview cues.
 
@@ -37,8 +50,7 @@ def preview_frames(components):
     empty = FramePlan()
     if "MotionComponent" not in components or "ScenarioComponent" in components:
         return empty
-    edges = [a for _, a in sorted(components.get("ActionComponent", {}).items())
-             if isinstance(a, dict) and "act.type" in a]
+    edges = [a for a in ordered_action_rows(components) if "act.type" in a]
     if not any(a["act.type"] == 15 for a in edges) or any(a.get("act.event") not in (1, 2, 3, 8) for a in edges):
         return empty
     # Added can first start an infinite clip, then seek inside that live
