@@ -32,6 +32,7 @@ from attachment_relay import motion_relay, relay_exported
 from attachment_activation_prefix import bind_activation_prefix
 from attachment_initial_speed import apply_initial_speed
 from attachment_idle_choice import idle_choice
+from attachment_idle_alarm import idle_alarm_preview, bind_idle_alarm
 from attachment_rest_preview import rest_preview
 from attachment_visibility_preview import visibility_previews
 from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
@@ -186,6 +187,9 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
     rest = rest_preview(base_scene, source) if direct and "battle" in states else None
     if rest:
         states = (*states, "battle-rest")
+    alarm = idle_alarm_preview(base_scene, source) if direct and {"idle", "alarm-clock"} <= set(states) else None
+    if alarm:
+        states = (*states, "idle-alternate")
     variants = []
     scenes = []
     available_states = []
@@ -204,8 +208,12 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         ignored = None
         particle_proof = None
         fades = {}
-        rest_proof = None
-        if state == "battle-rest":
+        rest_proof = alarm_proof = None
+        if state == "idle-alternate":
+            scene, effect_starts, motion_starts, switch_timelines, alarm_proof = alarm
+            actions, pending = (), set()
+            action_partial = True
+        elif state == "battle-rest":
             scene, effect_starts, motion_starts, switch_timelines, rest_proof = rest
             actions, pending = (), set()
             action_partial = True
@@ -394,6 +402,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             "unboundChannels": motion_data.get("attachment_animation_unbound", 0),
             "particles": dict(sorted(particle_stats.items())),
         }}
+        if alarm_proof:
+            bind_idle_alarm(alarm_proof, scene, motion_data, glb.nodes, glb.animations[first_animation:], extras)
         if rest_proof:
             if (stats.get("unresolved_attachment_switch") or motion_data.get("attachment_animation_unbound")
                     or motion_data.get("attachment_unbound_skins")):
