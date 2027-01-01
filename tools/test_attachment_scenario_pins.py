@@ -135,6 +135,38 @@ class ScenarioPinTest(unittest.TestCase):
                     self.assertEqual(result["status"], "review")
                     self.assertFalse(result["events"])
 
+    def test_malformed_edges_and_tables_are_local_to_the_affected_path(self):
+        for defect in ("no-output", "no-input", "no-target", "bad-target", "non-record", "null", "list"):
+            with self.subTest(defect=defect):
+                scene = random_graph()
+                nodes = scene["#sceneComponents"]["0"]["ssc.scripts"]["x"]["nodes"]
+                forward, reverse = pair(nodes, "random", "set", "set")
+                if defect == "no-output":
+                    del reverse["pinOut"]
+                elif defect == "no-input":
+                    del forward["pinIn"]
+                elif defect == "no-target":
+                    del reverse["target"]
+                elif defect == "bad-target":
+                    reverse["target"] = []
+                elif defect == "non-record":
+                    nodes["random"]["connections"]["0"] = None
+                else:
+                    nodes["random"]["connections"] = None if defect == "null" else []
+                raw = json.dumps(scene).encode()
+                request = context(raw)
+                independent = dict(request, draws=[], events=request["events"][1:])
+                result = replay(raw, independent)
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["events"][0]["commands"], [(8, 2, 0)])
+                for draws in (request["draws"], []):
+                    report = replay(raw, dict(request, draws=draws))
+                    self.assertEqual(report["status"], "review")
+                    self.assertEqual([row["entry"] for row in report["blocked"]], ["wake"])
+                    self.assertEqual(report["used"], 0)
+                    self.assertEqual(len(report["unused"]), len(draws))
+                    self.assertEqual(report["events"][-1]["commands"], [(8, 2, 0)])
+
     def test_variable_cannot_be_read_from_an_input_pin(self):
         scene = random_graph()
         nodes = scene["#sceneComponents"]["0"]["ssc.scripts"]["x"]["nodes"]
