@@ -4,6 +4,7 @@ import hashlib
 import json
 from math import isfinite
 
+from attachment_motion_cues import ordered_action_rows
 from export_attachment_motion import playback_clock
 from export_tank_glb import entity_components
 
@@ -37,9 +38,7 @@ def effective_rate(entity, multiplier):
 
 def action_loop(components):
     """One self-start on Added followed by a frame-set and a single restart."""
-    actions = components.get("ActionComponent", {})
-    edges = [a for _, a in sorted(actions.items()) if isinstance(a, dict)
-             and a.get("act.event") in (1, 3, 8)]
+    edges = [a for a in ordered_action_rows(components) if a.get("act.event") in (1, 3, 8)]
     starts = [a for a in edges if a.get("act.event") == 1]
     ends = [a for a in edges if a.get("act.event") != 1]
     if (len(starts) != 1 or len(ends) != 2 or ends[0]["act.event"] != ends[1]["act.event"]
@@ -64,8 +63,8 @@ class BoundActions:
         for owner, entity in session.owners.items():
             if any(k.startswith("ActionComponent/") for k in session.bindings.get(owner, {}).get("nodes", {})):
                 raise ValueError("reserved action key in Scenario")
-            for row in entity_components(entity).get("ActionComponent", {}).values():
-                if not isinstance(row, dict) or "act.type" not in row:
+            for row in ordered_action_rows(entity_components(entity)):
+                if "act.type" not in row:
                     continue
                 event = {1: "Added", 2: "Custom", 4: "Motion Fragment Start", 11: "State Activated"}.get(row.get("act.event"))
                 if event:
@@ -159,8 +158,7 @@ class MotionCallbacks:
                 if (a["node"]["ScenarioEventNode.eventName"] != b["node"]["ScenarioEventNode.eventName"]
                         and a["connections"] == b["connections"] and self._shared_stop(script)):
                     self.callbacks[owner].pop()
-            raw = [a for a in comps.get("ActionComponent", {}).values()
-                   if isinstance(a, dict) and a.get("act.event") in (3, 8)]
+            raw = [a for a in ordered_action_rows(comps) if a.get("act.event") in (3, 8)]
             if raw:
                 frame = action_loop(comps)
                 if (frame is not None and not self.callbacks[owner]

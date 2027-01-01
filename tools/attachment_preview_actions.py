@@ -10,7 +10,7 @@ from export_tank_camouflage import visit
 from export_attachment_particles import EffectStart
 from attachment_preview_scenario import cosmetic_scenario_actions
 from attachment_action_queue import schedule_actions
-from attachment_motion_cues import preview_frames
+from attachment_motion_cues import ordered_action_rows, preview_frames
 
 
 # User-event ids as stored in the ActionComponent archive. A preview always
@@ -157,10 +157,10 @@ def component_actions(scene: dict, *, report_unsupported: bool = False, restarts
         frames = preview_frames(components) if restarts is not None else None
         if frames and frames.restart is not None:
             restarts[id(owner)] = frames.restart
-        for action in (components.get("ActionComponent") or {}).values():
+        for action in ordered_action_rows(components):
             if frames and id(action) in frames.skip:
                 continue
-            if not isinstance(action, dict) or "act.type" not in action:
+            if "act.type" not in action:
                 continue
             trigger, kind = action.get("act.event"), action["act.type"]
             # Steam 11.22.0 dispatches both codes to the same switch handler.
