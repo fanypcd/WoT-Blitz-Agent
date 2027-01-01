@@ -373,6 +373,14 @@ WGC 11.22.0.30 的动作启动路径（`0x778a19`、`0x778abc`、`0x79a38a..0x79
 
 场景 `wotbIdlePreview` 版本 1 记录根实体 `owner`、触发信号 `signal`、首次 `draw` 的实体、入口、节点、序号和 n，以及两次独立试算所用的 `repeat` 和 `alternate`。三个角色 `opening`、`idle`、`branch` 分别绑定实体、状态号、唯一蒙皮的动画名和带 `wotbIdleRole` 的可见性节点。使用真实 DVAF 时长、单位倍率和非回卷时钟。未选择时沿用原有前缀，备用片段显式停用且节点隐藏。不能证明两种结果时不生成选择器。
 
+## 从待机激活到首次闹钟的演示
+
+`idle-alternate` 是单独选择的预览。它保留普通 `idle` 和立即触发的 `alarm-clock`。只从根开关的初始状态激活事件开始，要求全部参与动作均处在可核对的蒙皮分支上。等到脚本排定的第一个闹钟才选择一次备选动作。没有召回战斗事件，不推断原局抽值。
+
+先以缺失抽值运行一次，再从相同场景分别尝试 0 至 n（上限 16）。0 至 n−1 必须仅重设相同闹钟，n 必须切换并启动一次动作，片尾由动作组件切回，原待机组在返回时刻重新启动。每条路径都要在同一抽值节点的下一次请求前停下。隐藏状态有自己的脚本、活动分支含粒子、额外动作或无法解释的时钟时，不附加演示。
+
+场景根的 `wotbIdleAlarm` 版本 1 记录开关和激活入口、首次抽值的归属与时间、两组实体和片段、返回时刻及下一次需要外部输入的时刻。两组使用已有 `wotbAttachmentMotion` 和 `wotbAttachmentVisibility`，以 `wotbIdleAlarmRole` 标记分支。到达下一次请求后只延续已经发出的循环待机。场景保留 `requiresIdleAlarmInput`、`actionPartial` 和 `partial`。使用 `python -B tools/test_attachment_idle_alarm.py` 复验。
+
 ## 启动延迟的抽值证据
 
 `wotbPreviewDelay` 记录实体 ID、蒙皮序号、原始延迟与变化量以及明确的 `previewFraction`。展示输入取正的 24 位实体 ID 经位反转后除以 2²⁴，分别对乘法和加法取 float32。它仅用于独立预览。缺少原局抽值的数量记入 `wotbPreviewSupport.requiresDelayInputs`，保留 `actionPartial` 与 `partial`，不改原始动作或回放。运行 `python tools/test_attachment_preview_delay.py` 复验。
