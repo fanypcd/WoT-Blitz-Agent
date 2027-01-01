@@ -28,7 +28,116 @@ def run(raw, trace):
     return replay(raw, trace, effects=({}, "b"*64))
 
 
+def action(signal, name="*** Self ***"):
+    return {"act.event": 2, "act.userEventId": signal, "act.type": 1, "act.entityName": name,
+            "act.delay": 0., "act.delayVariation": 0., "act.stopAfterNRepeats": 1}
+
+
+def group(*rows):
+    return {"comp.typename": "ActionComponent", "ac.actionCount": len(rows),
+            **{f"{i:04d}": row for i, row in enumerate(rows)}}
+
+
+def mixed():
+    raw, trace = example()
+    scene = json.loads(raw)
+    parent, child = scene["#hierarchy"]
+    scene["#hierarchy"] = [parent]
+    parent["#hierarchy"] = [child]
+    signals = trace["host"]["signals"]
+    parent["components"]["2"] = group(*(action(signal, "sibling") for signal in signals))
+    child["components"] = {"count": 2, "0000": group(*(action(signal) for signal in signals)),
+                           "0001": {"comp.typename": "ParticleEffectComponent"}}
+    return scene, trace
+
+
+def deliver(scene, trace):
+    raw = json.dumps(scene).encode()
+    return run(raw, dict(trace, sceneSha256=hashlib.sha256(raw).hexdigest()))
+
+
 class DeliveryTest(unittest.TestCase):
+    def test_explicit_component_receiver_and_script_each_start_the_same_target(self):
+        scene, trace = mixed()
+        result = deliver(scene, trace)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([row["owner"] for row in result["events"] if "custom" in row], [2, 5, 2, 5])
+        self.assertEqual([(row["owner"], row["commands"]) for row in result["events"] if row["commands"]],
+                         [(2, [(1, 5, 1)]), (5, [(1, 5, 1)])] * 2)
+        self.assertEqual([row["entry"] for row in result["events"] if not row["commands"]],
+                         ["onBattleStart", "OnShoot"])
+        trace["host"].update(owner=5, additionalOwners=[2])
+        trace["events"] = [trace["events"][i] for i in (1, 0, 3, 2)]
+        result = deliver(scene, trace)
+        self.assertEqual([row["owner"] for row in result["events"] if row["commands"]], [5, 2, 5, 2])
+
+    def test_component_delay_is_queued_once_per_source_occurrence(self):
+        scene, trace = mixed()
+        row = scene["#hierarchy"][0]["#hierarchy"][0]["components"]["0000"]["0001"]
+        row["act.delay"] = .25
+        trace["events"] = trace["events"][2:] * 2
+        result = deliver(scene, trace)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([(e["at"], e["owner"], e["ordinal"]) for e in result["events"] if e["commands"]],
+                         [(3., 2, 0), (3., 2, 1), (3.25, 5, 0), (3.25, 5, 1)])
+
+    def test_no_implicit_component_delivery_or_reordering(self):
+        scene, trace = mixed()
+        first, second = trace["events"][:2]
+        for rows in ([first], [second, first], [first, first], [first, dict(second, custom="OnShoot")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                deliver(scene, dict(trace, events=rows))
+        del trace["host"]["additionalOwners"]
+        for row in (first, second):
+            trace["host"]["owner"] = row["owner"]
+            result = deliver(scene, dict(trace, events=[row]))
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual([(e["owner"], e["commands"]) for e in result["events"] if e["commands"]],
+                             [(row["owner"], [(1, 5, 1)])])
+
+    def test_all_declared_component_signals_must_bind_even_when_not_delivered(self):
+        for change in ({"act.userEventId": "Other"}, {"act.event": 1}, {"act.type": 99},
+                       {"act.type": True}, {"act.event": 2.}, {"act.entityName": "missing"},
+                       {"act.delayVariation": 1.}, {"act.stopAfterNRepeats": False}):
+            scene, trace = mixed()
+            table = scene["#hierarchy"][0]["#hierarchy"][0]["components"]["0000"]
+            table["0001"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                deliver(scene, dict(trace, events=trace["events"][:2]))
+        scene, trace = mixed()
+        child = scene["#hierarchy"][0]["#hierarchy"][0]
+        table = child["components"]["0000"]
+        table.update({"ac.actionCount": 3, "0002": action("OnShoot", "duplicate")})
+        child["#hierarchy"] = [dict(id=key, name="duplicate", components={
+            "0000": {"comp.typename": "ParticleEffectComponent"}, "count": 1}) for key in (6, 7)]
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+        child["#hierarchy"].pop()
+        result = deliver(scene, trace)
+        # The self start includes descendants. The separate named action
+        # starts the child a second time. Do not collapse either request.
+        self.assertEqual(result["events"][-1]["commands"], [(1, 5, 1), (1, 6, 1), (1, 6, 1)])
+
+    def test_malformed_action_or_component_inventory_and_unverified_effects(self):
+        for change in (lambda c: c.update(count=1),
+                       lambda c: c.update({"count": 3, "0002": deepcopy(c["0000"])}),
+                       lambda c: c["0000"].update({"ac.actionCount": 3}),
+                       lambda c: c["0000"].update({"0002": c["0000"].pop("0001")}),
+                       lambda c: c["0000"].update({"0001": {}}),
+                       lambda c: c["0000"].update({"comp.typename": "OtherComponent"})):
+            scene, trace = mixed()
+            change(scene["#hierarchy"][0]["#hierarchy"][0]["components"])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                deliver(scene, trace)
+        scene, trace = mixed()
+        raw = json.dumps(scene).encode()
+        trace["sceneSha256"] = hashlib.sha256(raw).hexdigest()
+        for effects in (None, ({}, "c"*64), ({}, "invalid")):
+            if effects and effects[1] == "invalid":
+                trace["host"]["effectsSha256"] = "invalid"
+            with self.subTest(effects=effects), self.assertRaises(ValueError):
+                replay(raw, trace, effects=effects)
+
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
         trace["events"].extend(deepcopy(trace["events"][2:]))

@@ -464,6 +464,51 @@ class ScenarioSession:
             self._enqueue(*item)
 
 
+def _check_action_receiver(session, owner, host):
+    """A scriptless receiver needs an exact source binding for every declared signal."""
+    digest = host.get("effectsSha256")
+    if (session.motion is None or not isinstance(digest, str) or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)):
+        raise ValueError("invalid component effects binding")
+
+    def slots(table, field, *metadata):
+        count = table.get(field) if isinstance(table, dict) else None
+        if type(count) is not int or count <= 0 or count != len(table) - len(metadata) - 1:
+            raise ValueError("invalid component count")
+        names = [f"{i:04d}" for i in range(count)]
+        if table.keys() != {field, *metadata, *names}:
+            raise ValueError("invalid component slots")
+        return (table[name] for name in names)
+
+    entity = session.owners[owner]
+    components = entity.get("components")
+    kinds = set()
+    for component in slots(components, "count"):
+        kind = component.get("comp.typename") if isinstance(component, dict) else None
+        if not isinstance(kind, str) or not kind or kind in kinds:
+            raise ValueError("invalid or duplicate receiver component")
+        kinds.add(kind)
+
+    table = entity_components(entity).get("ActionComponent")
+    counts = Counter()
+    for row in slots(table, "ac.actionCount", "comp.typename"):
+        if not isinstance(row, dict) or type(row.get("act.event")) is not int or type(row.get("act.type")) is not int:
+            raise ValueError("invalid action slot")
+        if row["act.event"] == 2:
+            signal = row.get("act.userEventId")
+            if not isinstance(signal, str) or not signal:
+                raise ValueError("missing component signal")
+            counts[signal] += 1
+
+    # A request can exist even if ambiguous targets prevented compilation.
+    bound = session.motion.bound
+    for signal in host["signals"]:
+        key = owner, "Custom", signal
+        if (not counts[signal] or key not in bound.requests or key in bound.unsupported
+                or len(bound.groups.get(key, ())) != counts[signal]):
+            raise ValueError("missing or incomplete component receiver")
+
+
 def _check_host_events(session, host, events, until):
     # Every source occurrence is expanded contiguously, preserving the caller's
     # explicit order. Never infer listeners from names or broadcast implicitly.
@@ -474,10 +519,12 @@ def _check_host_events(session, host, events, until):
         if not isinstance(extra, list) or not 1 <= len(extra) < 32:
             raise ValueError("invalid additional owners")
         owners.extend(extra)
-        if (not all(type(n) is int and abs(n) < 2**53 and n in session.bindings for n in owners)
+        if (not all(type(n) is int and abs(n) < 2**53 and n in session.owners for n in owners)
                 or len(set(owners)) != len(owners)):
             raise ValueError("missing or duplicate receiver")
         for owner in owners:
+            if owner not in session.bindings:
+                _check_action_receiver(session, owner, host)
             for signal in host["signals"]:
                 session.resolve(owner, "Custom", signal, 0.)
     if not isinstance(events, list) or len(events) > 8192 or len(events) % len(owners):
