@@ -257,6 +257,7 @@ class ScenarioSession:
         self.switches = {}
         self.bound_visibility = False
         self.neutral_added = {}  # Immutable source proofs only, never a record of dispatch.
+        self.link_indices = {}  # Authored wires, scoped to this session and shared only by the same graph.
         self.switch_times = {}
         self.revisions = {}
         self.clocks = {}
