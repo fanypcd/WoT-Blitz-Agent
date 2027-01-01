@@ -15,7 +15,7 @@ from math import isfinite
 from pathlib import Path
 import struct
 
-from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents
+from attachment_preview_scenario import ChildLookupError, _commands, scenario_parents, unique_script_ids
 from attachment_scenario_motion import MotionCallbacks, read_scene_clips
 from attachment_scenario_visibility import switch_visibility
 from export_tank_camouflage import visit
@@ -268,7 +268,10 @@ class ScenarioSession:
         # The independent preview compilers do not own this session's history.
         if trace.get("schema") != 1 or trace.get("sceneSha256") != hashlib.sha256(scene_bytes).hexdigest():
             raise ValueError("trace schema or scene digest mismatch")
-        session = cls(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()), clips=clips)
+        scene = json.loads(scene_bytes)
+        if "host" in trace:
+            _check_host_scripts(scene)
+        session = cls(scene, trace.get("draws", ()), trace.get("observations", ()), clips=clips)
         session.bound_visibility = True
         return session
 
@@ -279,6 +282,11 @@ class ScenarioSession:
                 continue
             pin = {"Custom": "Event Name", "State Activated": "State"}.get(event)
             defaults = row["node"].get("defaults", {})
+            if event == "Custom":
+                name = defaults.get(pin)
+                if (not isinstance(name, dict) or name.get("any.type") != "String"
+                        or not isinstance(name.get("any.value"), str)):
+                    raise ValueError("invalid Custom event name")
             if pin and defaults[pin]["any.value"] != arg:
                 continue
             if event == "Alarm Clock" and defaults:
@@ -462,6 +470,18 @@ class ScenarioSession:
                 self.events[-1]["ignored"] = tx.ignored
         for item in following:
             self._enqueue(*item)
+
+
+def _check_host_scripts(scene):
+    # Both dictionaries are flattened during session creation. Check their
+    # source identities first, including actors reached only by a callback.
+    if not unique_script_ids(scene):
+        raise ValueError("ambiguous host script definition")
+    for entity, _, _ in visit(scene):
+        kinds = Counter(c.get("comp.typename") for c in entity.get("components", {}).values()
+                        if isinstance(c, dict))
+        if kinds["ScenarioComponent"] > 1 or kinds["ActionComponent"] > 1:
+            raise ValueError("ambiguous host receiver component")
 
 
 def _check_action_receiver(session, owner, host):

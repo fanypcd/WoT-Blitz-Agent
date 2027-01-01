@@ -249,6 +249,52 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual([row["owner"] for row in result["events"] if row["commands"]], [5, 2, 5])
 
+    def test_host_rejects_ambiguous_script_definitions_and_bindings_in_either_order(self):
+        for duplicate in ("script", "component"):
+            for reverse in (False, True):
+                for joint in (False, True):
+                    with self.subTest(duplicate=duplicate, reverse=reverse, joint=joint):
+                        raw, trace = example()
+                        scene = json.loads(raw)
+                        if not joint:
+                            del trace["host"]["additionalOwners"]
+                            trace["events"] = trace["events"][::2]
+                        definitions = scene["#sceneComponents"]
+                        scripts = definitions["0"]["ssc.scripts"]
+                        other = deepcopy(scripts["x"])
+                        other["nodes"]["alternative"] = other["nodes"].pop("OnShoot")
+                        if duplicate == "script":
+                            definitions["1"] = {"ssc.scripts": {"x": other}}
+                            if reverse:
+                                scene["#sceneComponents"] = dict(reversed(list(definitions.items())))
+                        else:
+                            scripts["y"] = other
+                            target = scene["#hierarchy"][-1 if joint else 0]
+                            table = {"count": 2, "0000": target["components"]["0"],
+                                     "0001": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "y"}}
+                            target["components"] = dict(reversed(list(table.items()))) if reverse else table
+                        with self.assertRaises(ValueError):
+                            deliver(scene, trace)
+
+    def test_duplicate_action_components_cannot_hide_on_a_callback_target(self):
+        scene, trace = mixed()
+        del trace["host"]["additionalOwners"]
+        trace["events"] = trace["events"][::2]
+        target = scene["#hierarchy"][0]["#hierarchy"][0]
+        target["components"]["0002"] = group(action("OnShoot"))
+        target["components"]["count"] += 1
+        with self.assertRaisesRegex(ValueError, "ambiguous host receiver"):
+            deliver(scene, trace)
+
+    def test_host_custom_name_requires_a_string_discriminator(self):
+        raw, trace = example()
+        scene = json.loads(raw)
+        nodes = scene["#sceneComponents"]["0"]["ssc.scripts"]["x"]["nodes"]
+        name = nodes["OnShoot"]["node"]["defaults"]["Event Name"]
+        name["any.type"] = "int64"
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
         trace["events"].extend(deepcopy(trace["events"][2:]))
