@@ -497,15 +497,25 @@ def _check_action_receiver(session, owner, host):
 
     entity = session.owners[owner]
     components = entity.get("components")
-    table = entity_components(entity).get("ActionComponent")
-    if table is None and owner in session.bindings:
-        return
+    # Legacy script-only inputs can lack a count. Always check a declared
+    # table before deciding whether the actor has an action receiver.
+    legacy = "count" not in components and owner in session.bindings
+    records = components.values() if legacy else slots(components, "count")
     kinds = set()
-    for component in slots(components, "count"):
+    table = None
+    for component in records:
         kind = component.get("comp.typename") if isinstance(component, dict) else None
         if not isinstance(kind, str) or not kind or kind in kinds:
             raise ValueError("invalid or duplicate receiver component")
         kinds.add(kind)
+        if kind == "ActionComponent":
+            if legacy:
+                raise ValueError("missing receiver component count")
+            table = component
+        elif "ac.actionCount" in component:
+            raise ValueError("misidentified action component")
+    if table is None and owner in session.bindings:
+        return
 
     counts = Counter()
     for row in slots(table, "ac.actionCount", "comp.typename"):

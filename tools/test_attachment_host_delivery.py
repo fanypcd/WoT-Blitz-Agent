@@ -295,6 +295,42 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             deliver(scene, trace)
 
+    def test_malformed_component_cannot_turn_a_mixed_receiver_into_a_script_only_one(self):
+        for joint in (False, True):
+            for defect in ("missing", "untyped", "renumbered", "wrong-kind"):
+                with self.subTest(joint=joint, defect=defect):
+                    scene, trace = mixed()
+                    if not joint:
+                        del trace["host"]["additionalOwners"]
+                        trace["events"] = trace["events"][::2]
+                    components = scene["#hierarchy"][0]["components"]
+                    valid = deliver(scene, trace)
+                    self.assertEqual(valid["status"], "ok")
+                    self.assertEqual(sum(len(e["commands"]) for e in valid["events"]), 4 if joint else 2)
+                    if defect == "missing":
+                        del components["0002"]
+                    elif defect == "untyped":
+                        del components["0002"]["comp.typename"]
+                    elif defect == "renumbered":
+                        components["0004"] = components.pop("0002")
+                    else:
+                        components["0002"]["comp.typename"] = "TransformComponent"
+                    with self.assertRaises(ValueError):
+                        deliver(scene, trace)
+
+    def test_numbered_and_legacy_script_only_receivers(self):
+        raw, trace = example()
+        scene = json.loads(raw)
+        reference = deliver(scene, trace)
+        self.assertEqual(reference["status"], "ok")
+        for actor in scene["#hierarchy"]:
+            rows = actor["components"]
+            actor["components"] = {"count": 2, "0000": rows["0"], "0001": rows["1"]}
+        self.assertEqual(deliver(scene, trace)["events"], reference["events"])
+        scene["#hierarchy"][0]["components"]["count"] = 3
+        with self.assertRaises(ValueError):
+            deliver(scene, trace)
+
     def test_order_and_occurrence_identity(self):
         raw, trace = example()
         trace["events"].extend(deepcopy(trace["events"][2:]))
