@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from attachment_scenario_links import index_links
 from export_tank_camouflage import visit
 from export_tank_glb import entity_components, nested, state_keep_children
 
@@ -137,9 +138,13 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
     variables = variables or {}
     parents = parents or {}
 
-    def links(node, pin_in, pin_out=None):
-        return [nodes[link["target"]] for link in node.get("connections", {}).values()
-                if link["pinIn"] == pin_in and (pin_out is None or link["pinOut"] == pin_out)]
+    if execution is None:
+        links = index_links(nodes)
+    else:
+        indices = execution.session.link_indices
+        if id(nodes) not in indices:
+            indices[id(nodes)] = index_links(nodes)
+        links = indices[id(nodes)]
 
     def input_node(node, pin, output=None):
         source, = links(node, pin)
